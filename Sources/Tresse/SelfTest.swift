@@ -1,0 +1,399 @@
+import AppKit
+import CTresse
+
+/// Les vérifications, sans carte son : le moteur calcule aussi vite qu'il peut.
+enum SelfTest {
+    private static var bad = 0
+    private static func check(_ ok: Bool, _ what: String) { print((ok ? "✓ " : "✗ ") + what); if !ok { bad += 1 } }
+    private static func render(_ seconds: Double) -> ([Float], [Float]) {
+        let n = Int(seconds * 48_000)
+        var l = [Float](repeating: 0, count: n), r = l
+        var i = 0
+        while i < n {                                   // des blocs biscornus, comme une vraie carte
+            let k = min([64, 256, 173, 512][i % 4], n - i)
+            l.withUnsafeMutableBufferPointer { a in r.withUnsafeMutableBufferPointer { b in tr_render(a.baseAddress! + i, b.baseAddress! + i, UInt32(k)) } }
+            i += k
+        }
+        return (l, r)
+    }
+    private static func set(_ t: Int, _ v: [Int: Float]) { for (k, x) in v { _ = tr_set(Int32(t), Int32(k), x) } }
+    private static func peak(_ v: ArraySlice<Float>) -> Float { v.reduce(0) { max($0, abs($1)) } }
+    private static func rms(_ v: ArraySlice<Float>) -> Float { (v.reduce(0) { $0 + $1 * $1 } / Float(max(1, v.count))).squareRoot() }
+    /// La hauteur, par autocorrélation affinée.
+    private static func pitch(_ v: ArraySlice<Float>, near f: Double) -> Double {
+        let a = Array(v), p = 48_000 / f, n = a.count / 2
+        // plusieurs périodes d'écart : l'erreur d'un échantillon s'y divise
+        let m = 20.0, c = Int(p * m)
+        func r(_ lag: Int) -> Double { var s = 0.0; for i in 0..<n { s += Double(a[i] * a[i + lag]) }; return s }
+        let range = Array((c - Int(p * 0.4))...(c + Int(p * 0.4))), v = range.map(r), k = v.indices.max { v[$0] < v[$1] }!
+        guard k > 0, k < v.count - 1 else { return 0 }
+        let d = (v[k - 1] - v[k + 1]) / (2 * (v[k - 1] - 2 * v[k] + v[k + 1]))
+        return 48_000 * m / (Double(range[k]) + d)
+    }
+    private static func onsets(_ v: [Float], _ level: Float, gap: Int = 2000) -> [Int] {
+        var out: [Int] = []
+        for i in v.indices where abs(v[i]) > level && (out.isEmpty || i - out.last! > gap) { out.append(i) }
+        return out
+    }
+    private static func hits(_ t: Int) -> Int { let h = tr_state().hits; return withUnsafeBytes(of: h) { Int($0.bindMemory(to: UInt32.self)[t]) } }
+
+    static func run() -> Int32 {
+        engines(); timing(); sequence(); live(); files(); demo()
+        print(bad == 0 ? "\nTOUT EST BON" : "\n\(bad) ÉCHEC(S)")
+        return bad == 0 ? 0 : 1
+    }
+
+    private static func engines() {
+        print("— les 24 oscillateurs")
+        for hold in [Float(0), 1] {
+            tr_boot(); set(0, [P.engine: 8, P.hold: hold, P.decay: 0.9, P.timbre: 0.5, P.harm: 0.5, P.morph: 0])
+            _ = render(0.05); _ = tr_note(0, 57, 110)
+            let v = render(1.2).0, f = pitch(v[12_000..<48_000], near: 220)
+            check(abs(1200 * log2(f / 220)) < 2, String(format: "LA2 joué à %.2f Hz (%@)", f, hold == 0 ? "percuté" : "tenu"))
+        }
+        for e in 0..<24 {
+            tr_boot(); set(0, [P.engine: Float(e)])
+            _ = render(0.05); _ = tr_note(0, 48, 110); _ = render(0.15); _ = tr_note(0, 48, 0)
+            var v = render(0.01).0
+            tr_boot(); set(0, [P.engine: Float(e)]); _ = render(0.05); _ = tr_note(0, 48, 110)
+            v = render(0.2).0; _ = tr_note(0, 48, 0); v += render(2).0
+            let p = peak(v[...]), tail = rms(v[(v.count - 4800)...])
+            check(v.allSatisfy(\.isFinite) && p > 0.03 && p <= 0.951 && tail < 0.1 * p, String(format: "%2d %@ crête %.2f, corps %.3f, reste %.4f", e, EngineInfo.all[e].short.padding(toLength: 8, withPad: " ", startingAt: 0), p, rms(v[0..<12_000]), tail))
+        }
+        // tous les réglages aux extrêmes : rien ne doit exploser
+        var worst: Float = 0, sane = true
+        for e in 0..<24 {
+            tr_boot(); set(0, [P.engine: Float(e), P.level: 1])
+            for k in 0..<32 {
+                func b(_ i: Int) -> Float { k >> i & 1 == 1 ? 1 : 0 }
+                set(0, [P.harm: b(0), P.timbre: b(1), P.morph: b(2), P.decay: b(3), P.hold: b(4), P.fmAmt: b(0) * 2 - 1, P.timbreAmt: b(1) * 2 - 1, P.drive: b(2), P.filter: b(3) * 2 - 1, P.delay: 1, P.reverb: 1])
+                _ = tr_set_global(Int32(G.dlyFeed), 1); _ = tr_set_global(Int32(G.room), 1); _ = tr_set_global(Int32(G.volume), 1)
+                _ = tr_note(0, k % 2 == 0 ? 24 : 108, 127); let v = render(0.06).0; _ = tr_note(0, k % 2 == 0 ? 24 : 108, 0)
+                worst = max(worst, peak(v[...])); sane = sane && v.allSatisfy(\.isFinite)
+            }
+        }
+        check(sane && worst <= 0.951, String(format: "réglages extrêmes : tout reste fini, crête %.3f", worst))
+    }
+
+    private static func timing() {
+        print("— le temps")
+        func kick(_ steps: [Int], swing: Float = 0, tempo: Float = 120, _ f: (inout tr_step) -> Void = { _ in }) -> [Int] {
+            tr_boot(); set(0, [P.engine: 21, P.harm: 0, P.morph: 0.05, P.timbre: 1, P.level: 1])
+            _ = tr_set_global(Int32(G.tempo), tempo); _ = tr_set_global(Int32(G.swing), swing); _ = tr_set_global(Int32(G.volume), 1)
+            for i in steps { var s = Step(on: true, note: 60, vel: 127).c; f(&s); _ = tr_set_step(0, 0, Int32(i), s) }
+            _ = tr_play(true)
+            return onsets(render(4).0, 0.08)
+        }
+        let a = kick([0, 4, 8, 12]), d = zip(a.dropFirst(), a).map { $0 - $1 }
+        check(a.count == 8 && d.allSatisfy { abs($0 - 24_000) <= 14 }, "noires à 120 : \(a.count) coups, écarts \(d.min() ?? 0) à \(d.max() ?? 0) (24000 voulus)")
+        check(a.first.map { $0 < 480 } == true, "premier coup \(a.first ?? -1) échantillons après PLAY")
+        let long = kick([0], tempo: 173)
+        check(long.count > 1 && abs(Double(long.last! - long[0]) / Double(long.count - 1) - 48_000 * 240 / 173) < 14, "173 BPM : la mesure ne dérive pas")
+        let w = kick([0, 1, 2, 3], swing: 1)
+        check(w.count > 3 && abs(w[1] - w[0] - 9000) <= 14 && abs(w[2] - w[1] - 3000) <= 14, "swing à 75 % : \(w[1] - w[0]) puis \(w[2] - w[1])")
+        let r = { () -> [Int] in tr_boot(); set(0, [P.engine: 21, P.morph: 0]); _ = tr_set_step(0, 0, 0, { var s = Step(on: true, note: 60).c; s.ratchet = 4; return s }()); _ = tr_play(true); let h = hits(0); _ = render(1); return [hits(0) - h] }()
+        check(r == [4], "quatre coups dans un pas : \(r[0])")
+    }
+
+    private static func sequence() {
+        print("— le séquenceur")
+        tr_boot()
+        var never = Step(on: true).c; never.prob = 0
+        var half = Step(on: true).c; half.prob = 50
+        for i in 0..<16 { _ = tr_set_step(0, 0, Int32(i), never); _ = tr_set_step(0, 1, Int32(i), half) }
+        _ = tr_set_step(0, 2, 0, Step(on: true).c); _ = tr_set_length(0, 2, 12)
+        _ = tr_set_global(Int32(G.tempo), 240); _ = tr_play(true); _ = render(12)         // douze mesures
+        check(hits(0) == 0, "chance 0 % : jamais")
+        check((70...122).contains(hits(1)), "chance 50 % : \(hits(1)) sur 192")
+        check(hits(2) == 16 || hits(2) == 17, "piste de 12 pas : \(hits(2)) tours en 192 pas")
+        // liaison : la hauteur glisse, sans nouvelle attaque ni trou
+        tr_boot(); set(0, [P.engine: 8, P.hold: 1, P.glide: 0])
+        var s0 = Step(on: true, note: 45).c, s1 = Step(on: true, note: 57).c
+        s0.len = 6; s1.len = 16; s1.slide = 1
+        _ = tr_set_step(0, 0, 0, s0); _ = tr_set_step(0, 0, 1, s1); _ = tr_play(true)
+        let v = render(0.3).0, windows = stride(from: 2400, to: 12_000, by: 600).map { rms(v[$0..<($0 + 600)]) }
+        check(windows.min()! > 0.4 * windows.max()!, String(format: "pas lié : le son ne retombe pas (%.3f à %.3f)", windows.min()!, windows.max()!))
+        // verrou : ce pas seulement
+        tr_boot(); set(0, [P.engine: 10, P.timbre: 0, P.morph: 0.5])
+        var lk = Step(on: true, note: 60).c; lk.lock.1 = 1
+        _ = tr_set_step(0, 0, 0, Step(on: true, note: 60).c); _ = tr_set_step(0, 0, 8, lk); _ = tr_play(true)
+        let q = render(2.2).0
+        func rough(_ a: Int) -> Float { var s: Float = 0; for i in a..<(a + 3000) { s += abs(q[i + 1] - q[i]) }; return s / rms(q[a..<(a + 3000)]) }
+        check(rough(48_300) > 1.5 * rough(300), String(format: "TIMBRE verrouillé sur un pas : %.0f contre %.0f", rough(48_300), rough(300)))
+        check(abs(rough(96_300) / rough(300) - 1) < 0.5, "le pas suivant retrouve le réglage de la piste")
+        // file d'attente et chaîne
+        tr_boot(); _ = tr_play(true); _ = render(0.5); _ = tr_pattern(3, 3); _ = render(0.1)
+        check(tr_state().pattern == 0 && tr_state().queued == 3, "un motif demandé attend la mesure")
+        _ = render(1.5); check(tr_state().pattern == 3 && tr_state().queued == -1, "puis il joue")
+        tr_boot(); _ = tr_pattern(1, 2); _ = tr_play(true)
+        let seen = (0..<4).map { _ -> Int32 in _ = render(2); return tr_state().pattern }
+        check(seen == [2, 1, 2, 1] || seen == [1, 2, 1, 2], "chaîne 2 à 3 : \(seen.map { $0 + 1 })")
+        // la pompe
+        func pumped(_ p: Float) -> Float {
+            tr_boot(); set(0, [P.engine: 21, P.level: 0]); set(1, [P.engine: 8, P.hold: 1]); _ = tr_set_global(Int32(G.pump), p)
+            _ = tr_note(1, 57, 100); _ = render(0.5); _ = tr_note(0, 40, 127); _ = render(0.02)
+            return rms(render(0.02).0[...])
+        }
+        check(pumped(1) < 0.35 * pumped(0), "la pompe creuse les autres pistes")
+    }
+
+    private static func live() {
+        print("— l'enregistrement en direct")
+        tr_boot(); _ = tr_rec(true); _ = tr_play(true); _ = render(0.49)             // presque au 5e pas
+        _ = tr_note(4, 62, 90); let before = hits(4); _ = render(0.25); _ = tr_note(4, 62, 0); _ = render(0.1)
+        var w = tr_written(), got: [tr_written] = []
+        while tr_take_written(&w) { got.append(w) }
+        check(got.count == 2 && got.allSatisfy { $0.track == 4 && $0.step == 4 && $0.s.note == 62 }, "la note s'écrit au pas le plus proche (\(got.first.map { $0.step + 1 } ?? 0))")
+        check(got.last.map { $0.s.len == 16 } == true, "avec sa durée : \(got.last?.s.len ?? 0) huitièmes")
+        check(hits(4) == before + 1, "sans jouer deux fois")
+        _ = render(1.8); check(hits(4) == before + 2, "et revient au tour suivant")
+        let store = Store()
+        store.absorb(got[1]); check(store.project.patterns[0].lanes[4].steps[4].on, "le projet la reçoit")
+        // la prise
+        tr_boot(); _ = tr_note(0, 57, 110); tr_record(true)
+        let a = render(1), n = 48_000
+        var b = [Float](repeating: 0, count: 2 * n + 100), g = 0
+        while case let k = Int(b.withUnsafeMutableBufferPointer { tr_record_read($0.baseAddress! + 2 * g, 512) }), k > 0 { g += k; if g + 512 > n { break } }
+        check(g > 47_000 && (0..<g).allSatisfy { b[2 * $0] == a.0[$0] && b[2 * $0 + 1] == a.1[$0] }, "la prise est identique à ce qui sort (\(g) échantillons)")
+        tr_record(false)
+    }
+
+    private static func files() {
+        print("— les fichiers")
+        let p = Factory.project
+        guard let d = try? p.encoded(), let q = try? Project(data: d) else { return check(false, "écriture et relecture") }
+        check(p == q, "projet écrit puis relu à l'identique (\(d.count / 1024) Ko)")
+        check((try? Project(data: Data("bonjour".utf8))) == nil && (try? Project(data: Data("{}".utf8))) == nil, "un fichier étranger est refusé")
+        let wild = #"{"format":"tresse","version":1,"nom":"x","general":{"tempo":9999},"pistes":[{"moteur":77}],"motifs":[{"motif":1,"pistes":[{"piste":1,"longueur":900,"pas":[{"pas":1,"note":400},{"pas":99,"note":1}]}]},{"motif":40,"pistes":[]}]}"#
+        let w = try? Project(data: Data(wild.utf8))
+        check(w?.global[G.tempo] == 240 && w?.sounds[0][P.engine] == 23 && w?.patterns[0].lanes[0].length == 64 && w?.patterns[0].lanes[0].steps[0].note == 127, "des valeurs folles sont ramenées dans les bornes")
+        let s = Store(); s.replace(p)
+        s.change("a") { $0.sounds[0][0] = 0.9 }; s.change("b") { $0.patterns[0].lanes[0].steps[1].on = true }
+        s.undo.undo(); s.undo.undo(); check(s.project == p, "annuler deux fois rend le projet de départ")
+        s.undo.redo(); check(s.project.sounds[0][0] == 0.9, "rétablir")
+        s.undo.removeAllActions()
+    }
+
+    static func demo(to path: String? = nil) {
+        print("— le projet de départ")
+        var all: ([Float], [Float]) = ([], [])
+        for q in 0..<4 {
+            tr_boot(); let s = Store(); s.replace(Factory.project)
+            _ = render(0.2)
+            _ = tr_pattern(Int32(q), Int32(q)); _ = tr_play(true)
+            var pk = [Float](repeating: 0, count: 10); tr_peaks(&pk)
+            let bars = 4.0 * 240 / 116, t = CACurrentMediaTime(), v = render(bars), took = CACurrentMediaTime() - t
+            tr_peaks(&pk)
+            all.0 += v.0; all.1 += v.1
+            check(v.0.allSatisfy(\.isFinite) && pk[8] <= 0.6101 * 1.001 && pk[8] > 0.2, String(format: "motif %d : crête %.2f, niveau %.1f dB, %.0f× le temps réel", q + 1, pk[8], 20 * log10(rms(v.0[...])), bars / took))
+            print("   pistes : " + pk[0..<8].map { String(format: "%.2f", $0) }.joined(separator: "  "))
+        }
+        if let p = path {
+            try? FileManager.default.removeItem(atPath: p)
+            if let f = try? WavFile(URL(fileURLWithPath: p)) {
+                let inter = zip(all.0, all.1).flatMap { [$0, $1] }
+                inter.withUnsafeBufferPointer { try? f.write($0) }
+                try? f.close()
+            }
+        }
+    }
+
+    /// La façade en image, en pleine lecture, sans ouvrir de fenêtre ni jouer de son.
+    static func snapshot(_ path: String, _ sounds: Bool = false, _ motifs: Bool = false) -> Int32 {
+        tr_boot()
+        let store = Store(); store.replace(Factory.project)
+        _ = render(0.1); _ = tr_pattern(2, 3); _ = tr_play(true); _ = render(2.9)
+        let m = Machine(store: store)
+        if motifs { m.tick(); m.toggleMotifs(); if CommandLine.arguments.contains("--partie") { m.track(5); m.braid.family = 6 }; m.nextMotif(1) }
+        if sounds { m.track(4); m.toggleSounds(); m.nextSound(1) }
+        m.layoutSubtreeIfNeeded(); m.tick(); m.tick()
+        guard let b = m.bitmapImageRepForCachingDisplay(in: m.bounds) else { return 1 }
+        m.cacheDisplay(in: m.bounds, to: b)
+        return (try? b.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))) == nil ? 1 : 0
+    }
+
+    /// De vrais événements de souris et de clavier, envoyés à la façade.
+    static func gestures() -> Int32 {
+        tr_boot()
+        let store = Store(), m = Machine(store: store)
+        let w = NSWindow(contentRect: m.frame, styleMask: [.titled], backing: .buffered, defer: true)
+        w.contentView = m; m.layoutSubtreeIfNeeded()
+        let k = min(m.bounds.width / Machine.design.width, m.bounds.height / Machine.design.height)
+        func at(_ z: Zone, _ dx: CGFloat = 0, _ dy: CGFloat = 0) -> CGPoint {
+            let r = Face.box[z]!
+            return m.convert(CGPoint(x: (r.midX + Machine.margin + dx) * k, y: (r.midY + Machine.margin + dy) * k), to: nil)
+        }
+        func ev(_ t: NSEvent.EventType, _ p: CGPoint, _ f: NSEvent.ModifierFlags = [], _ n: Int = 1) -> NSEvent {
+            NSEvent.mouseEvent(with: t, location: p, modifierFlags: f, timestamp: 0, windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: n, pressure: 1)!
+        }
+        func click(_ z: Zone, _ f: NSEvent.ModifierFlags = [], _ n: Int = 1) { m.mouseDown(with: ev(.leftMouseDown, at(z), f, n)); m.mouseUp(with: ev(.leftMouseUp, at(z), f, n)) }
+        func right(_ z: Zone) { m.rightMouseDown(with: ev(.rightMouseDown, at(z))) }
+        func drag(_ z: Zone, _ dy: CGFloat) { m.mouseDown(with: ev(.leftMouseDown, at(z))); m.mouseDragged(with: ev(.leftMouseDragged, at(z, 0, -dy))); m.mouseUp(with: ev(.leftMouseUp, at(z, 0, -dy))) }
+        func key(_ c: Int, _ f: NSEvent.ModifierFlags = []) { for t in [NSEvent.EventType.keyDown, .keyUp] {
+            let e = NSEvent.keyEvent(with: t, location: .zero, modifierFlags: f, timestamp: 0, windowNumber: w.windowNumber, context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: UInt16(c))!
+            t == .keyDown ? m.keyDown(with: e) : m.keyUp(with: e) } }
+        func go() { _ = render(0.02); m.tick() }
+        func lane(_ t: Int, _ p: Int = 0) -> Lane { store.project.patterns[p].lanes[t] }
+        // une zone cachée par une autre ne répondrait jamais
+        let hidden = Face.zones.filter { z, r in
+            if case .key = z { return Face.hit(CGPoint(x: r.midX, y: r.maxY - 6)) != z }
+            return Face.hit(CGPoint(x: r.midX, y: r.midY)) != z
+        }
+        check(hidden.isEmpty, "les \(Face.zones.count) zones répondent chacune à leur place \(hidden.map(\.0))")
+        click(.pad(2, 4)); check(lane(2).steps[4].on, "clic : un pas se pose")
+        drag(.pad(2, 4), 20); check(lane(2).steps[4].on && lane(2).steps[4].vel > 110, "glisser : sa force passe à \(lane(2).steps[4].vel)")
+        click(.pad(2, 4)); check(!lane(2).steps[4].on, "re-clic : il s'enlève")
+        m.mouseDown(with: ev(.leftMouseDown, at(.pad(1, 0)))); for i in 1..<5 { m.mouseDragged(with: ev(.leftMouseDragged, at(.pad(1, i)))) }; m.mouseUp(with: ev(.leftMouseUp, at(.pad(1, 4))))
+        check((0..<5).allSatisfy { lane(1).steps[$0].on }, "glisser de côté : cinq pas d'un trait")
+        store.undo.undo(); check(lane(1).isEmpty, "annuler : ils partent ensemble"); store.undo.redo()
+        right(.pad(1, 2)); drag(.dial(.param(P.timbre)), 40)
+        check(lane(1).steps[2].lock[1] > 0.6 && store.project.sounds[1][P.timbre] == 0.5, "pas choisi + TIMBRE : verrou sur ce pas seulement")
+        drag(.dial(.step(3)), 60); check(lane(1).steps[2].ratchet == 2, "COUPS : \(lane(1).steps[2].ratchet)")
+        click(.dial(.step(4))); check(lane(1).steps[2].slide, "LIÉ")
+        key(1); check(lane(1).steps[2].note == 50, "le clavier change sa note (\(Say.note(lane(1).steps[2].note)))")
+        right(.dial(.param(P.timbre))); check(!lane(1).steps[2].locked, "clic droit sur le bouton : verrou ôté")
+        key(53); drag(.dial(.param(P.timbre)), -40); check(store.project.sounds[1][P.timbre] < 0.4, "sans pas choisi : le son de la piste")
+        click(.dial(.param(P.timbre)), [], 2); check(store.project.sounds[1][P.timbre] == 0.5, "double-clic : retour au milieu")
+        click(.pad(1, 11), .option); check(lane(1).length == 12, "Option-clic : piste de 12 pas")
+        click(.engine(20)); check(store.project.sounds[1][P.engine] == 20, "changer d'oscillateur")
+        click(.mute(3)); click(.solo(5)); go(); check(store.silent(3) && store.silent(0) && !store.silent(5), "muet et solo"); click(.solo(5)); click(.mute(3))
+        drag(.tempo, 20); check(store.project.global[G.tempo] == 130, "tempo : \(store.project.global[G.tempo])")
+        key(49); go(); check(tr_state().playing, "espace : lecture")
+        click(.pattern(4)); go(); check(tr_state().queued == 4, "le motif 5 attend"); _ = render(2); m.tick(); check(tr_state().pattern == 4, "puis il joue")
+        click(.play); go(); m.track(0)
+        // les sons
+        let level = store.project.sounds[0][P.level], steps = lane(0, 4)
+        click(.sounds); go(); check(m.braid.browsing, "SONS : l'écran devient le catalogue")
+        m.braid.family = 0; m.braid.tap(m.braid.cell(3)); check(store.project.labels[0] == Presets.families[0].presets[3].name && store.project.sounds[0][P.engine] == 21, "un clic charge « \(store.project.labels[0]) »")
+        check(store.project.sounds[0][P.level] == level && lane(0, 4) == steps, "sans toucher au niveau ni aux pas")
+        m.nextSound(1); check(store.project.labels[0] == Presets.families[0].presets[4].name, "le suivant : \(store.project.labels[0])")
+        store.undo.undo(); check(store.project.labels[0] == Presets.families[0].presets[3].name, "annuler rend le précédent")
+        drag(.dial(.param(P.timbre)), 30); check(m.soundName(0).hasSuffix("*"), "retouché, il est marqué : \(m.soundName(0))")
+        let mineBefore = Presets.mine.count, me = Preset(name: "ESSAI", root: 31, sound: store.project.sounds[0])
+        if ProcessInfo.processInfo.environment["TRESSE_SUPPORT"] != nil {
+            check((try? Presets.keep(me)) != nil, "garder un son"); Presets.load()
+            check(Presets.mine.contains { $0.name == "ESSAI" && $0.same(as: store.project.sounds[0]) }, "il se relit à l'identique")
+            check((try? Presets.drop("ESSAI")) != nil && Presets.mine.count == mineBefore, "et s'efface")
+        }
+        click(.sounds); check(!m.braid.browsing, "SONS de nouveau : la tresse revient")
+        // les motifs
+        let before = store.project
+        click(.motifs); go(); check(m.braid.open == .motifs && !m.braid.withKit, "MOTIFS : le catalogue s'ouvre, notes seules sur un projet déjà commencé")
+        m.braid.family = 0; m.braid.tap(m.braid.cell(0)); go()
+        let house = Motifs.families[0].motifs[0]
+        check(store.project.patterns[4].lanes[0].steps[0].on && !store.project.patterns[4].lanes[4].isEmpty && store.project.sounds == before.sounds && store.project.global == before.global, "un ensemble écrit les huit pistes sans toucher aux sons")
+        check((0..<patternCount).allSatisfy { $0 == 4 || store.project.patterns[$0] == before.patterns[$0] }, "et sans toucher aux autres motifs")
+        store.undo.undo(); check(store.project == before, "annuler rend tout")
+        m.braid.tap(CGRect(x: 480, y: 14, width: 0, height: 0)); check(m.braid.withKit, "le bouton : AVEC SONS ET TEMPO")
+        m.braid.tap(m.braid.cell(0)); check(store.project.global[G.tempo] == house.tempo && store.project.labels == house.kit!.map(\.name), "les sons et le tempo suivent (\(Int(store.project.global[G.tempo])) BPM)")
+        check((0..<trackCount).allSatisfy { store.project.sounds[$0][P.level] == house.kit![$0].sound[P.level] && store.project.sounds[$0][P.mute] == before.sounds[$0][P.mute] }, "et l'équilibre aussi, sans toucher aux muets")
+        m.track(4); m.braid.family = 5; let others = store.project.patterns[4].lanes; m.braid.tap(m.braid.cell(0))
+        check(lane(4, 4) == Motifs.families[5].motifs[0].parts[0]!.fitted(engine: Int(store.project.sounds[4][P.engine]), root: 0) && (0..<8).allSatisfy { $0 == 4 || lane($0, 4) == others[$0] }, "une partie ne change que sa piste")
+        m.next(1); check(lane(4, 4).steps[1].note == Motifs.families[5].motifs[1].parts[0]!.lane.steps[1].note, "⌘↓ : la partie suivante")
+        m.track(3); m.braid.family = 4; let percs = Motifs.families[4].motifs.count, root = Presets.families[3].presets.first { $0.name == store.project.labels[3] }!.root
+        for _ in 0..<(percs * 3) { m.next(1) }
+        m.braid.tap(m.braid.cell(0)); check(lane(3, 4).steps[0].note == root, "trois tours de percussions : la hauteur ne dérive pas")
+        if ProcessInfo.processInfo.environment["TRESSE_SUPPORT"] != nil {
+            check((try? Motifs.keep("ESSAI/1", store.project, 4)) != nil && Motifs.mine.count == 1, "garder un motif")
+            let was = store.project; m.braid.family = Motifs.families.count
+            store.change("vide") { $0.patterns[4] = Pattern() }; m.braid.tap(m.braid.cell(0))
+            check(store.project.patterns[4] == was.patterns[4] && store.project.sounds == was.sounds, "il revient à l'identique, sons compris")
+            check((try? Motifs.drop(Motifs.mine[0].name)) != nil && Motifs.mine.isEmpty, "et s'efface")
+        }
+        key(53); check(!m.braid.browsing, "Échap : la tresse revient")
+        m.track(1); click(.play); go()
+        click(.rec); go(); click(.key(4)); go(); go(); check(!lane(1, 4).isEmpty, "REC : la note jouée s'écrit dans le motif 5")
+        click(.play); go(); check(!tr_state().playing, "arrêt")
+        print(bad == 0 ? "\nTOUT EST BON" : "\n\(bad) ÉCHEC(S)")
+        return bad == 0 ? 0 : 1
+    }
+
+    /// Ouvre chaque sortie du Mac tour à tour, muette, et regarde si le moteur y avance.
+    static func outputs() -> Int32 {
+        guard ProcessInfo.processInfo.environment["TRESSE_MUTE"] == "1" else { print("à lancer avec TRESSE_MUTE=1"); return 2 }
+        tr_boot(); _ = tr_play(true)
+        let a = Audio(), before = a.chosen
+        func wait(_ s: Double) { RunLoop.main.run(until: Date(timeIntervalSinceNow: s)) }
+        for d in Device.all() {
+            a.chosen = d.uid; wait(0.3)
+            // une grosse carte USB peut mettre un moment à partir
+            let x = tr_state().pos, t = CACurrentMediaTime()
+            while tr_state().pos == x, CACurrentMediaTime() - t < 4 { wait(0.05) }
+            let late = CACurrentMediaTime() - t
+            let ok = a.device == d && a.problem == nil && tr_state().pos != x
+            check(ok, d.name + (ok ? String(format: " (partie en %.1f s)", 0.3 + late) : " — ouverte : \(a.device?.name ?? "non"), problème : \(a.problem ?? "aucun") \(a.detail), avance : \(tr_state().pos != x)"))
+        }
+        a.chosen = nil; wait(0.6); check(a.device == Device.standard(), "suivre le Mac : \(a.device?.name ?? "—")")
+        a.chosen = "appareil-absent"; wait(0.6); check(a.device == Device.standard() && a.chosen == "appareil-absent", "sortie débranchée : repli sur celle du Mac, choix gardé")
+        a.chosen = before; a.stop()
+        return bad == 0 ? 0 : 1
+    }
+
+    // MARK: presets
+
+
+    /// Joue un preset comme le séquenceur le ferait ; rend sa crête, son corps le plus fort, et ce qui reste longtemps après.
+    private static func listen(_ p: Preset, trim: Float? = nil) -> (peak: Float, body: Float, rest: Float, sane: Bool) {
+        tr_boot()
+        for (k, v) in p.sound.enumerated() where !Preset.kept.contains(k) && k != P.delay && k != P.reverb { _ = tr_set(0, Int32(k), k == P.trim ? trim ?? v : v) }
+        _ = tr_set_global(Int32(G.volume), 0.5)          // loin du limiteur
+        _ = render(0.1); var pk = [Float](repeating: 0, count: 10); tr_peaks(&pk)
+        _ = tr_note(0, Int32(p.root), 100)
+        var v = render(p.sound[P.hold] > 0.5 ? 1.5 : 0.35).0
+        _ = tr_note(0, Int32(p.root), 0); v += render(2.65).0
+        tr_peaks(&pk)
+        let g = pk[0] / max(1e-9, peak(v[...])), w = 3840
+        let body = stride(from: 0, to: v.count - w, by: w / 2).map { rms(v[$0..<($0 + w)]) }.max()! * g
+        _ = render(5); tr_peaks(&pk); _ = render(0.5); tr_peaks(&pk)
+        return (pk[0].isFinite ? peak(v[...]) * g : 99, body, pk[0], v.allSatisfy(\.isFinite))
+    }
+    static func calibrate(_ path: String) -> Int32 {
+        var out = "// Fabriqué par `Tresse --calibrer` : le gain qui met chaque preset au niveau de sa famille.\nlet trims: [String: Float] = [\n"
+        for f in Presets.families { let t = Presets.target(f.name); for p in f.presets {
+            let r = listen(p, trim: 1)
+            // le corps vise la cible, sans que la crête passe 0,75
+            let k = t.peak.map { $0 / r.peak } ?? min(t.body / r.body, 0.75 / r.peak)
+            if k > 8 || k < 0.1 { print("à revoir : \(f.name) \(p.name) crête \(r.peak) corps \(r.body)") }
+            out += String(format: "    \"%d %@\": %.2f,\n", Int(p.sound[P.engine]), p.name, max(0.05, min(8, k)))
+        } }
+        return (try? (out + "]\n").write(toFile: path, atomically: true, encoding: .utf8)) == nil ? 1 : 0
+    }
+    /// Chaque texte se lit, chaque ensemble joue quatre mesures avec ses sons.
+    static func motifs() -> Int32 {
+        let all = Motifs.families, parts = all.dropFirst().flatMap(\.motifs)
+        check(Motifs.faults.isEmpty, "tout se lit \(Motifs.faults.joined(separator: ", "))")
+        for f in all { check(Set(f.motifs.map(\.name)).count == f.motifs.count && !f.motifs.isEmpty, "\(f.name) : \(f.motifs.count), aucun nom en double") }
+        check(parts.allSatisfy { !$0.parts[0]!.lane.isEmpty && ![15, 17, 31, 33].contains($0.parts[0]!.lane.length) }, "\(parts.count) parties, aucune vide, aucune mesure d'un pas de trop ou de moins")
+        let scale: Set<Int> = [9, 11, 0, 2, 4, 5, 7]
+        for (i, s) in all[0].motifs.enumerated() {
+            tr_boot(); let fresh = Store(), f = Machine(store: fresh)
+            _ = render(0.05); f.tick(); f.toggleMotifs(); f.loadMotif(s); f.tick(); _ = tr_play(true)
+            let (l, r) = render(Double(s.parts.compactMap { $0?.lane.length }.max() ?? 16) * 2 * 15 / Double(s.tempo) + 1), v = l + r
+            // rejoué quatre fois moins fort, loin du limiteur : la crête d'origine s'en déduit
+            tr_boot(); let calm = Store(), g = Machine(store: calm); _ = render(0.05); g.tick(); g.toggleMotifs(); g.loadMotif(s); calm.edit { for t in 0..<trackCount { $0.sounds[t][P.level] *= 0.5 } }; g.tick(); _ = tr_play(true)
+            let c = render(8), over = 20 * log10(peak((c.0 + c.1)[...]) * 4 / 0.608)
+            let odd = [4, 5, 6, 7].flatMap { t in s.parts[t].map { p in p.drum ? [] : p.lane.steps.filter { $0.on && !scale.contains($0.note % 12) }.map(\.note) } ?? [] }
+            let mute = (0..<8).filter { s.parts[$0] != nil && hits($0) == 0 }
+            check(v.allSatisfy(\.isFinite) && peak(v[...]) <= 0.96 && rms(v[...]) > 0.03 && over < 5 && mute.isEmpty, String(format: "%2d %@ : %.0f BPM, corps %.3f, limiteur %.1f dB", i + 1, s.name, s.tempo, rms(v[...]), max(0, over)) + (odd.isEmpty ? "" : ", \(odd.count) notes de passage") + (mute.isEmpty ? "" : ", muettes : \(mute)"))
+        }
+        print(bad == 0 ? "\nTOUT EST BON" : "\n\(bad) ÉCHEC(S)")
+        return bad == 0 ? 0 : 1
+    }
+    static func presets() -> Int32 {
+        var n = 0, names = Set<String>()
+        for f in Presets.families {
+            let t = Presets.target(f.name)
+            var low = Float.infinity, high: Float = 0, faults: [String] = []
+            for p in f.presets {
+                n += 1; names.insert(f.name + p.name)
+                let r = listen(p), v = t.peak == nil ? r.body : r.peak
+                low = min(low, v); high = max(high, v)
+                if !r.sane || r.peak > 0.9 || r.rest > 0.02 || v < 0.5 * (t.peak ?? t.body) { faults.append(String(format: "%@ (crête %.2f, corps %.3f, reste %.4f)", p.name, r.peak, r.body, r.rest)) }
+            }
+            check(faults.isEmpty, String(format: "%@ : %d sons, de %.2f à %.2f ", f.name, f.presets.count, low, high) + faults.joined(separator: ", "))
+        }
+        check(names.count == n, "\(n) presets, aucun nom en double dans une famille")
+        print(bad == 0 ? "\nTOUT EST BON" : "\n\(bad) ÉCHEC(S)")
+        return bad == 0 ? 0 : 1
+    }
+}

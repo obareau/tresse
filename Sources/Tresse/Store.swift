@@ -1,0 +1,111 @@
+import CTresse
+import Foundation
+
+/// La musique en cours. Chaque changement part vers le moteur, réduit à ce qui a bougé.
+final class Store {
+    static let folder: URL = {
+        if let p = ProcessInfo.processInfo.environment["TRESSE_SUPPORT"] { return URL(fileURLWithPath: p, isDirectory: true) }
+        return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Tresse", isDirectory: true)
+    }()
+    static let current = folder.appendingPathComponent("en-cours.tresse")
+
+    private(set) var project = Project()
+    /// Ce que le moteur a reçu : la différence avec `project` est ce qu'il reste à lui dire.
+    private var sent = Project(), sentMute = [Bool](repeating: false, count: trackCount), fresh = true
+    var solo: Set<Int> = [] { didSet { push() } }
+    private(set) var dirty = false
+    var problem: String?
+    /// Un geste, un pas d'annulation : jamais deux gestes proches réunis.
+    let undo: UndoManager = { let u = UndoManager(); u.groupsByEvent = false; return u }()
+    private var gesture: Project?
+
+    // MARK: modifier
+
+    func edit(_ f: (inout Project) -> Void) { f(&project); dirty = true; push() }
+    /// Un geste entier (un glisser, un tour de bouton) s'annule d'un coup.
+    func begin() { if gesture == nil { gesture = project } }
+    func end(_ name: String) {
+        guard let before = gesture else { return }
+        gesture = nil
+        if before != project { register(before, name) }
+    }
+    func change(_ name: String, _ f: (inout Project) -> Void) { begin(); edit(f); end(name) }
+    private func register(_ before: Project, _ name: String) {
+        undo.beginUndoGrouping()
+        defer { undo.endUndoGrouping() }
+        undo.registerUndo(withTarget: self) { s in
+            let now = s.project
+            s.edit { $0 = before }
+            s.register(now, name)
+        }
+        undo.setActionName(name)
+    }
+    func replace(_ p: Project) { gesture = nil; solo = []; undo.removeAllActions(); edit { $0 = p } }
+
+    /// Un pas que le moteur a déjà écrit lui-même en enregistrant.
+    func absorb(_ w: tr_written) {
+        let s = Step(w.s), q = Int(w.pattern), t = Int(w.track), i = Int(w.step)
+        project.patterns[q].lanes[t].steps[i] = s
+        sent.patterns[q].lanes[t].steps[i] = s
+        dirty = true
+    }
+
+    func silent(_ t: Int) -> Bool { project.sounds[t][P.mute] > 0.5 || (!solo.isEmpty && !solo.contains(t)) }
+
+    // MARK: vers le moteur
+
+    /// Si la file est pleine, ce qui manque repartira au prochain appel.
+    func push() {
+        for g in 0..<Int(TR_GLOBALS) where fresh || sent.global[g] != project.global[g] {
+            guard tr_set_global(Int32(g), project.global[g]) else { return }
+            sent.global[g] = project.global[g]
+        }
+        for t in 0..<trackCount {
+            for k in 0..<Int(TR_PARAMS) where k != P.mute && (fresh || sent.sounds[t][k] != project.sounds[t][k]) {
+                guard tr_set(Int32(t), Int32(k), project.sounds[t][k]) else { return }
+                sent.sounds[t][k] = project.sounds[t][k]
+            }
+            let m = silent(t)
+            if fresh || m != sentMute[t] { guard tr_set(Int32(t), Int32(P.mute), m ? 1 : 0) else { return }; sentMute[t] = m }
+        }
+        fresh = false                   // les pas du moteur partent du même vide que Project()
+        for q in 0..<patternCount where sent.patterns[q] != project.patterns[q] {
+            for t in 0..<trackCount where sent.patterns[q].lanes[t] != project.patterns[q].lanes[t] {
+                let to = project.patterns[q].lanes[t]
+                if sent.patterns[q].lanes[t].length != to.length {
+                    guard tr_set_length(Int32(q), Int32(t), Int32(to.length)) else { return }
+                    sent.patterns[q].lanes[t].length = to.length
+                }
+                for i in 0..<stepCount where sent.patterns[q].lanes[t].steps[i] != to.steps[i] {
+                    guard tr_set_step(Int32(q), Int32(t), Int32(i), to.steps[i].c) else { return }
+                    sent.patterns[q].lanes[t].steps[i] = to.steps[i]
+                }
+            }
+        }
+    }
+
+    // MARK: le disque
+
+    func load() {
+        Presets.load(); Motifs.load()
+        defer { undo.removeAllActions() }
+        let f = Store.current
+        guard FileManager.default.fileExists(atPath: f.path) else { return edit { $0 = Factory.project } }
+        do { let p = try Project(data: Data(contentsOf: f)); edit { $0 = p }; dirty = false } catch {
+            // un fichier illisible n'est jamais écrasé : il est mis de côté
+            let aside = Store.folder.appendingPathComponent("en-cours-illisible-\(Int(Date().timeIntervalSince1970)).tresse")
+            try? FileManager.default.moveItem(at: f, to: aside)
+            problem = "PROJET ILLISIBLE, MIS DE CÔTÉ"
+            edit { $0 = Factory.project }
+        }
+    }
+    @discardableResult func save() -> Bool {
+        guard dirty else { return true }
+        do {
+            try FileManager.default.createDirectory(at: Store.folder, withIntermediateDirectories: true)
+            try project.encoded().write(to: Store.current, options: .atomic)
+            dirty = false; problem = nil
+        } catch { problem = "ÉCRITURE IMPOSSIBLE : " + error.localizedDescription }
+        return !dirty
+    }
+}

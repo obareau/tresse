@@ -1,0 +1,19 @@
+import AppKit
+let app = NSApplication.shared
+let args = CommandLine.arguments
+func after(_ flag: String) -> String? { args.firstIndex(of: flag).flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } }
+if args.contains("--selftest") { exit(SelfTest.run()) }
+if args.contains("--selftest-gestes") { exit(SelfTest.gestures()) }
+if let f = after("--calibrer") { exit(SelfTest.calibrate(f)) }
+if args.contains("--selftest-presets") { exit(SelfTest.presets()) }
+if args.contains("--selftest-motifs") { exit(SelfTest.motifs()) }
+if args.contains("--selftest-sorties") { exit(SelfTest.outputs()) }
+if let f = after("--demo") { SelfTest.demo(to: f); exit(0) }
+if let f = after("--snapshot") { exit(SelfTest.snapshot(f, args.contains("--sons"), args.contains("--motifs"))) }
+// une vérification inconnue ne doit jamais ouvrir l'app sur la vraie musique
+if let a = args.dropFirst().first(where: { $0.hasPrefix("--") }) { print("option inconnue : \(a)"); exit(2) }
+let delegate = AppDelegate()
+app.setActivationPolicy(.regular)
+app.mainMenu = AppDelegate.menu(delegate)
+app.delegate = delegate
+app.run()

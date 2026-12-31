@@ -1,0 +1,825 @@
+import AppKit
+import Carbon.HIToolbox
+import CTresse
+
+/// Un vumètre sur son propre calque : il bouge sans faire redessiner la façade.
+final class Meter: NSView {
+    let design: CGRect, paint: () -> Void
+    init(_ r: CGRect, _ f: @escaping () -> Void) { design = r; paint = f; super.init(frame: .zero); wantsLayer = true }
+    required init?(coder: NSCoder) { fatalError() }
+    override var isFlipped: Bool { true }
+    override func hitTest(_ p: NSPoint) -> NSView? { nil }
+    override func draw(_ dirty: NSRect) {
+        guard let g = NSGraphicsContext.current?.cgContext else { return }
+        g.scaleBy(x: bounds.width / design.width, y: bounds.height / design.height)
+        g.translateBy(x: -design.minX, y: -design.minY)
+        paint()
+    }
+}
+
+/// La machine : la façade est dessinée une fois par taille, le reste suit la musique.
+final class Machine: NSView {
+    static let margin: CGFloat = 16, caption: CGFloat = 30
+    static let design = CGSize(width: Face.size.width + 2 * margin, height: Face.size.height + 2 * margin + caption)
+
+    let store: Store, recorder = Recorder(), braid = BraidView(frame: .zero)
+    var onTick: (() -> Void)?
+    var ports = (midi: "", output: "") { didSet { if ports != oldValue { redraw(captionBox) } } }
+    var outputMenu: (() -> NSMenu)?, midiMenu: (() -> NSMenu)?
+    private var outputBox = CGRect.zero, midiBox = CGRect.zero
+    var problem: String? { didSet { if problem != oldValue { redraw(captionBox) } } }
+    var midiLamp = false { didSet { if midiLamp != oldValue { redraw(captionBox) } } }
+
+    private(set) var track = 0 { didSet { if track != oldValue { chosen = nil; needsDisplay = true; showPlace(); onTrack?(track) } } }
+    var onTrack: ((Int) -> Void)?
+    private var page = 0, follow = true, octave = 3
+    private var chosen: Int? { didSet { if chosen != oldValue { needsDisplay = true } } }      // le pas choisi, sur la piste choisie
+    private var pattern = 0, chain = 0...0
+    private var state = tr_state()
+    private var levels = [CGFloat](repeating: 0, count: 10)
+    private var lastNote = [Int?](repeating: nil, count: trackCount)
+    private var hover: Zone? { didSet { if hover != oldValue { redraw(captionBox); for z in [hover, oldValue] { if let z { redraw(z) } } } } }
+    private var said: (String, Double)?
+    private var face: CGImage?, faceScale: CGFloat = 0, legends = Face.legends(), timer: Timer?, frameCount = 0
+    private var laneClip: Lane?, patternClip: Pattern?
+
+    // le geste en cours
+    private var grabbed: Zone?, grabY: CGFloat = 0, startValue: Float = 0, moved = false, painting = false, erase = false, base: (Int, Int, Float)?
+    private var sounding: [String: (Int, Int)] = [:]                // ce qui tient une note : la souris, une touche → (piste, note)
+
+    init(store: Store) {
+        self.store = store
+        super.init(frame: CGRect(origin: .zero, size: Self.design))
+        addSubview(braid)
+        for t in 0..<trackCount { let r = Face.box[.level(t)]!; meters.append(Meter(r) { [weak self] in self?.drawLevel(t, r) }) }
+        meters.append(Meter(Face.vu) { [weak self] in self?.drawVU() })
+        meters.forEach(addSubview)
+        braid.pick = { [weak self] in self?.track = $0 }
+        braid.choose = { [weak self] in self?.loadSound($0) }
+        braid.step = { [weak self] in self?.nextSound($0) }
+        braid.keep = { [weak self] in self?.keepSound() }
+        braid.chooseMotif = { [weak self] in self?.loadMotif($0) }
+        braid.keepMotif = { [weak self] in self?.keepMotif() }
+        braid.dropMotif = { n in do { try Motifs.drop(n) } catch { NSAlert(error: error).runModal() } }
+        braid.dropMine = { n in do { try Presets.drop(n) } catch { NSAlert(error: error).runModal() } }
+        recorder.onProblem = { [weak self] in self?.problem = $0 }
+        recorder.onTake = { [weak self] in self?.tell("Prise rangée : \($0.lastPathComponent)") }
+        let t = Timer(timeInterval: 1 / 60, repeats: true) { [weak self] _ in self?.tick() }
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+        NotificationCenter.default.addObserver(self, selector: #selector(layoutChanged), name: NSTextInputContext.keyboardSelectionDidChangeNotification, object: nil)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var needsDisplay: Bool { didSet { if needsDisplay { meters.forEach { $0.needsDisplay = true } } } }
+    override var isFlipped: Bool { true }
+    override var isOpaque: Bool { true }
+    override var acceptsFirstResponder: Bool { true }
+    override var undoManager: UndoManager? { store.undo }
+    override func acceptsFirstMouse(for e: NSEvent?) -> Bool { true }
+    @objc private func layoutChanged() { legends = Face.legends(); needsDisplay = true }
+
+    // MARK: géométrie
+
+    private var scale: CGFloat { min(bounds.width / Self.design.width, bounds.height / Self.design.height) }
+    private var origin: CGPoint {
+        CGPoint(x: (bounds.width - Self.design.width * scale) / 2 + Self.margin * scale, y: (bounds.height - Self.design.height * scale) / 2 + Self.margin * scale)
+    }
+    private func area(_ r: CGRect) -> CGRect { CGRect(x: origin.x + r.minX * scale, y: origin.y + r.minY * scale, width: r.width * scale, height: r.height * scale) }
+    private func point(_ e: NSEvent) -> CGPoint { let p = convert(e.locationInWindow, from: nil); return CGPoint(x: (p.x - origin.x) / scale, y: (p.y - origin.y) / scale) }
+    private let captionBox = CGRect(x: 0, y: Face.size.height + 4, width: Face.size.width, height: 34)
+    private func redraw(_ r: CGRect) { setNeedsDisplay(area(r).insetBy(dx: -2, dy: -2)) }
+    private func redraw(_ z: Zone) { if case .level(let t) = z { meters[t].needsDisplay = true } else if let b = Face.box[z] { if case .dial = z { redraw(b.insetBy(dx: -22, dy: -20)) } else { redraw(b.insetBy(dx: -4, dy: -5)) } } }
+    override func layout() { super.layout(); braid.frame = area(Face.screen); for m in meters { m.frame = area(m.design) }; needsDisplay = true }
+
+    // MARK: la musique
+
+    private var sound: [Float] { store.project.sounds[track] }
+    private func engine(_ t: Int) -> Int { Int(store.project.sounds[t][P.engine]) }
+    private var lane: Lane { store.project.patterns[pattern].lanes[track] }
+    private var step: Step? { chosen.map { lane.steps[$0] } }
+    private func editStep(_ i: Int, _ f: (inout Step) -> Void) { store.edit { f(&$0.patterns[pattern].lanes[track].steps[i]) } }
+    func tell(_ s: String) { said = (s, CACurrentMediaTime() + 4); redraw(captionBox) }
+
+    /// La note que prendra un nouveau pas.
+    private func freshNote(_ t: Int) -> Int {
+        lastNote[t] ?? store.project.patterns[pattern].lanes[t].steps.first { $0.on }?.note ?? store.project.patterns.lazy.flatMap { $0.lanes[t].steps }.first { $0.on }?.note
+            ?? [21: 31, 22: 54, 23: 76][engine(t)] ?? 48
+    }
+    func reset() { loaded = nil; lastNote = lastNote.map { _ in nil }; chosen = nil; page = 0; choosePattern(0, 0); needsDisplay = true }
+
+    private func choosePattern(_ p: Int, _ last: Int) {
+        guard tr_pattern(Int32(p), Int32(last)) else { return }
+        chain = p...max(p, last)
+        needsDisplay = true
+    }
+
+    func tick() {
+        onTick?()
+        store.push()
+        var w = tr_written()
+        while tr_take_written(&w) { store.absorb(w); redraw(.pad(Int(w.track), Int(w.step) % 16)) }
+        let s = tr_state(), now = CACurrentMediaTime()
+        if Int(s.pattern) != pattern { pattern = Int(s.pattern); chosen = nil; needsDisplay = true }
+        let steps = positions(s), old = positions(state)
+        if follow, s.playing, chosen == nil, grabbed == nil, steps[track] / 16 != page { page = steps[track] / 16; needsDisplay = true }
+        if s.playing != state.playing { needsDisplay = true }
+        if s.playing { for t in 0..<trackCount where steps[t] != old[t] { redraw(.pad(t, old[t] % 16)); redraw(.pad(t, steps[t] % 16)) } }
+        if s.rec != state.rec { redraw(.rec) }
+        if s.queued != state.queued || (s.queued >= 0 && frameCount % 15 == 0) { for i in 0..<patternCount { redraw(.pattern(i)) } }
+        state = s
+        if let t = said, t.1 < now { said = nil; redraw(captionBox) }
+        frameCount += 1
+        guard frameCount % 2 == 0 else { return }
+        var p = [Float](repeating: 0, count: 10)
+        tr_peaks(&p)
+        for i in 0..<10 {                               // montée immédiate, retombée douce, de -48 à 0 dB
+            let db = p[i] > 0 ? 20 * log10(CGFloat(p[i])) : -99, v = max(0, min(1, (db + 48) / 48), levels[i] - 0.035)
+            if v != levels[i] { levels[i] = v; meters[min(i, 8)].needsDisplay = true }
+        }
+        if recorder.seconds != nil || taking { taking = recorder.seconds != nil; redraw(.take) }
+        braid.scene = .init(lanes: store.project.patterns[pattern].lanes, engines: (0..<trackCount).map(engine), silent: (0..<trackCount).map(store.silent), track: track, page: page,
+                            pattern: pattern, state: s, name: store.project.name, values: (0..<3).map { value(.param($0)) }, sound: soundName(track), preset: store.project.labels[track], motif: motifName)
+        braid.refresh()
+    }
+    private var taking = false, meters: [Meter] = []
+    private func positions(_ s: tr_state_t) -> [Int] { withUnsafeBytes(of: s.step) { $0.bindMemory(to: Int32.self).map(Int.init) } }
+
+    // MARK: les boutons
+
+    static let stepNames = ["FORCE", "DURÉE", "CHANCE", "COUPS", "LIÉ"]
+    private static let stepHints = ["la force du pas", "sa durée, en pas", "sa chance de sonner à chaque tour", "les répétitions dans le pas", "glisse depuis la note d'avant, sans nouvelle attaque"]
+    private func spec(_ d: Dial) -> Knob {
+        switch d {
+        case .param(let p): return P.all[p]
+        case .global(let g): return G.all[g]
+        case .step(let i):
+            let r: (Float, Float, Float) = [(1, 127, 100), (1, 128, 4), (0, 100, 100), (1, 4, 1), (0, 1, 0)][i]
+            return Knob(i, "", Self.stepNames[i], r.0, r.1, r.2, steps: Int(r.1 - r.0) + 1, Self.stepHints[i])
+        }
+    }
+    private func locked(_ d: Dial) -> Bool { if case .param(let p) = d, p < 4, let s = step { return s.lock[p] >= 0 }; return false }
+    private func value(_ d: Dial) -> Float {
+        switch d {
+        case .param(let p): if p < 4, let s = step, s.lock[p] >= 0 { return s.lock[p] }; return sound[p]
+        case .global(let g): return store.project.global[g]
+        case .step(let i):
+            guard let s = step else { return spec(d).start }
+            return [Float(s.vel), Float(s.len), Float(s.prob), Float(s.ratchet), s.slide ? 1 : 0][i]
+        }
+    }
+    private func set(_ d: Dial, _ v: Float) {
+        let v = spec(d).clamp(v)
+        guard v != value(d) else { return }
+        switch d {
+        case .param(let p):
+            if p < 4, let i = chosen { editStep(i) { $0.lock[p] = v }; break }
+            let t = track
+            store.edit { $0.sounds[t][p] = v }
+            // en enregistrant, le geste s'écrit dans les pas qui passent
+            if p < 4, state.rec, state.playing {
+                let i = positions(tr_state())[t]
+                if lane.steps[i].on { editStep(i) { $0.lock[p] = v }; redraw(.pad(t, i % 16)) }
+            }
+            if p == P.level { redraw(.level(t)) }
+        case .global(let g): store.edit { $0.global[g] = v }
+        case .step(let k):
+            guard let i = chosen else { return }
+            editStep(i) { s in
+                switch k { case 0: s.vel = Int(v); case 1: s.len = Int(v); case 2: s.prob = Int(v); case 3: s.ratchet = Int(v); default: s.slide = v > 0.5 }
+            }
+        }
+        redraw(.dial(d)); redraw(captionBox)
+        if d == .global(G.tempo) { redraw(.tempo) }
+        if let i = chosen { redraw(.pad(track, i % 16)) }
+    }
+    private func say(_ d: Dial) -> String {
+        let v = value(d)
+        switch d {
+        case .param(let p): return Say.param(p, v, engine: engine(track))
+        case .global(let g): return Say.global(g, v)
+        case .step(let i):
+            guard step != nil else { return "—" }
+            return i == 1 ? String(format: v.truncatingRemainder(dividingBy: 8) == 0 ? "%.0f" : "%.2f", v / 8) : i == 2 ? "\(Int(v)) %" : i == 4 ? (v > 0.5 ? "OUI" : "NON") : "\(Int(v))"
+        }
+    }
+    /// Une course entière demande 160 points, dix fois plus fin avec Majuscule.
+    private func turn(_ d: Dial, from: Float, by px: CGFloat, fine: Bool) {
+        let k = spec(d), curve: CGFloat = d == .step(1) ? 0.35 : 1
+        set(d, from + Float(px / 160 * (fine ? 0.1 : 1) * curve) * (k.high - k.low))
+    }
+
+    // MARK: les sons
+
+    func track(_ t: Int) { track = t }
+    /// Le preset de la piste, avec une étoile s'il a été retouché.
+    func soundName(_ t: Int) -> String {
+        let n = store.project.labels[t]
+        guard !n.isEmpty else { return "SON LIBRE" }
+        return Presets.all.contains { $0.presets.contains { $0.name == n && $0.same(as: store.project.sounds[t]) } } ? n : n + " *"
+    }
+    @objc func toggleSounds() { show(.sounds) }
+    @objc func toggleMotifs() {
+        // sur un projet vierge, un ensemble a besoin de ses sons ; sinon les tiens sont gardés
+        if braid.open != .motifs, store.project.patterns.allSatisfy(\.isEmpty) { braid.withKit = true }
+        show(.motifs)
+    }
+    private func show(_ c: BraidView.Catalog) {
+        braid.open = braid.open == c ? nil : c
+        showPlace()
+        redraw(.sounds); redraw(.motifs)
+    }
+    /// Ouvre le catalogue là où la piste a son son ; sinon à la famille qui ressemble à son moteur.
+    private func showPlace() {
+        guard braid.open == .sounds else { return }
+        if let (f, i) = place(track) { braid.family = f; braid.reveal(i) } else { braid.family = guess }
+    }
+    private var guess: Int { [21: 0, 22: 1, 23: 2, 20: 3, 18: 3, 0: 4, 2: 4, 14: 7, 6: 8, 15: 9, 16: 10, 17: 10][engine(track)] ?? 5 }
+    /// Où se trouve le son d'une piste dans le catalogue.
+    private func place(_ t: Int) -> (Int, Int)? {
+        let n = store.project.labels[t], e = store.project.sounds[t][P.engine]
+        for (f, x) in Presets.all.enumerated() { if let i = x.presets.firstIndex(where: { $0.name == n && $0.sound[P.engine] == e }) { return (f, i) } }
+        return nil
+    }
+    private func loadSound(_ p: Preset) {
+        let t = track, empty = !store.project.patterns.contains { !$0.lanes[t].isEmpty }
+        store.change("Son") { $0.sounds[t] = p.applied(to: $0.sounds[t]); $0.labels[t] = p.name }
+        if empty { lastNote[t] = p.root }
+        needsDisplay = true
+        // en lecture, le motif le fait déjà entendre
+        if !state.playing || lane.isEmpty { taste(empty ? p.root : freshNote(t), 0.35) }
+    }
+    func nextSound(_ d: Int) {
+        let all = Presets.all, (f, i) = place(track) ?? (braid.open == .sounds ? braid.family : guess, d > 0 ? -1 : 0), n = all[f].presets.count
+        guard n > 0 else { return }
+        let k = (i + d + n) % n
+        if braid.open == .sounds { if braid.family != f { braid.family = f }; braid.reveal(k) }
+        loadSound(all[f].presets[k])
+    }
+    /// Suivant, précédent : dans le catalogue ouvert, celui des sons par défaut.
+    func next(_ d: Int) { if braid.open == .motifs { nextMotif(d) } else { nextSound(d) } }
+
+    // MARK: les motifs
+
+    /// Le dernier motif chargé, et ce qu'il a écrit : le catalogue le montre tant qu'il n'est pas retouché.
+    private var loaded: (family: Int, name: String, pattern: Int, track: Int?, lanes: [Lane])?
+    private var motifName: String {
+        guard braid.open == .motifs, let l = loaded, l.pattern == pattern, l.family < Motifs.all.count else { return "" }
+        let now = store.project.patterns[pattern].lanes
+        return (l.track.map { $0 == track && [now[$0]] == l.lanes } ?? (now == l.lanes)) ? Motifs.all[l.family].name + l.name : ""
+    }
+    /// La note où frappe une piste : celle qu'elle joue déjà, sinon celle de son preset, sinon celle de son moteur.
+    private func home(_ t: Int) -> Int {
+        let played = Set(store.project.patterns[pattern].lanes[t].steps.filter(\.on).map(\.note))
+        if played.count == 1 { return played.first! }
+        if let (f, i) = place(t), f < Presets.families.count { return Presets.families[f].presets[i].root }
+        return [21: 31, 22: 54, 23: 76][engine(t)] ?? played.min() ?? lastNote[t] ?? 60
+    }
+    func loadMotif(_ m: Motif) {
+        let kit = braid.withKit ? m.kit : nil, q = pattern, t = track
+        let roots = (0..<trackCount).map { kit?[$0].root ?? home($0) }
+        store.change("Motif") { p in
+            if let k = kit {
+                for i in 0..<trackCount { p.sounds[i] = k[i].mixed(to: p.sounds[i]); p.labels[i] = k[i].name }
+                p.global[G.tempo] = G.all[G.tempo].clamp(m.tempo); p.global[G.swing] = G.all[G.swing].clamp(m.swing)
+            }
+            func lane(_ x: Part?, _ i: Int) -> Lane { x?.fitted(engine: Int(p.sounds[i][P.engine]), root: roots[i]) ?? Lane() }
+            if m.whole { for i in 0..<trackCount { p.patterns[q].lanes[i] = lane(m.parts[i], i) } } else { p.patterns[q].lanes[t] = lane(m.parts[0], t) }
+        }
+        if kit != nil { lastNote = lastNote.map { _ in nil } }
+        let now = store.project.patterns[q].lanes
+        loaded = (braid.family, m.name, q, m.whole ? nil : t, m.whole ? now : [now[t]])
+        chosen = nil; needsDisplay = true
+        if !state.playing { tell("\(m.name), dans le motif \(q + 1) — espace pour l'écouter") }
+    }
+    func nextMotif(_ d: Int) {
+        let list = Motifs.all[braid.family].motifs, n = list.count
+        guard n > 0 else { return }
+        let at = loaded.flatMap { l in l.family == braid.family ? list.firstIndex { $0.name == l.name } : nil } ?? (d > 0 ? -1 : 0), k = (at + d + n) % n
+        braid.reveal(k); loadMotif(list[k])
+    }
+    @objc func keepMotif() {
+        guard !store.project.patterns[pattern].isEmpty else { return tell("Le motif \(pattern + 1) est vide : rien à garder") }
+        let a = NSAlert(), f = NSTextField(frame: CGRect(x: 0, y: 0, width: 260, height: 24)), q = pattern
+        a.messageText = "Garder le motif \(q + 1)"
+        a.informativeText = "Il rejoindra LES TIENS, avec ses sons et son tempo. Un nom déjà pris est remplacé."
+        a.accessoryView = f; a.addButton(withTitle: "Garder"); a.addButton(withTitle: "Annuler"); a.window.initialFirstResponder = f
+        guard a.runModal() == .alertFirstButtonReturn else { return }
+        let n = String(f.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).uppercased().prefix(24))
+        guard !n.isEmpty, !n.hasPrefix(".") else { return }
+        do {
+            try Motifs.keep(n, store.project, q)
+            if braid.open == .motifs { braid.family = Motifs.families.count }
+            tell("Motif gardé : \(n)")
+        } catch { NSAlert(error: error).runModal() }
+    }
+
+    // MARK: garder un son
+
+    @objc func keepSound() {
+        let a = NSAlert(), f = NSTextField(frame: CGRect(x: 0, y: 0, width: 260, height: 24)), t = track
+        a.messageText = "Garder le son de la piste \(t + 1)"
+        a.informativeText = "Il rejoindra LES TIENS. Un nom déjà pris est remplacé."
+        f.stringValue = store.project.labels[t]
+        a.accessoryView = f; a.addButton(withTitle: "Garder"); a.addButton(withTitle: "Annuler"); a.window.initialFirstResponder = f
+        guard a.runModal() == .alertFirstButtonReturn else { return }
+        let n = String(f.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).uppercased().prefix(24))
+        guard !n.isEmpty else { return }
+        do {
+            try Presets.keep(Preset(name: n, root: freshNote(t), sound: store.project.sounds[t]))
+            store.edit { $0.labels[t] = n }
+            if braid.open == .sounds { braid.family = Presets.families.count }
+            tell("Son gardé : \(n)")
+        } catch { NSAlert(error: error).runModal() }
+    }
+    /// Fait entendre une note brève.
+    private func taste(_ n: Int, _ s: Double) {
+        let t = Int32(track)
+        _ = tr_note(t, Int32(n), 100)
+        DispatchQueue.main.asyncAfter(deadline: .now() + s) { _ = tr_note(t, Int32(n), 0) }
+    }
+
+    // MARK: jouer
+
+    private func play(_ note: Int, _ vel: Int, _ source: String) {
+        guard (0...127).contains(note), sounding[source] == nil else { return }
+        lastNote[track] = note
+        if let i = chosen { store.change("Note du pas") { $0.patterns[pattern].lanes[track].steps[i].note = note; $0.patterns[pattern].lanes[track].steps[i].on = true }; redraw(.pad(track, i % 16)) }
+        sounding[source] = (track, note)
+        _ = tr_note(Int32(track), Int32(note), Int32(vel))
+        redraw(Face.piano)
+    }
+    private func release(_ source: String) {
+        guard let (t, n) = sounding.removeValue(forKey: source) else { return }
+        _ = tr_note(Int32(t), Int32(n), 0)
+        redraw(Face.piano)
+    }
+    func releaseAll() { for s in Array(sounding.keys) { release(s) } }
+    @objc func togglePlay() { _ = tr_play(!state.playing) }
+    @objc func toggleRec() { _ = tr_rec(!state.rec) }
+    @objc func toggleTake() { recorder.toggle(store.project.name); redraw(.take) }
+
+    // MARK: la souris
+
+    override func mouseDown(with e: NSEvent) {
+        window?.makeFirstResponder(self)
+        if e.modifierFlags.contains(.control) { return rightMouseDown(with: e) }
+        for (b, m) in [(outputBox, outputMenu), (midiBox, midiMenu)] where b.contains(point(e)) {
+            m?().popUp(positioning: nil, at: CGPoint(x: area(b).minX, y: area(b).minY), in: self); return
+        }
+        guard let z = Face.hit(point(e)) else { return }
+        grabbed = z; grabY = e.locationInWindow.y; moved = false; painting = false
+        let shift = e.modifierFlags.contains(.shift), opt = e.modifierFlags.contains(.option)
+        switch z {
+        case .play: togglePlay()
+        case .rec: toggleRec()
+        case .take: toggleTake()
+        case .sounds: toggleSounds()
+        case .motifs: toggleMotifs()
+        case .tempo: store.begin(); startValue = store.project.global[G.tempo]
+        case .dial(let d):
+            store.begin()
+            if Face.isSwitch(d) { set(d, value(d) > 0.5 ? 0 : 1) }
+            else if e.clickCount == 2 { if locked(d) { unlock(d) } else { set(d, spec(d).start) } }
+            else if case .param(let p) = d, p < 4, chosen == nil, state.rec, state.playing { base = (track, p, sound[p]) }
+            startValue = value(d)
+        case .engine(let i): let t = track; store.change("Moteur") { $0.sounds[t][P.engine] = Float(i); $0.sounds[t][P.trim] = 1; $0.labels[t] = "" }; needsDisplay = true
+        case .pattern(let p):
+            if shift { let a = Int(state.queued) >= 0 ? Int(state.queued) : pattern; choosePattern(min(a, p), max(a, p)) } else { choosePattern(p, p) }
+        case .page(let p): page = p; follow = false; chosen = nil; needsDisplay = true
+        case .follow: follow.toggle(); redraw(.follow)
+        case .track(let t): track = t
+        case .mute(let t): store.change("Muet") { $0.sounds[t][P.mute] = $0.sounds[t][P.mute] > 0.5 ? 0 : 1 }; needsDisplay = true
+        case .solo(let t): if store.solo.contains(t) { store.solo.remove(t) } else if shift { store.solo.insert(t) } else { store.solo = [t] }; needsDisplay = true
+        case .level(let t): track = t; store.begin(); drag(level: t, point(e))
+        case .pad(let t, let k):
+            track = t
+            let i = page * 16 + k
+            store.begin()
+            if opt { store.edit { $0.patterns[pattern].lanes[t].length = i + 1 }; needsDisplay = true; painting = true; moved = true; return }
+            if shift { chosen = chosen == i ? nil : i; moved = true; return }
+            let s = lane.steps[i]
+            if i >= lane.length { store.edit { $0.patterns[pattern].lanes[t].length = i + 1 }; needsDisplay = true }
+            if s.on { startValue = Float(s.vel) } else { put(i); painting = true }
+        case .octave(let d): octave = max(0, min(8, octave + d)); redraw(Face.piano)
+        case .key(let n): play(12 * (octave + 1) + n, 100, "souris")
+        }
+        redraw(z)
+    }
+    /// Pose un pas, avec la dernière note jouée sur la piste.
+    private func put(_ i: Int) {
+        let n = freshNote(track)
+        editStep(i) { $0.on = true; $0.note = n }
+        if let c = chosen, c != i { chosen = nil }
+        redraw(.pad(track, i % 16))
+        if !state.playing { taste(n, 0.15) }
+    }
+    private func unlock(_ d: Dial) {
+        guard case .param(let p) = d, p < 4, let i = chosen else { return }
+        editStep(i) { $0.lock[p] = -1 }
+        redraw(.dial(d)); redraw(.pad(track, i % 16))
+    }
+    private func drag(level t: Int, _ p: CGPoint) {
+        let r = Face.box[.level(t)]!, v = Float(max(0, min(1, (p.x - r.minX - 4) / (r.width - 8))))
+        store.edit { $0.sounds[t][P.level] = v }
+        redraw(.level(t)); redraw(.dial(.param(P.level)))
+    }
+
+    override func mouseDragged(with e: NSEvent) {
+        guard let z = grabbed else { return }
+        let dy = (e.locationInWindow.y - grabY) / scale, fine = e.modifierFlags.contains(.shift)
+        switch z {
+        case .tempo: set(.global(G.tempo), ((startValue + Float(dy) * (fine ? 0.1 : 0.5)) * 10).rounded() / 10); redraw(.tempo)
+        case .dial(let d) where !Face.isSwitch(d): turn(d, from: startValue, by: dy, fine: fine)
+        case .level(let t): drag(level: t, point(e))
+        case .pad(let t, let k):
+            if painting {                               // on étale des pas le long de la piste
+                if !moved, case .pad(let u, let j)? = Face.hit(point(e)), u == t, page * 16 + j < lane.length, !lane.steps[page * 16 + j].on { put(page * 16 + j) }
+            } else if !moved || startValue >= 0, abs(dy) > 3 || moved, !fine || moved {
+                guard lane.steps[page * 16 + k].on else { return }
+                moved = true
+                editStep(page * 16 + k) { $0.vel = max(1, min(127, Int(startValue) + Int(dy))) }
+                redraw(z); tell("Force du pas : \(lane.steps[page * 16 + k].vel)")
+            }
+        case .key: if case .key(let n)? = Face.hit(point(e)), .key(n) != z { release("souris"); grabbed = .key(n); play(12 * (octave + 1) + n, 100, "souris") }
+        default: break
+        }
+    }
+    override func mouseUp(with e: NSEvent) {
+        guard let z = grabbed else { return }
+        grabbed = nil
+        release("souris")
+        if case .pad(let t, let k) = z {
+            if !moved, !painting { let i = page * 16 + k; editStep(i) { $0 = Step(note: $0.note) }; if chosen == i { chosen = nil }; redraw(.pad(t, k)) }
+            store.end("Pas")
+        } else if case .dial(let d) = z {
+            if let (t, p, v) = base { store.edit { $0.sounds[t][p] = v }; base = nil }
+            store.end(spec(d).name)
+        } else { store.end(z == .tempo ? "Tempo" : "Niveau") }
+        redraw(z)
+    }
+    override func rightMouseDown(with e: NSEvent) {
+        window?.makeFirstResponder(self)
+        guard let z = Face.hit(point(e)), grabbed == nil else { return }
+        switch z {
+        case .pad(let t, let k): track = t; let i = page * 16 + k; chosen = chosen == i ? nil : i
+        case .dial(let d): if locked(d) { store.begin(); unlock(d); store.end("Verrou") }
+        case .track(let t), .level(let t): track = t; NSMenu.popUpContextMenu(trackMenu(), with: e, for: self)
+        case .pattern(let p): NSMenu.popUpContextMenu(patternMenu(p), with: e, for: self)
+        default: break
+        }
+    }
+    private var wheel: (Zone?, CGFloat) = (nil, 0), wheelEnd: DispatchWorkItem?
+    override func scrollWheel(with e: NSEvent) {
+        guard e.momentumPhase == [], grabbed == nil, let z = Face.hit(point(e)) else { return }
+        let d: Dial
+        switch z { case .dial(let x) where !Face.isSwitch(x): d = x; case .tempo: d = .global(G.tempo); default: return }
+        let raw = e.isDirectionInvertedFromDevice ? -e.scrollingDeltaY : e.scrollingDeltaY, k = spec(d)
+        store.begin()
+        wheel = (z, (wheel.0 == z ? wheel.1 : 0) + raw * (e.hasPreciseScrollingDeltas ? 1 : 10))
+        let unit = d == .global(G.tempo) ? 1 : k.steps.map { ($0 > 60 ? 2 : (k.high - k.low) / Float($0 - 1)) } ?? (k.high - k.low) / 200, px: CGFloat = k.steps != nil || z == .tempo ? 10 : 1
+        let n = Int(wheel.1 / px)
+        if n != 0 { wheel.1 -= CGFloat(n) * px; set(d, value(d) + Float(n) * unit) }
+        wheelEnd?.cancel()
+        let w = DispatchWorkItem { [weak self] in if self?.grabbed == nil { self?.store.end(k.name) } }
+        wheelEnd = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: w)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self))
+    }
+    override func mouseMoved(with e: NSEvent) { hover = Face.hit(point(e)) }
+    override func mouseExited(with e: NSEvent) { hover = nil }
+
+    // MARK: le clavier
+
+    override func keyDown(with e: NSEvent) {
+        guard e.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return super.keyDown(with: e) }
+        let code = Int(e.keyCode), shift = e.modifierFlags.contains(.shift)
+        if code == kVK_UpArrow || code == kVK_DownArrow {
+            guard let i = chosen else { return }
+            let d = (code == kVK_UpArrow ? 1 : -1) * (shift ? 12 : 1)
+            store.change("Note du pas") { let n = $0.patterns[pattern].lanes[track].steps[i].note; $0.patterns[pattern].lanes[track].steps[i].note = max(0, min(127, n + d)) }
+            lastNote[track] = lane.steps[i].note
+            redraw(.pad(track, i % 16)); redraw(Face.stepTray); return
+        }
+        guard !e.isARepeat else { return }
+        if let n = Face.piano2[code] { return play(12 * (octave + 1) + n, shift ? 127 : 100, "t\(code)") }
+        if let t = Face.digits.firstIndex(of: code) {
+            if shift { store.change("Muet") { $0.sounds[t][P.mute] = $0.sounds[t][P.mute] > 0.5 ? 0 : 1 }; needsDisplay = true } else { track = t }
+            return
+        }
+        switch code {
+        case kVK_Space: togglePlay()
+        case kVK_Return: toggleRec()
+        case kVK_Escape: if let c = braid.open { show(c) } else { chosen = nil }
+        case kVK_ANSI_Z, kVK_ANSI_X: octave = max(0, min(8, octave + (code == kVK_ANSI_X ? 1 : -1))); redraw(Face.piano)
+        case kVK_LeftArrow, kVK_RightArrow:
+            let d = code == kVK_RightArrow ? 1 : -1
+            if let i = chosen { let n = (i + d + lane.length) % lane.length; chosen = n; page = n / 16 } else { page = (page + d + 4) % 4; follow = false }
+            needsDisplay = true
+        case kVK_Delete, kVK_ForwardDelete:
+            guard let i = chosen else { return }
+            store.change("Effacer le pas") { $0.patterns[pattern].lanes[track].steps[i] = Step() }; needsDisplay = true
+        default: super.keyDown(with: e)
+        }
+    }
+    override func keyUp(with e: NSEvent) { release("t\(e.keyCode)") }
+
+    // MARK: menus
+
+    private final class Item: NSMenuItem {
+        let run: () -> Void
+        init(_ t: String, _ on: Bool = true, _ f: @escaping () -> Void) { run = f; super.init(title: t, action: #selector(go), keyEquivalent: ""); target = self; isEnabled = on }
+        required init(coder: NSCoder) { fatalError() }
+        @objc func go() { run() }
+    }
+    private func menu(_ i: [NSMenuItem]) -> NSMenu { let m = NSMenu(); m.autoenablesItems = false; i.forEach(m.addItem); return m }
+    private func editLane(_ name: String, _ f: (inout Lane) -> Void) { let t = track; store.change(name) { f(&$0.patterns[pattern].lanes[t]) }; chosen = nil; needsDisplay = true }
+
+    private func trackMenu() -> NSMenu {
+        let sow = NSMenuItem(title: "Semer des coups réguliers", action: nil, keyEquivalent: ""), note = freshNote(track), len = lane.length
+        sow.submenu = menu([2, 3, 4, 5, 6, 7, 9, 11, 13].filter { $0 <= len }.map { n in
+            Item("\(n) coups sur \(len) pas") { [weak self] in self?.editLane("Semer") { l in
+                for i in 0..<len { let on = i * n % len < n; l.steps[i] = on ? Step(on: true, note: note, vel: i == 0 ? 118 : 96) : Step(note: note) }
+            } }
+        })
+        func shift(_ d: Int) { editLane("Décaler") { l in let s = l.steps, n = l.length; for i in 0..<n { l.steps[(i + d + n) % n] = s[i] } } }
+        let empty = lane.isEmpty
+        return menu([sow, Item("Décaler d'un pas à gauche", !empty) { shift(-1) }, Item("Décaler d'un pas à droite", !empty) { shift(1) }, .separator(),
+                     Item("Copier la piste", !empty) { [weak self] in self?.laneClip = self?.lane },
+                     Item("Coller la piste", laneClip != nil) { [weak self] in if let c = self?.laneClip { self?.editLane("Coller") { $0 = c } } }, .separator(),
+                     Item("Vider la piste", !empty) { [weak self] in self?.editLane("Vider") { $0 = Lane() } }])
+    }
+    private func patternMenu(_ p: Int) -> NSMenu {
+        let it = store.project.patterns[p]
+        func put(_ n: String, _ v: Pattern) { store.change(n) { $0.patterns[p] = v }; chosen = nil; needsDisplay = true }
+        return menu([Item("Enchaîner du motif \(min(pattern, p) + 1) au motif \(max(pattern, p) + 1)", p != pattern) { [weak self] in if let s = self { s.choosePattern(min(s.pattern, p), max(s.pattern, p)) } }, .separator(),
+                     Item("Copier le motif \(p + 1)", !it.isEmpty) { [weak self] in self?.patternClip = it },
+                     Item("Coller ici", patternClip != nil) { [weak self] in if let c = self?.patternClip { put("Coller", c) } }, .separator(),
+                     Item("Vider le motif \(p + 1)", !it.isEmpty) { put("Vider", Pattern()) }])
+    }
+
+    // MARK: dessin
+
+    override func viewDidChangeBackingProperties() { face = nil; needsDisplay = true }
+
+    override func draw(_ dirty: NSRect) {
+        guard let g = NSGraphicsContext.current?.cgContext else { return }
+        Ink.black.setFill(); dirty.fill()
+        g.saveGState()
+        g.translateBy(x: origin.x, y: origin.y); g.scaleBy(x: scale, y: scale)
+        let px = scale * (window?.backingScaleFactor ?? 2)
+        if face == nil || faceScale != px { face = drawFace(px); faceScale = px }
+        if let f = face { Ink.image(f, CGRect(origin: .zero, size: Face.size), g, smooth: true) }
+        for (z, r) in Face.zones.reversed() where needsToDraw(area(r.insetBy(dx: -20, dy: -20))) { draw(z, r, g) }
+        if needsToDraw(area(Face.stepTray)) { drawStepTitle() }
+        if needsToDraw(area(captionBox)) { drawCaption() }
+        g.restoreGState()
+    }
+
+    private func drawFace(_ px: CGFloat) -> CGImage? {
+        let w = Int((Face.size.width * px).rounded(.up)), h = Int((Face.size.height * px).rounded(.up))
+        guard w > 0, h > 0, let g = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        g.translateBy(x: 0, y: CGFloat(h)); g.scaleBy(x: CGFloat(w) / Face.size.width, y: -CGFloat(h) / Face.size.height)
+        NSGraphicsContext.saveGraphicsState(); defer { NSGraphicsContext.restoreGraphicsState() }
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: g, flipped: true)
+        let body = CGRect(origin: .zero, size: Face.size).insetBy(dx: 1, dy: 1)
+        g.saveGState()
+        Ink.round(body, 26).addClip()
+        Ink.paper.setFill(); body.fill()
+        if let d = Ink.dither(Face.size, 0xCBC5BA, { u, v in let s = (u - 0.5) * 2; return v * v * 0.38 + s * s * s * s * 0.3 - 0.04 }) { Ink.image(d, body, g, smooth: false) }
+        g.restoreGState()
+        Ink.c(0xFFFDF8, 0.8).setStroke(); let rim = Ink.round(body.insetBy(dx: 2, dy: 2), 24); rim.lineWidth = 2; rim.stroke()
+        Ink.tray(Face.screen.insetBy(dx: -14, dy: -12), 16)
+        for r in [Face.grid, Face.stepTray, Face.piano] { Ink.tray(r, 14) }
+        Ink.tray(Face.box[.tempo]!, 9); Ink.tray(Face.vu, 6)
+        // le nom, et trois brins qui se tressent
+        Ink.text("TRESSE", 30, Ink.black, bold: true, kern: 5).draw(at: CGPoint(x: 28, y: 18))
+        for over in [false, true] { for k in 0..<3 {
+            var run: [CGPoint] = []
+            func lay() {
+                if run.count > 1 { for (w, c) in [(CGFloat(6), Ink.paper), (2.6, k == 1 ? Ink.orange : Ink.black)] { g.setStrokeColor(c.cgColor); g.setLineWidth(w); g.addLines(between: run); g.strokePath() } }
+                run = []
+            }
+            for i in 0...150 {
+                let a = Double(i) / 150 * 5 * .pi + Double(k) * 2 * .pi / 3
+                if (sin(2 * a) >= 0) == over { run.append(CGPoint(x: 30 + CGFloat(i) * 1.02, y: 61 + CGFloat(sin(a)) * 6)) } else { lay() }
+            }
+            lay()
+        } }
+        for (t, x, w) in [("MÉLANGE", Face.mix.minX, Face.mix.width)] {
+            Ink.text(t, 10, Ink.black, bold: true, kern: 2).draw(at: CGPoint(x: x + 6, y: 376))
+            Ink.black.setFill(); CGRect(x: x + 6, y: 392, width: w - 12, height: 1.5).fill()
+        }
+        for i in 0..<16 { Ink.center(Ink.text("\(i % 4 == 0 ? "" : "")\(i + 1)", 9, i % 4 == 0 ? Ink.orange : Ink.c(0xE8E4DC, 0.45), bold: i % 4 == 0), Face.pad(0, i).midX, 386) }
+        return g.makeImage()
+    }
+
+    private func draw(_ z: Zone, _ r: CGRect, _ g: CGContext) {
+        let down = grabbed == z
+        switch z {
+        case .play:
+            let on = state.playing, t = Ink.key(r, 9, down: down, on ? Ink.orange : Ink.cap), p = NSBezierPath()
+            (on ? Ink.black : Ink.paper).setFill()
+            if on { CGRect(x: t.midX - 7, y: t.midY - 7, width: 14, height: 14).fill() } else { p.move(to: CGPoint(x: t.midX - 7, y: t.midY - 9)); p.line(to: CGPoint(x: t.midX + 10, y: t.midY)); p.line(to: CGPoint(x: t.midX - 7, y: t.midY + 9)); p.close(); p.fill() }
+        case .rec:
+            let t = Ink.key(r, 9, down: down, state.rec ? Ink.orange : Ink.cap)
+            (state.rec ? Ink.black : Ink.orange).setFill(); NSBezierPath(ovalIn: CGRect(x: t.midX - 8, y: t.midY - 8, width: 16, height: 16)).fill()
+        case .take:
+            let s = recorder.seconds, t = Ink.key(r, 9, down: down, s == nil ? Ink.cap : Ink.orange), c = s == nil ? Ink.paper : Ink.black
+            Ink.center(Ink.text("PRISE WAV", 10.5, c, bold: true, kern: 1), t.midX, t.midY - 7)
+            Ink.center(Ink.text(s.map { String(format: "%d:%04.1f", Int($0) / 60, $0.truncatingRemainder(dividingBy: 60)) } ?? "PRÊTE", 11, s == nil ? Ink.c(0xE8E4DC, 0.5) : c), t.midX, t.midY + 9)
+        case .sounds, .motifs:
+            let on = braid.open == (z == .sounds ? .sounds : .motifs), t = Ink.key(r, 6, down: down || on, on ? Ink.orange : Ink.cap)
+            Ink.center(Ink.text(z == .sounds ? "SONS" : "MOTIFS", 10, on ? Ink.black : Ink.paper, bold: true, kern: 1), t.midX, t.midY)
+        case .tempo:
+            Ink.center(Ink.text(Say.global(G.tempo, store.project.global[G.tempo]), 25, Ink.orange, bold: true), r.midX, r.midY - 5)
+            Ink.center(Ink.text("BPM", 8.5, Ink.c(0xE8E4DC, 0.55), kern: 2), r.midX, r.maxY - 8)
+        case .engine(let i):
+            let on = i == engine(track), t = Ink.key(r, 6, down: down || on, on ? Ink.orange : Ink.cap)
+            Ink.center(Ink.text(EngineInfo.all[i].short, 10.5, on ? Ink.black : Ink.paper, bold: on), t.midX, t.midY)
+        case .pattern(let i):
+            let on = i == pattern, wait = Int(state.queued) == i && Int(CACurrentMediaTime() * 4) % 2 == 0, linked = chain.count > 1 && chain.contains(i)
+            let t = Ink.key(r, 7, down: down, on ? Ink.orange : wait ? Ink.c(0x9A4A12) : Ink.cap), full = !store.project.patterns[i].isEmpty
+            Ink.center(Ink.text("\(i + 1)", 12, on ? Ink.black : full ? Ink.paper : Ink.c(0xE8E4DC, 0.35), bold: full), t.midX, t.midY - 5)
+            if full { (on ? Ink.black : Ink.paper).setFill(); CGRect(x: t.midX - 2.5, y: t.midY + 8, width: 5, height: 5).fill() }
+            if linked { Ink.orange.setFill(); CGRect(x: r.minX - (i > chain.lowerBound ? 5 : 0), y: r.maxY + 5, width: r.width + (i > chain.lowerBound ? 5 : 0), height: 3).fill() }
+        case .page(let i):
+            let on = i == page, used = i * 16 < lane.length
+            (on ? Ink.orange : Ink.cap).setFill(); Ink.round(r, 4).fill()
+            Ink.center(Ink.text("\(i + 1)", 10, on ? Ink.black : used ? Ink.paper : Ink.c(0xE8E4DC, 0.3), bold: on), r.midX, r.midY)
+            if i == 0 { Ink.text("PAGE", 9, Ink.c(0xE8E4DC, 0.55), kern: 1).draw(at: CGPoint(x: 40, y: 380)) }
+        case .follow:
+            (follow ? Ink.orange : Ink.cap).setFill(); Ink.round(r, 4).fill()
+            Ink.center(Ink.text("SUIVRE", 9.5, follow ? Ink.black : Ink.paper, bold: follow, kern: 1), r.midX, r.midY)
+        case .track(let t):
+            let on = t == track, q = store.silent(t)
+            (on ? Ink.orange : Ink.cap).setFill(); Ink.round(r, 7).fill()
+            Ink.text("\(t + 1)", 14, on ? Ink.black : Ink.orange, bold: true).draw(at: CGPoint(x: r.minX + 9, y: r.midY - 9))
+            Ink.text(EngineInfo.all[engine(t)].short, 11.5, on ? Ink.black : Ink.c(0xE8E4DC, q ? 0.35 : 1), bold: on).draw(at: CGPoint(x: r.minX + 30, y: r.midY - 7))
+        case .level: break                              // sur son calque
+        case .mute(let t):
+            let on = store.project.sounds[t][P.mute] > 0.5, k = Ink.key(r, 5, down: on, on ? Ink.paper : Ink.cap)
+            Ink.center(Ink.text("M", 11, on ? Ink.black : Ink.c(0xE8E4DC, 0.7), bold: true), k.midX, k.midY)
+        case .solo(let t):
+            let on = store.solo.contains(t), k = Ink.key(r, 5, down: on, on ? Ink.orange : Ink.cap)
+            Ink.center(Ink.text("S", 11, on ? Ink.black : Ink.c(0xE8E4DC, 0.7), bold: true), k.midX, k.midY)
+        case .pad(let t, let k): drawPad(t, k, r)
+        case .octave(let d):
+            let k = Ink.key(r, 6, down: down, Ink.cap)
+            Ink.center(Ink.text(d > 0 ? "+" : "−", 15, Ink.paper, bold: true), k.midX, k.midY)
+        case .key(let n): drawKey(n, r)
+        case .dial(let d): drawDial(d, r)
+        }
+    }
+
+    private func drawLevel(_ t: Int, _ r: CGRect) {
+        Ink.slot.setFill(); Ink.round(r, 5).fill()
+        let n = 21, w = (r.width - 8) / CGFloat(n), at = CGFloat(store.project.sounds[t][P.level])
+        for i in 0..<n {                            // le vumètre, sous le curseur de niveau
+            let on = CGFloat(i) < levels[t] * CGFloat(n) - 0.01
+            (on ? (i > 17 ? Ink.orange : Ink.paper) : Ink.cap).setFill()
+            CGRect(x: r.minX + 4 + CGFloat(i) * w, y: r.minY + 7, width: w - 1.3, height: r.height - 14).fill()
+        }
+        Ink.orange.setFill(); Ink.round(CGRect(x: r.minX + 4 + at * (r.width - 8) - 2, y: r.minY + 2, width: 4, height: r.height - 4), 2).fill()
+    }
+    private func drawPad(_ t: Int, _ k: Int, _ r: CGRect) {
+        let i = page * 16 + k, l = store.project.patterns[pattern].lanes[t], s = l.steps[i], out = i >= l.length, mine = t == track, q = store.silent(t)
+        let here = state.playing && positions(state)[t] == i
+        if out {
+            Ink.cap.setStroke(); let p = Ink.round(r.insetBy(dx: 1, dy: 1), 6); p.lineWidth = 1; p.stroke()
+        } else {
+            Ink.key(r, 6, down: false, here ? Ink.c(0x6B645C) : k / 4 % 2 == 0 ? Ink.cap2 : Ink.cap)
+        }
+        if s.on {                                       // la hauteur du remplissage : la force ; sa trame : la chance
+            let c = out ? Ink.edge : q ? Ink.c(0x7A746C) : mine ? Ink.orange : Ink.paper, h = (r.height - 4) * (0.3 + 0.7 * CGFloat(s.vel) / 127)
+            NSGraphicsContext.saveGraphicsState()
+            Ink.round(r.insetBy(dx: 2, dy: 2), 5).addClip()
+            Ink.sieve(s.prob, c).setFill()
+            CGRect(x: r.minX + 2, y: r.maxY - 2 - h, width: r.width - 4, height: h).fill()
+            if s.prob < 100 { c.setFill(); CGRect(x: r.minX + 2, y: r.maxY - 16, width: r.width - 4, height: 14).fill() }      // la note reste lisible
+            if here { Ink.c(0xFFFFFF, 0.45).setFill(); r.fill() }
+            NSGraphicsContext.restoreGraphicsState()
+            let ink = Ink.black
+            Ink.center(Ink.text(Say.note(s.note), 9.5, ink, bold: true), r.midX, r.maxY - 10)
+            ink.setFill()
+            if s.ratchet > 1 { for j in 0..<s.ratchet { CGRect(x: r.minX + 6 + CGFloat(j) * 6, y: r.minY + 8, width: 4, height: 4).fill() } }
+            if s.locked { let p = NSBezierPath(); p.move(to: CGPoint(x: r.maxX - 12, y: r.minY + 2)); p.line(to: CGPoint(x: r.maxX - 2, y: r.minY + 2)); p.line(to: CGPoint(x: r.maxX - 2, y: r.minY + 12)); p.close(); (mine ? Ink.paper : Ink.orange).setFill(); p.fill() }
+            if s.slide { Ink.line(CGPoint(x: r.minX - 5, y: r.midY + 3), CGPoint(x: r.minX + 7, y: r.midY - 3), 2.5, mine ? Ink.orange : Ink.paper) }
+        }
+        if mine, chosen == i { Ink.c(0xFFFFFF).setStroke(); let p = Ink.round(r.insetBy(dx: -2, dy: -2), 8); p.lineWidth = 2.5; p.stroke() }
+    }
+
+    private func drawKey(_ n: Int, _ r: CGRect) {
+        let note = 12 * (octave + 1) + n, black = Face.blackIn.contains(n % 12)
+        let held = sounding.values.contains { $0.0 == track && $0.1 == note }, marked = step.map { $0.on && $0.note == note } ?? false
+        if note > 127 { return }
+        let k = Ink.key(r, 4, down: held, held || marked ? Ink.orange : black ? Ink.slot : Ink.paper)
+        let ink = held || marked ? Ink.black : black ? Ink.c(0xE8E4DC, 0.7) : Ink.c(0x0A0A0A, 0.6)
+        if let l = legends[n] { Ink.center(Ink.text(l, 10, ink, bold: true), k.midX, k.maxY - (n % 12 == 0 ? 24 : 12)) }
+        if n % 12 == 0 { Ink.center(Ink.text("DO\(octave + n / 12)", 8.5, ink), k.midX, k.maxY - 9) }
+    }
+
+    private func drawDial(_ d: Dial, _ r: CGRect) {
+        let k = spec(d), v = value(d), dark: Bool, small = r.width < 30
+        if case .step = d { dark = true } else { dark = false }
+        let dead = dark && step == nil, ink = dark ? Ink.paper : Ink.black, live = grabbed == .dial(d) || hover == .dial(d), lock = locked(d)
+        let c = CGPoint(x: r.midX, y: r.midY), rad = r.width / 2
+        // au repos le nom, sous la main la valeur
+        let show = live && !dead, name = show ? say(d) : k.name
+        let size: CGFloat = small ? 8 : rad > 30 ? 11.5 : rad > 18 ? 9.5 : 8.5
+        Ink.center(Ink.text(name, show && !small ? size + 1 : size, show && !dark ? Ink.c(0xB84A00) : show ? Ink.orange : ink.withAlphaComponent(dead ? 0.3 : 1), bold: true, kern: small || rad < 30 ? 0 : 1), c.x, r.minY - (small ? 8 : rad > 30 ? 16 : 12))
+        if Face.isSwitch(d) {
+            let b = CGRect(x: c.x - 17, y: c.y - 9, width: 34, height: 18), on = v > 0.5 && !dead
+            (on ? Ink.orange : dark ? Ink.slot : Ink.tray).setFill(); Ink.round(b, 9).fill()
+            Ink.paper.withAlphaComponent(dead ? 0.25 : 1).setFill(); NSBezierPath(ovalIn: CGRect(x: on ? b.maxX - 16 : b.minX + 2, y: b.minY + 2, width: 14, height: 14)).fill()
+            return
+        }
+        let f = CGFloat((v - k.low) / (k.high - k.low)), a = 135 + 270 * f, zero: CGFloat = k.bipolar ? 270 : 135
+        func arc(_ from: CGFloat, _ to: CGFloat, _ color: NSColor, _ w: CGFloat) {
+            let p = NSBezierPath(); p.appendArc(withCenter: c, radius: rad + (small ? 0 : 1), startAngle: min(from, to), endAngle: max(from, to)); p.lineWidth = w; color.setStroke(); p.stroke()
+        }
+        let w: CGFloat = small ? 2.5 : rad > 30 ? 5 : 3.5
+        arc(135, 405, ink.withAlphaComponent(0.18), w)
+        if !dead, abs(a - zero) > 0.5 { arc(zero, a, lock ? Ink.c(dark ? 0xFFFFFF : 0x0A0A0A) : Ink.orange, w) }
+        let b = r.insetBy(dx: small ? 3.5 : 5, dy: small ? 3.5 : 5)
+        Ink.c(0x0A0A0A, 0.25).setFill(); NSBezierPath(ovalIn: b.offsetBy(dx: 0, dy: 3)).fill()
+        (dead ? Ink.slot : Ink.tray).setFill(); NSBezierPath(ovalIn: b).fill()
+        (dead ? Ink.tray : Ink.cap).setFill(); NSBezierPath(ovalIn: b.insetBy(dx: b.width * 0.12, dy: b.width * 0.12)).fill()
+        guard !dead else { return }
+        let u = CGPoint(x: cos(a * .pi / 180), y: sin(a * .pi / 180)), o = b.width / 2
+        Ink.line(CGPoint(x: c.x + u.x * o * 0.35, y: c.y + u.y * o * 0.35), CGPoint(x: c.x + u.x * o * 0.95, y: c.y + u.y * o * 0.95), small ? 2 : rad > 30 ? 4 : 3, lock ? Ink.paper : Ink.orange)
+    }
+
+    private func drawStepTitle() {
+        let r = Face.stepTray, s = step
+        let t = chosen.map { "PAS \($0 + 1) · " + (s!.on ? Say.note(s!.note) : "vide") } ?? "AUCUN PAS CHOISI"
+        Ink.text(t, 10, s == nil ? Ink.c(0xE8E4DC, 0.4) : Ink.orange, bold: true, kern: 1).draw(at: CGPoint(x: r.minX + 14, y: r.minY + 8))
+    }
+    private func drawVU() {
+        let r = Face.vu.insetBy(dx: 8, dy: 6), n = 14, h = r.height / CGFloat(n), w = (r.width - 5) / 2
+        for c in 0..<2 { for i in 0..<n {
+            let on = CGFloat(i) < levels[8 + c] * CGFloat(n) - 0.01
+            (on ? (i > 11 ? Ink.orange : Ink.paper) : Ink.cap).setFill()
+            CGRect(x: r.minX + CGFloat(c) * (w + 5), y: r.maxY - CGFloat(i + 1) * h, width: w, height: h - 1.2).fill()
+        } }
+    }
+
+    private func hint(_ z: Zone) -> String {
+        switch z {
+        case .play: return "LECTURE — espace"
+        case .rec: return "REC — retour : en lecture, le clavier s'écrit dans les pas, et HARMONICS, TIMBRE, MORPH, DECAY se verrouillent au passage"
+        case .take: return "PRISE — enregistre ce qui sort, en WAV, dans Musique/Tresse"
+        case .sounds: return "SONS — \(Presets.families.reduce(0) { $0 + $1.presets.count }) presets par famille, et les tiens"
+        case .motifs: return "MOTIFS — \(Motifs.families[0].motifs.count) ensembles pour les huit pistes, \(Motifs.families.dropFirst().reduce(0) { $0 + $1.motifs.count }) parties pour la piste choisie, et les tiens"
+        case .tempo: return "TEMPO — glisser de haut en bas ; Majuscule : plus fin"
+        case .engine(let i): let e = EngineInfo.all[i]; return "\(e.name) — H : \(e.h) · T : \(e.t) · M : \(e.m)"
+        case .pattern(let i): return "MOTIF \(i + 1) — clic : à la mesure suivante · Majuscule-clic : enchaîner jusqu'ici · clic droit : copier, coller, vider"
+        case .page(let i): return "PAGE \(i + 1) — les pas \(i * 16 + 1) à \(i * 16 + 16)"
+        case .follow: return "SUIVRE — la page tourne avec la lecture"
+        case .track(let t): return "PISTE \(t + 1) — \(EngineInfo.all[engine(t)].name) · clic droit : semer, décaler, copier, vider"
+        case .mute(let t): return "MUET — piste \(t + 1) (Majuscule-\(t + 1))"
+        case .solo(let t): return "SOLO — piste \(t + 1) · Majuscule-clic : en ajouter une"
+        case .level(let t): return "NIVEAU — piste \(t + 1) : \(Say.percent(store.project.sounds[t][P.level]))"
+        case .pad: return "PAS — clic : poser, ôter · glisser en hauteur : force · clic droit : choisir et régler · Option-clic : fin de la piste ici"
+        case .octave: return "OCTAVE — \(legends.isEmpty ? "" : "les deux premières touches de la rangée du bas")"
+        case .key(let n): return Say.note(min(127, 12 * (octave + 1) + n)) + (chosen == nil ? "" : " — devient la note du pas choisi")
+        case .dial(let d):
+            let k = spec(d)
+            var h = k.hint
+            if case .param(let p) = d {
+                let e = EngineInfo.all[engine(track)]
+                if p < 3 { h = [e.h, e.t, e.m][p] }
+                if EngineInfo.enveloped(engine(track)), p == P.decay || p == P.color || p == P.hold { h = p == P.decay ? "ce moteur a sa propre enveloppe ; DECAY règle ici celle des ENV" : "sans effet : ce moteur a sa propre enveloppe" }
+                if p < 4, chosen != nil { h += locked(d) ? " · VERROU sur ce pas, clic droit : l'ôter" : " · tourner : verrouille ce pas" }
+            }
+            return "\(k.name) \(say(d)) — \(h)"
+        }
+    }
+    private func drawCaption() {
+        let y = captionBox.minY + 9, s = said?.0 ?? hover.map(hint)
+        var x = captionBox.maxX - 10
+        /// Une étiquette cliquable, posée de droite à gauche.
+        func tag(_ title: String, _ text: String) -> CGRect {
+            var n = text
+            while n.count > 1, Ink.text(n, 11.5, Ink.paper).size().width > 210 { n = String(n.dropLast(n.hasSuffix("…") ? 2 : 1)) + "…" }
+            let a = Ink.text(title, 9.5, Ink.orange, bold: true, kern: 1), b = Ink.text(n + " ▾", 11.5, Ink.c(0xE8E4DC)), w = a.size().width + b.size().width + 24
+            let r = CGRect(x: x - w, y: y - 4, width: w, height: 22)
+            Ink.cap.setFill(); Ink.round(r, 6).fill()
+            a.draw(at: CGPoint(x: r.minX + 8, y: y + 1)); b.draw(at: CGPoint(x: r.minX + 14 + a.size().width, y: y))
+            x = r.minX - 8
+            return r
+        }
+        outputBox = tag("SORTIE", ports.output); midiBox = tag("MIDI", ports.midi)
+        (midiLamp ? Ink.orange : Ink.edge).setFill(); NSBezierPath(ovalIn: CGRect(x: x - 10, y: y + 3, width: 8, height: 8)).fill()
+        x -= 18
+        if let p = problem { let t = Ink.text(p, 11.5, Ink.orange, bold: true); t.draw(at: CGPoint(x: x - t.size().width, y: y)); x -= t.size().width + 8 }
+        var left = s ?? "Espace : lecture · 1 à 8 : pistes · rangée du milieu : piano · clic droit sur un pas : le régler"
+        while left.count > 1, Ink.text(left, 11.5, Ink.paper).size().width > x - 20 { left = String(left.dropLast(left.hasSuffix("…") ? 2 : 1)) + "…" }
+        Ink.text(left, 11.5, Ink.c(0xE8E4DC, s == nil ? 0.5 : 0.95)).draw(at: CGPoint(x: 10, y: y))
+    }
+}

@@ -1,0 +1,100 @@
+import AppKit
+import Carbon.HIToolbox
+
+/// Ce qui se règle : un bouton de piste, un bouton général, ou une qualité du pas choisi.
+enum Dial: Hashable { case param(Int), global(Int), step(Int) }
+enum Zone: Hashable {
+    case play, rec, take, tempo, sounds, motifs, dial(Dial), engine(Int), pattern(Int), page(Int), follow
+    case track(Int), mute(Int), solo(Int), level(Int), pad(Int, Int), octave(Int), key(Int)
+}
+
+/// La géométrie de la façade.
+enum Face {
+    static let size = CGSize(width: 1360, height: 850)
+    static let screen = CGRect(x: 40, y: 84, width: 716, height: 270)
+    static let grid = CGRect(x: 26, y: 372, width: 1112, height: 352), mix = CGRect(x: 1152, y: 372, width: 182, height: 352)
+    static let stepTray = CGRect(x: 26, y: 738, width: 282, height: 94), piano = CGRect(x: 322, y: 738, width: 700, height: 94), master = CGRect(x: 1036, y: 738, width: 298, height: 94)
+    static let vu = CGRect(x: 1263, y: 754, width: 60, height: 62)
+    static let whites = 18, keyCount = 31                         // deux octaves et demie, à partir d'un do
+    static let blackIn: Set<Int> = [1, 3, 6, 8, 10]
+
+    static func pad(_ t: Int, _ i: Int) -> CGRect { CGRect(x: 322 + CGFloat(i) * 49.5 + CGFloat(i / 4) * 7, y: 400 + CGFloat(t) * 40, width: 45, height: 33) }
+    static func row(_ t: Int) -> CGFloat { 400 + CGFloat(t) * 40 }
+
+    static let dials: [(Dial, CGPoint, CGFloat)] = {
+        var d: [(Dial, CGPoint, CGFloat)] = []
+        for (i, p) in [P.harm, P.timbre, P.morph].enumerated() { d.append((.param(p), CGPoint(x: 828 + CGFloat(i) * 106, y: 238), 33)) }
+        for (i, p) in [P.fmAmt, P.timbreAmt, P.morphAmt].enumerated() { d.append((.param(p), CGPoint(x: 828 + CGFloat(i) * 106, y: 327), 17)) }
+        for (i, p) in [P.decay, P.color, P.tune].enumerated() { d.append((.param(p), CGPoint(x: 1142 + CGFloat(i) * 74, y: 238), 22)) }
+        for (i, p) in [P.aux, P.glide, P.hold].enumerated() { d.append((.param(p), CGPoint(x: 1142 + CGFloat(i) * 74, y: 327), 17)) }
+        for (i, p) in [P.filter, P.drive, P.pan, P.delay, P.reverb, P.level, P.lfoRate, P.lfoAmt, P.lfoDest].enumerated() {
+            d.append((.param(p), CGPoint(x: 1185 + CGFloat(i % 3) * 58, y: 442 + CGFloat(i / 3) * 105), 20))
+        }
+        for i in 0..<5 { d.append((.step(i), CGPoint(x: 58 + CGFloat(i) * 54.5, y: 797), 17)) }
+        for (i, p) in [G.swing, G.dlyTime, G.dlyFeed, G.room, G.pump, G.satur, G.volume].enumerated() {
+            d.append((.global(p), CGPoint(x: 1066 + CGFloat(i % 4) * 58 + (i > 3 ? 0 : 0), y: i < 4 ? 766 : 812), 12))
+        }
+        return d
+    }()
+
+    static let zones: [(Zone, CGRect)] = {
+        var z: [(Zone, CGRect)] = [(.play, CGRect(x: 262, y: 22, width: 62, height: 44)), (.rec, CGRect(x: 332, y: 22, width: 62, height: 44)),
+                                   (.sounds, CGRect(x: 194, y: 21, width: 60, height: 21)), (.motifs, CGRect(x: 194, y: 46, width: 60, height: 21)),
+                                   (.tempo, CGRect(x: 406, y: 20, width: 132, height: 48)), (.take, CGRect(x: 1206, y: 22, width: 128, height: 44))]
+        for i in 0..<16 { z.append((.pattern(i), CGRect(x: 554 + CGFloat(i) * 40, y: 22, width: 35, height: 44))) }
+        for i in 0..<24 { z.append((.engine(i), CGRect(x: 776 + CGFloat(i % 8) * 70, y: 84 + CGFloat(i / 8) * 31, width: 66, height: 26))) }
+        for (d, c, r) in dials { z.append((.dial(d), CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r))) }
+        for i in 0..<4 { z.append((.page(i), CGRect(x: 88 + CGFloat(i) * 32, y: 377, width: 28, height: 17))) }
+        z.append((.follow, CGRect(x: 222, y: 377, width: 84, height: 17)))
+        for t in 0..<trackCount {
+            let y = row(t)
+            z += [(.track(t), CGRect(x: 34, y: y, width: 110, height: 33)), (.level(t), CGRect(x: 150, y: y + 4, width: 92, height: 25)),
+                  (.mute(t), CGRect(x: 249, y: y + 3, width: 27, height: 26)), (.solo(t), CGRect(x: 280, y: y + 3, width: 27, height: 26))]
+            for i in 0..<16 { z.append((.pad(t, i), pad(t, i))) }
+        }
+        z += [(.octave(1), CGRect(x: 332, y: 748, width: 30, height: 34)), (.octave(-1), CGRect(x: 332, y: 788, width: 30, height: 34))]
+        let w = (piano.width - 60) / CGFloat(whites)
+        var white = 0, blacks: [(Zone, CGRect)] = [], ivory: [(Zone, CGRect)] = []
+        for n in 0..<keyCount where white <= whites {
+            let x = piano.minX + 50 + CGFloat(white) * w
+            if blackIn.contains(n % 12) { if white < whites { blacks.append((.key(n), CGRect(x: x - w * 0.3, y: 746, width: w * 0.6, height: 46))) } }
+            else if white < whites { ivory.append((.key(n), CGRect(x: x, y: 746, width: w - 2.5, height: 78))); white += 1 }
+        }
+        return z + blacks + ivory                                    // les noires d'abord : elles sont dessus
+    }()
+    static let box = Dictionary(uniqueKeysWithValues: zones)
+
+    static func hit(_ p: CGPoint) -> Zone? {
+        zones.first { z, r in
+            if case .dial(let d) = z, !isSwitch(d) { return hypot(p.x - r.midX, p.y - r.midY) <= r.width / 2 + 5 }
+            if case .pad = z { return r.insetBy(dx: -2, dy: -3).contains(p) }
+            return r.contains(p)
+        }?.0
+    }
+    static func isSwitch(_ d: Dial) -> Bool { d == .param(P.hold) || d == .step(4) }
+
+    /// Le piano de l'ordinateur, par place de touche : la rangée du milieu fait les blanches.
+    static let piano2: [Int: Int] = {
+        let k = [kVK_ANSI_A, kVK_ANSI_W, kVK_ANSI_S, kVK_ANSI_E, kVK_ANSI_D, kVK_ANSI_F, kVK_ANSI_T, kVK_ANSI_G, kVK_ANSI_Y, kVK_ANSI_H, kVK_ANSI_U, kVK_ANSI_J,
+                 kVK_ANSI_K, kVK_ANSI_O, kVK_ANSI_L, kVK_ANSI_P, kVK_ANSI_Semicolon, kVK_ANSI_Quote]
+        return Dictionary(uniqueKeysWithValues: k.enumerated().map { ($1, $0) })
+    }()
+    static let digits = [kVK_ANSI_1, kVK_ANSI_2, kVK_ANSI_3, kVK_ANSI_4, kVK_ANSI_5, kVK_ANSI_6, kVK_ANSI_7, kVK_ANSI_8]
+
+    /// Le caractère gravé sur chaque touche, selon la disposition du clavier (AZERTY, QWERTY…).
+    static func legends() -> [Int: String] {
+        var out: [Int: String] = [:]
+        guard let src = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(), let p = TISGetInputSourceProperty(src, kTISPropertyUnicodeKeyLayoutData) else { return out }
+        let data = Unmanaged<CFData>.fromOpaque(p).takeUnretainedValue() as Data
+        data.withUnsafeBytes { raw in
+            guard let layout = raw.bindMemory(to: UCKeyboardLayout.self).baseAddress else { return }
+            for (code, n) in piano2 {
+                var dead: UInt32 = 0, count = 0, chars = [UniChar](repeating: 0, count: 4)
+                if UCKeyTranslate(layout, UInt16(code), UInt16(kUCKeyActionDisplay), 0, UInt32(LMGetKbdType()), OptionBits(kUCKeyTranslateNoDeadKeysMask), &dead, 4, &count, &chars) == noErr, count > 0 {
+                    out[n] = String(utf16CodeUnits: chars, count: count).uppercased()
+                }
+            }
+        }
+        return out
+    }
+}

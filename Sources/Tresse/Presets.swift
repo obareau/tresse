@@ -1,0 +1,124 @@
+import Foundation
+
+/// Un son prêt à charger. Il ne touche ni au niveau, ni au pan, ni au muet : le mélange reste à toi.
+struct Preset: Equatable {
+    var name: String, root: Int, sound: [Float]
+    static let kept: Set<Int> = [P.level, P.pan, P.mute]
+    func applied(to s: [Float]) -> [Float] { s.indices.map { Self.kept.contains($0) ? s[$0] : sound[$0] } }
+    /// Le son avec son niveau et sa place, comme un ensemble l'amène ; seul le muet reste.
+    func mixed(to s: [Float]) -> [Float] { s.indices.map { $0 == P.mute ? s[$0] : sound[$0] } }
+    func same(as s: [Float]) -> Bool { applied(to: s) == s }
+}
+struct Family { let name: String, presets: [Preset] }
+
+enum Presets {
+    private static func p(_ name: String, _ engine: Int, _ root: Int, _ h: Float, _ t: Float, _ m: Float, _ d: Float = 0.5, _ c: Float = 0.5, _ more: [Int: Float] = [:]) -> Preset {
+        var s = P.all.map(\.start)
+        s[P.engine] = Float(engine); s[P.harm] = h; s[P.timbre] = t; s[P.morph] = m; s[P.decay] = d; s[P.color] = c
+        for (k, v) in more { s[k] = v }
+        s[P.trim] = trims["\(engine) \(name)"] ?? 1
+        return Preset(name: name, root: root, sound: s)
+    }
+    /// HARMONICS qui tombe au milieu d'un accord, ou d'un son des banques FM.
+    private static func ac(_ i: Int) -> Float { (Float(i) + 0.5) / 11 }
+    private static func dx(_ i: Int) -> Float { (Float(i) + 0.5) / 32 / 1.02 }
+    private static let HT = P.fmAmt, TI = P.timbreAmt, MO = P.morphAmt, AUX = P.aux, FI = P.filter, DR = P.drive, EC = P.delay, RV = P.reverb, HO = P.hold, GL = P.glide,
+                       LR = P.lfoRate, LA = P.lfoAmt, LD = P.lfoDest
+
+    static let families: [Family] = [
+        Family(name: "KICKS", presets: [
+            p("ROND", 21, 31, 0.12, 0.35, 0.42), p("PROFOND", 21, 28, 0.1, 0.25, 0.62), p("SEC", 21, 34, 0.25, 0.55, 0.22), p("CLUB", 21, 31, 0.3, 0.5, 0.4, 0.5, 0.5, [DR: 0.2]),
+            p("LONG 808", 21, 29, 0.15, 0.3, 0.85), p("909", 21, 32, 0.4, 0.6, 0.42, 0.5, 0.5, [AUX: 1]), p("CARTON", 21, 38, 0.5, 0.7, 0.18, 0.5, 0.5, [AUX: 1, FI: -0.2]), p("BÉTON", 21, 30, 0.7, 0.6, 0.4, 0.5, 0.5, [DR: 0.5]),
+            p("GABBER", 21, 33, 0.95, 0.8, 0.5, 0.5, 0.5, [DR: 0.9]), p("SOURD", 21, 30, 0.08, 0.1, 0.4, 0.5, 0.5, [FI: -0.45]), p("CLAQUANT", 21, 33, 0.35, 0.95, 0.3, 0.5, 0.5, [AUX: 0.5]), p("HANGAR", 21, 30, 0.3, 0.45, 0.45, 0.5, 0.5, [DR: 0.3, RV: 0.55, FI: -0.12]),
+            p("BOIS CREUX", 20, 33, 0.2, 0.3, 0.25), p("FM PLONGEANT", 10, 28, 0.3, 0.2, 0.4, 0.35, 0.1, [HT: 0.75, TI: 0.4]), p("PEAU DX", 3, 36, dx(31), 0.5, 0.5),
+        ]),
+        Family(name: "CAISSES", presets: [
+            p("CLAIRE", 22, 54, 0.5, 0.5, 0.4), p("SÈCHE", 22, 57, 0.6, 0.5, 0.15), p("GRASSE", 22, 48, 0.45, 0.3, 0.55, 0.5, 0.5, [DR: 0.3]), p("808", 22, 53, 0.35, 0.4, 0.4), p("909", 22, 52, 0.6, 0.55, 0.42, 0.5, 0.5, [AUX: 1]),
+            p("TIMBRE SEUL", 22, 56, 1, 0.6, 0.35), p("PEAU SEULE", 22, 52, 0.05, 0.4, 0.4), p("GRENIER", 22, 50, 0.7, 0.5, 0.5, 0.5, 0.5, [RV: 0.65, FI: -0.15]), p("CASSÉE", 22, 58, 0.8, 0.8, 0.3, 0.5, 0.5, [DR: 0.85]),
+            p("CLAP", 17, 74, 0.5, 0.95, 0.45, 0.32, 0.8, [RV: 0.3]), p("CLAP LARGE", 17, 70, 0.5, 0.9, 0.3, 0.42, 0.8, [RV: 0.7, FI: 0.15]), p("RIM", 20, 79, 0.6, 0.8, 0.05), p("COUP DE FOUET", 17, 84, 0.3, 1, 0.55, 0.2, 0.9, [HT: 0.6]),
+        ]),
+        Family(name: "HATS", presets: [
+            p("FERMÉ", 23, 76, 0.35, 0.62, 0.2), p("OUVERT", 23, 76, 0.35, 0.62, 0.7), p("FIN", 23, 88, 0.5, 0.85, 0.12), p("SOMBRE", 23, 64, 0.3, 0.35, 0.3), p("808 FERMÉ", 23, 72, 0.15, 0.6, 0.22), p("808 OUVERT", 23, 72, 0.15, 0.6, 0.75),
+            p("BRUIT COURT", 23, 80, 1, 0.75, 0.15), p("CYMBALE", 23, 79, 0.6, 0.6, 0.98, 0.5, 0.5, [RV: 0.4]), p("MÉTAL", 23, 60, 0.02, 0.7, 0.35, 0.5, 0.5, [AUX: 1]), p("SABLE", 17, 100, 0.95, 1, 0.2, 0.25, 0.9),
+            p("SHAKER", 17, 92, 0.6, 0.95, 0.35, 0.3, 0.7, [TI: -0.2]), p("GRÉSIL", 18, 96, 0.8, 0.95, 0.3, 0.3, 0.8), p("ACIDE", 23, 70, 0.4, 0.5, 0.3, 0.5, 0.5, [DR: 0.8, FI: 0.3]),
+        ]),
+        Family(name: "PERCUS", presets: [
+            p("CONGA", 20, 55, 0.22, 0.4, 0.28), p("WOODBLOCK", 20, 76, 0.35, 0.6, 0.1), p("CLOCHE À VACHE", 10, 67, 0.62, 0.45, 0.5, 0.28, 0.4), p("TOM GRAVE", 21, 43, 0.15, 0.4, 0.5, 0.5, 0.5, [AUX: 1]), p("TOM AIGU", 21, 55, 0.15, 0.4, 0.4, 0.5, 0.5, [AUX: 1]),
+            p("GOUTTE", 18, 72, 0.4, 0.3, 0.2, 0.35, 0.5, [EC: 0.45, RV: 0.4]), p("BIP", 8, 84, 0, 0.5, 0, 0.12, 0.3), p("ZAP", 10, 60, 0.4, 0.5, 0.5, 0.25, 0.6, [HT: 0.9]), p("VERRE", 20, 84, 0.85, 0.7, 0.45, 0.5, 0.5, [RV: 0.4]), p("TÔLE", 20, 48, 0.95, 0.85, 0.35, 0.5, 0.5, [DR: 0.35]),
+            p("TAMBOUR DX", 3, 48, dx(26), 0.5, 0.5), p("KETTLE", 3, 43, dx(24), 0.5, 0.5, 0.5, 0.5, [RV: 0.35]), p("LATINE", 3, 55, dx(28), 0.5, 0.5), p("CLAC", 4, 60, dx(0), 0.5, 0.4), p("RESSORT", 19, 64, 0.95, 0.7, 0.3, 0.5, 0.5, [RV: 0.5]),
+        ]),
+        Family(name: "BASSES", presets: [
+            p("SUB", 8, 33, 0, 0, 0, 0.6, 0.2, [HO: 1, FI: -0.62]), p("ACIDE", 0, 33, 0.72, 0.22, 0.6, 0.38, 0.8, [TI: 0.65, DR: 0.4, GL: 0.45]), p("ACIDE CARRÉE", 0, 33, 0.72, 0.22, 0.2, 0.38, 0.8, [TI: 0.65, DR: 0.4, GL: 0.45]), p("RONDE", 0, 33, 0.2, 0.32, 0.9, 0.5, 0.4, [TI: 0.25]),
+            p("FUNK", 0, 36, 0.45, 0.36, 0.55, 0.3, 0.7, [TI: 0.55]), p("REESE", 8, 33, 0.28, 0.2, 0.7, 0.7, 0.4, [HO: 1, FI: -0.4, LR: 2, LA: 0.25, LD: 4]), p("FM SÈCHE", 10, 33, 0.25, 0.35, 0.5, 0.35, 0.5, [TI: 0.5]), p("FM GRONDANTE", 10, 28, 0.2, 0.55, 0.75, 0.55, 0.6, [TI: 0.3, DR: 0.3]),
+            p("SOLIDE", 2, 36, dx(0), 0.5, 0.5), p("MOOGUE", 2, 36, dx(1), 0.5, 0.5), p("ÉLECTRIQUE", 2, 36, dx(7), 0.5, 0.5), p("SYNTHÉ DX", 2, 36, dx(10), 0.5, 0.5), p("PLIÉE", 9, 33, 0.35, 0.4, 0.5, 0.45, 0.6, [TI: 0.45]),
+            p("CONTREBASSE", 19, 33, 0.28, 0.35, 0.55), p("PUCE", 7, 45, ac(0), 0, 0.3, 0.45), p("RÂPE", 1, 33, 0.35, 0.45, 0.4, 0.45, 0.7, [TI: 0.4, DR: 0.5]), p("WOBBLE", 0, 33, 0.55, 0.38, 0.65, 0.7, 0.6, [HO: 1, LR: 6, LA: 0.6, LD: 0, DR: 0.3]),
+        ]),
+        Family(name: "LEADS", presets: [
+            p("SCIE", 8, 60, 0.12, 0.4, 1, 0.6, 0.6, [HO: 1, EC: 0.35]), p("CARRÉ DOUX", 8, 60, 0.05, 0.5, 0, 0.5, 0.35, [EC: 0.4]), p("SIFFLET", 12, 72, 0, 0.05, 0.1, 0.6, 0.4, [HO: 1, RV: 0.4, LR: 8, LA: 0.18, LD: 3]), p("LASER", 1, 60, 0.6, 0.5, 0.5, 0.45, 0.7, [TI: 0.5, EC: 0.45]),
+            p("PLI CHAUD", 9, 57, 0.3, 0.35, 0.4, 0.55, 0.5, [HO: 1, TI: 0.3, RV: 0.3]), p("TROMPETTE", 4, 60, dx(31), 0.5, 0.5, 0.5, 0.5, [RV: 0.35]), p("CUIVRE", 4, 55, dx(29), 0.5, 0.5, 0.5, 0.5, [RV: 0.3]), p("8 BITS", 7, 60, ac(0), 0.1, 0.5, 0.5, 0.5, [HO: 1]), p("ARPÈGE PUCE", 7, 60, ac(3), 0.45, 0.4, 0.75),
+            p("FORMANT", 11, 57, 0.4, 0.45, 0.5, 0.5, 0.6, [TI: 0.4, EC: 0.35]), p("RÉSO", 0, 60, 0.85, 0.5, 0.6, 0.45, 0.7, [TI: 0.45, EC: 0.4]), p("HURLEUR", 9, 60, 0.8, 0.75, 0.6, 0.7, 0.8, [HO: 1, DR: 0.7, EC: 0.3, GL: 0.55]), p("TABLE QUI TOURNE", 13, 60, 0.3, 0.4, 0.3, 0.6, 0.6, [HO: 1, LR: 2, LA: 0.8, LD: 1, EC: 0.35]),
+            p("CS 80", 2, 57, dx(16), 0.5, 0.5, 0.5, 0.5, [RV: 0.4]), p("SITAR", 3, 57, dx(12), 0.5, 0.5, 0.5, 0.5, [RV: 0.3]), p("SÉQUENCE", 2, 60, dx(30), 0.5, 0.5, 0.5, 0.5, [EC: 0.45]),
+        ]),
+        Family(name: "CLOCHES", presets: [
+            p("FM PURE", 10, 72, 0.68, 0.3, 0.5, 0.65, 0.2, [TI: 0.3, EC: 0.4, RV: 0.5]), p("TUBULAIRE", 3, 60, dx(22), 0.5, 0.5, 0.5, 0.5, [RV: 0.5]), p("GLOCKEN", 3, 72, dx(19), 0.5, 0.5, 0.5, 0.5, [RV: 0.4]), p("VIBRAPHONE", 3, 60, dx(18), 0.5, 0.5, 0.5, 0.5, [RV: 0.35]), p("MARIMBA", 3, 60, dx(17), 0.5, 0.5),
+            p("XYLOPHONE", 3, 72, dx(16), 0.5, 0.5), p("KOTO", 3, 60, dx(13), 0.5, 0.5, 0.5, 0.5, [RV: 0.3]), p("CLAVECIN", 3, 60, dx(14), 0.5, 0.5), p("CIMBALUM", 3, 60, dx(29), 0.5, 0.5, 0.5, 0.5, [RV: 0.35]), p("VERRE À PIED", 2, 72, dx(23), 0.5, 0.5, 0.5, 0.5, [RV: 0.5]),
+            p("BOL", 20, 60, 0.65, 0.35, 0.8, 0.5, 0.5, [RV: 0.5]), p("KALIMBA", 20, 65, 0.42, 0.35, 0.4, 0.5, 0.5, [EC: 0.3, RV: 0.3]), p("HARPE", 19, 60, 0.25, 0.55, 0.7, 0.5, 0.5, [RV: 0.4]), p("GUITARE", 19, 52, 0.27, 0.65, 0.6), p("GONG", 3, 40, dx(23), 0.5, 0.5, 0.5, 0.5, [RV: 0.6]),
+        ]),
+        Family(name: "ACCORDS", presets: [
+            p("DUB MINEUR", 14, 57, ac(4), 0.3, 0.35, 0.4, 0.4, [EC: 0.7, RV: 0.5, FI: -0.2]), p("DUB NEUF", 14, 57, ac(5), 0.35, 0.3, 0.45, 0.4, [EC: 0.65, RV: 0.55, FI: -0.25]), p("STAB RAVE", 14, 57, ac(3), 0.5, 0.75, 0.3, 0.8, [DR: 0.3, EC: 0.35]), p("HOUSE", 14, 57, ac(6), 0.45, 0.6, 0.35, 0.6, [RV: 0.3]), p("MAJ7 DOUX", 14, 53, ac(9), 0.4, 0.15, 0.65, 0.3, [RV: 0.5]),
+            p("QUINTE", 14, 45, ac(1), 0.2, 0.8, 0.45, 0.7, [DR: 0.4]), p("RHODES", 3, 57, dx(2), 0.5, 0.5, 0.5, 0.5, [RV: 0.3]), p("PIANO ÉLEC", 3, 57, dx(0), 0.5, 0.5, 0.5, 0.5, [RV: 0.3]), p("CLAVINET", 3, 48, dx(7), 0.5, 0.5), p("PIANO DX", 3, 57, dx(9), 0.5, 0.5, 0.5, 0.5, [RV: 0.25]),
+            p("ORGUE", 4, 57, dx(1), 0.5, 0.5), p("ORGUE 60", 4, 57, dx(3), 0.5, 0.5), p("CORDES COURTES", 6, 57, ac(4), 0.4, 0.5, 0.4, 0.5, [EC: 0.5, RV: 0.4]), p("PUCE MINEURE", 7, 57, ac(3), 0.7, 0.5, 0.6),
+        ]),
+        Family(name: "NAPPES", presets: [
+            p("SOLINA", 6, 57, ac(3), 0.55, 0.45, 0.8, 0.5, [HO: 1, RV: 0.55]), p("SOLINA SOMBRE", 6, 45, ac(5), 0.3, 0.3, 0.85, 0.4, [HO: 1, RV: 0.6]), p("GLACE", 4, 60, dx(10), 0.5, 0.5, 0.5, 0.5, [RV: 0.65]), p("BANDE ORIGINALE", 4, 57, dx(9), 0.5, 0.5, 0.5, 0.5, [RV: 0.55]), p("PLANÈTES", 4, 57, dx(14), 0.5, 0.5, 0.5, 0.5, [RV: 0.6]),
+            p("CIRRUS", 4, 57, dx(15), 0.5, 0.5, 0.5, 0.5, [RV: 0.6]), p("VANGELIS", 4, 57, dx(22), 0.5, 0.5, 0.5, 0.5, [RV: 0.6]), p("ORCHESTRE", 4, 57, dx(27), 0.5, 0.5, 0.5, 0.5, [RV: 0.5]), p("ESSAIM LENT", 16, 57, 0.25, 0.35, 0.85, 0.85, 0.4, [HO: 1, RV: 0.6]), p("TABLE LENTE", 13, 57, 0.55, 0.3, 0.3, 0.85, 0.4, [HO: 1, LR: 0, LA: 0.8, LD: 1, RV: 0.55]),
+            p("ACCORD MOUVANT", 14, 57, ac(5), 0.3, 0.5, 0.85, 0.4, [HO: 1, LR: 0, LA: 0.7, LD: 1, RV: 0.6, FI: -0.15]), p("TUYAUX", 4, 48, dx(5), 0.5, 0.5, 0.5, 0.5, [RV: 0.6]), p("TERRAIN CALME", 5, 45, 0.3, 0.25, 0.4, 0.85, 0.4, [HO: 1, LR: 1, LA: 0.5, LD: 0, RV: 0.5]),
+        ]),
+        Family(name: "VOIX", presets: [
+            p("VOYELLES", 15, 45, 0, 0.5, 0.3, 0.55, 0.5, [HO: 1, RV: 0.3]), p("CHŒUR LENT", 15, 57, 0.05, 0.4, 0.4, 0.8, 0.4, [HO: 1, LR: 1, LA: 0.5, LD: 1, RV: 0.65]), p("ROBOT", 15, 40, 0.18, 0.5, 0.4, 0.5, 0.6), p("SAM", 15, 45, 0.22, 0.5, 0.6, 0.5, 0.5, [EC: 0.35]), p("GÉANT", 15, 33, 0.3, 0.15, 0.35, 0.6, 0.5, [RV: 0.4]),
+            p("LUTIN", 15, 57, 0.3, 0.9, 0.55, 0.45, 0.6), p("DICTÉE 1", 15, 45, 0.55, 0.5, 0.1), p("DICTÉE 2", 15, 45, 0.7, 0.5, 0.3), p("DICTÉE 3", 15, 45, 0.82, 0.5, 0.5), p("DICTÉE 4", 15, 45, 0.97, 0.5, 0.3),
+            p("RADIO LOINTAINE", 15, 45, 0.7, 0.5, 0.6, 0.5, 0.5, [DR: 0.6, FI: 0.4, EC: 0.45, RV: 0.4]), p("VOCODEUR", 2, 48, dx(29), 0.5, 0.5, 0.5, 0.5, [RV: 0.3]), p("OUA-OUA", 11, 45, 0.3, 0.3, 0.6, 0.5, 0.6, [HO: 1, LR: 6, LA: 0.7, LD: 0]),
+        ]),
+        Family(name: "TEXTURES", presets: [
+            p("PLUIE", 18, 72, 0.7, 0.75, 0.6, 0.85, 0.5, [HO: 1, RV: 0.5]), p("GEIGER", 18, 84, 0.3, 0.45, 0.1, 0.8, 0.7, [HO: 1]), p("VENT", 17, 60, 0.5, 0.9, 0.6, 0.9, 0.4, [HO: 1, LR: 1, LA: 0.5, LD: 4, FI: -0.2, RV: 0.5]), p("MARÉE", 17, 45, 0.1, 0.8, 0.2, 0.9, 0.3, [HO: 1, LR: 0, LA: 0.8, LD: 5, RV: 0.6]),
+            p("RUCHE", 16, 45, 0.5, 0.7, 0.3, 0.8, 0.5, [HO: 1]), p("NUAGE", 16, 69, 0.8, 0.5, 0.6, 0.85, 0.4, [HO: 1, RV: 0.7]), p("MOTEUR", 5, 28, 0.6, 0.6, 0.5, 0.7, 0.6, [HO: 1, DR: 0.4, LR: 7, LA: 0.3, LD: 0]), p("RADAR", 10, 84, 0.5, 0.1, 0.5, 0.4, 0.2, [EC: 0.75, RV: 0.6]),
+            p("PARASITE", 17, 48, 0.4, 0.35, 0.8, 0.3, 0.8, [DR: 0.6, EC: 0.4]), p("SONAR", 20, 72, 0.5, 0.2, 0.75, 0.5, 0.5, [EC: 0.6, RV: 0.7]), p("AURORE", 2, 57, dx(24), 0.5, 0.5, 0.5, 0.5, [RV: 0.65]), p("ÉTHÉRÉ", 4, 57, dx(19), 0.5, 0.5, 0.5, 0.5, [RV: 0.65]), p("SOUFFLE", 17, 84, 1, 1, 0.1, 0.75, 0.3, [HO: 1, FI: -0.35, RV: 0.4]),
+        ]),
+    ]
+    /// Ce que visent les niveaux d'une famille : une crête pour ce qui frappe, un corps pour ce qui dure.
+    static func target(_ family: String) -> (peak: Float?, body: Float) {
+        switch family {
+        case "KICKS": return (0.6, 1); case "CAISSES": return (0.5, 1); case "HATS": return (0.3, 1); case "PERCUS": return (0.42, 1)
+        case "BASSES": return (nil, 0.17); case "NAPPES", "TEXTURES": return (nil, 0.085)
+        default: return (nil, 0.12)
+        }
+    }
+
+    // MARK: les tiens
+
+    private struct Mine: Codable { var nom: String, note: Int, reglages: [String: Float] }
+    static var file: URL { Store.folder.appendingPathComponent("mes-sons.json") }
+    private(set) static var mine: [Preset] = []
+    /// Faux si le fichier est là mais illisible : on ne l'écrasera pas.
+    private static var writable = true
+
+    static func load() {
+        guard let d = try? Data(contentsOf: file) else { mine = []; writable = !FileManager.default.fileExists(atPath: file.path); return }
+        guard let m = try? JSONDecoder().decode([Mine].self, from: d) else { mine = []; writable = false; return }
+        writable = true
+        mine = m.map { x in Preset(name: x.nom, root: max(0, min(127, x.note)), sound: P.all.map { $0.clamp(x.reglages[$0.key] ?? $0.start) }) }
+    }
+    struct Blocked: LocalizedError { var errorDescription: String? { "Le fichier mes-sons.json est illisible. Déplace-le, puis recommence." } }
+    /// Garde un son ; le même nom remplace.
+    static func keep(_ p: Preset) throws { try write(mine.contains { $0.name == p.name } ? mine.map { $0.name == p.name ? p : $0 } : mine + [p]) }
+    static func drop(_ name: String) throws { try write(mine.filter { $0.name != name }) }
+    private static func write(_ list: [Preset]) throws {
+        guard writable else { throw Blocked() }
+        let e = JSONEncoder(); e.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let m = list.map { p in Mine(nom: p.name, note: p.root, reglages: Dictionary(uniqueKeysWithValues: P.all.filter { !Preset.kept.contains($0.id) }.map { ($0.key, p.sound[$0.id]) })) }
+        try FileManager.default.createDirectory(at: Store.folder, withIntermediateDirectories: true)
+        try e.encode(m).write(to: file, options: .atomic)
+        mine = list
+    }
+    static var all: [Family] { families + [Family(name: "LES TIENS", presets: mine)] }
+}

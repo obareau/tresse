@@ -1,0 +1,226 @@
+import CTresse
+import Foundation
+
+let trackCount = Int(TR_TRACKS), patternCount = Int(TR_PATTERNS), stepCount = Int(TR_STEPS)
+
+/// Un pas. `lock` : HARMONICS, TIMBRE, MORPH, DECAY propres à ce pas ; -1 = ceux de la piste.
+struct Step: Equatable {
+    var on = false, note = 48, vel = 100, prob = 100, ratchet = 1, slide = false, len = 4
+    var lock = SIMD4<Float>(repeating: -1)
+
+    var locked: Bool { lock.max() >= 0 }
+    var c: tr_step {
+        tr_step(on: on ? 1 : 0, note: UInt8(clamping: note), vel: UInt8(clamping: vel), prob: UInt8(clamping: prob), ratchet: UInt8(clamping: ratchet),
+                slide: slide ? 1 : 0, len: UInt8(clamping: len), spare: 0, lock: (lock[0], lock[1], lock[2], lock[3]))
+    }
+    init(on: Bool = false, note: Int = 48, vel: Int = 100) { self.on = on; self.note = note; self.vel = vel }
+    init(_ s: tr_step) {
+        on = s.on != 0; note = Int(s.note); vel = Int(s.vel); prob = Int(s.prob); ratchet = Int(s.ratchet); slide = s.slide != 0; len = Int(s.len)
+        lock = SIMD4(s.lock.0, s.lock.1, s.lock.2, s.lock.3)
+    }
+}
+
+struct Lane: Equatable {
+    var steps = [Step](repeating: Step(), count: stepCount), length = 16
+    var isEmpty: Bool { !steps.contains { $0.on } }
+}
+struct Pattern: Equatable {
+    var lanes = [Lane](repeating: Lane(), count: trackCount)
+    var isEmpty: Bool { lanes.allSatisfy(\.isEmpty) }
+    var longest: Int { lanes.map(\.length).max() ?? 16 }
+}
+
+/// Un réglage : son nom dans le fichier, son nom sur la façade, ses bornes.
+struct Knob {
+    let id: Int, key: String, name: String, low: Float, high: Float, start: Float, steps: Int?, hint: String
+    var bipolar: Bool { low < 0 }
+    init(_ id: Int, _ key: String, _ name: String, _ low: Float, _ high: Float, _ start: Float, steps: Int? = nil, _ hint: String) {
+        self.id = id; self.key = key; self.name = name; self.low = low; self.high = high; self.start = start; self.steps = steps; self.hint = hint
+    }
+    func clamp(_ v: Float) -> Float { let x = v.isFinite ? min(high, max(low, v)) : start; return steps == nil ? x : x.rounded() }
+}
+enum P {
+    static let harm = 0, timbre = 1, morph = 2, decay = 3, color = 4, fmAmt = 5, timbreAmt = 6, morphAmt = 7, engine = 8, tune = 9, aux = 10, hold = 11,
+               glide = 12, filter = 13, drive = 14, delay = 15, reverb = 16, pan = 17, level = 18, mute = 19, lfoRate = 20, lfoAmt = 21, lfoDest = 22, trim = 23
+    static let all: [Knob] = [
+        Knob(0, "harmonics", "HARMONICS", 0, 1, 0.5, ""),
+        Knob(1, "timbre", "TIMBRE", 0, 1, 0.5, ""),
+        Knob(2, "morph", "MORPH", 0, 1, 0.5, ""),
+        Knob(3, "decay", "DECAY", 0, 1, 0.5, "la durée de l'enveloppe, et sa queue"),
+        Knob(4, "couleur", "COULEUR", 0, 1, 0.5, "la porte passe-bas : du filtre vers le simple volume"),
+        Knob(5, "env-hauteur", "ENV > HAUT.", -1, 1, 0, "l'enveloppe pousse la hauteur"),
+        Knob(6, "env-timbre", "ENV > TIMB.", -1, 1, 0, "l'enveloppe pousse TIMBRE"),
+        Knob(7, "env-morph", "ENV > MORPH", -1, 1, 0, "l'enveloppe pousse MORPH"),
+        Knob(8, "moteur", "MOTEUR", 0, 23, 8, steps: 24, "l'oscillateur Plaits de la piste"),
+        Knob(9, "accord", "TON", -24, 24, 0, steps: 49, "transpose la piste, en demi-tons"),
+        Knob(10, "aux", "OUT > AUX", 0, 1, 0, "fond la sortie OUT de Plaits vers sa variante AUX"),
+        Knob(11, "tenue", "TENUE", 0, 1, 0, steps: 2, "la note dure tant que le pas dure"),
+        Knob(12, "glisse", "GLISSÉ", 0, 1, 0.4, "la vitesse des pas liés, de 5 ms à une demi-seconde"),
+        Knob(13, "filtre", "FILTRE", -1, 1, 0, "à gauche coupe les aigus, à droite les graves"),
+        Knob(14, "disto", "DISTO", 0, 1, 0, "la saturation de la piste"),
+        Knob(15, "echo", "ÉCHO", 0, 1, 0, "l'envoi vers l'écho"),
+        Knob(16, "reverb", "RÉVERB", 0, 1, 0, "l'envoi vers la réverbération"),
+        Knob(17, "pan", "PAN", -1, 1, 0, "la place dans la stéréo"),
+        Knob(18, "niveau", "NIVEAU", 0, 1, 0.7, "le volume de la piste"),
+        Knob(19, "muet", "MUET", 0, 1, 0, steps: 2, ""),
+        Knob(20, "lfo-vitesse", "LFO", 0, Float(TR_LFO_RATES - 1), 4, steps: Int(TR_LFO_RATES), "la durée d'un tour du LFO, calée sur le tempo"),
+        Knob(21, "lfo-force", "FORCE", 0, 1, 0, "la force du LFO"),
+        Knob(22, "lfo-but", "VERS", 0, Float(TR_LFO_DESTS - 1), 0, steps: Int(TR_LFO_DESTS), "ce que le LFO fait bouger"),
+        Knob(23, "calibre", "CALIBRE", 0, 8, 1, ""),
+    ]
+}
+enum G {
+    static let tempo = 0, swing = 1, dlyTime = 2, dlyFeed = 3, room = 4, pump = 5, satur = 6, volume = 7
+    static let all: [Knob] = [
+        Knob(0, "tempo", "TEMPO", 40, 240, 120, "les battements par minute"),
+        Knob(1, "swing", "SWING", 0, 1, 0, "retarde un pas sur deux"),
+        Knob(2, "echo-temps", "TEMPS", 0, Float(TR_DLY_TIMES - 1), 7, steps: Int(TR_DLY_TIMES), "la durée de l'écho ; la tourner en jouant tord la bande"),
+        Knob(3, "echo-retour", "RETOUR", 0, 1, 0.4, "les répétitions de l'écho ; au bout il ne s'éteint plus"),
+        Knob(4, "salle", "SALLE", 0, 1, 0.5, "la taille de la réverbération"),
+        Knob(5, "pompe", "POMPE", 0, 1, 0, "à chaque coup de la piste 1, les autres s'effacent"),
+        Knob(6, "chauffe", "CHAUFFE", 0, 1, 0, "la saturation de tout le mix"),
+        Knob(7, "volume", "VOLUME", 0, 1, 0.8, "le volume général"),
+    ]
+}
+
+struct Project: Equatable {
+    var name = ""
+    /// Le nom du preset chargé sur chaque piste, s'il y en a un.
+    var labels = [String](repeating: "", count: trackCount)
+    var sounds = [[Float]](repeating: P.all.map(\.start), count: trackCount)
+    var global = G.all.map(\.start)
+    var patterns = [Pattern](repeating: Pattern(), count: patternCount)
+}
+
+// MARK: le fichier .tresse : du JSON, où chaque réglage porte son nom et où seuls les pas utiles sont écrits.
+
+private struct FileStep: Codable {
+    var pas: Int, note: Int, force: Int?, chance: Int?, coups: Int?, lie: Bool?, duree: Int?, eteint: Bool?, verrous: [String: Float]?
+}
+private struct FileLane: Codable { var piste: Int, longueur: Int, pas: [FileStep] }
+private struct FilePattern: Codable { var motif: Int, pistes: [FileLane] }
+private struct FileProject: Codable {
+    var format = "tresse", version = 1, nom: String, sons: [String]?, general: [String: Float], pistes: [[String: Float]], motifs: [FilePattern]
+}
+
+extension Project {
+    struct Unreadable: LocalizedError { var errorDescription: String? { "Ce fichier n'est pas un projet Tresse." } }
+    struct TooNew: LocalizedError { var errorDescription: String? { "Ce projet vient d'une version plus récente de Tresse." } }
+
+    func encoded() throws -> Data {
+        func named(_ v: [Float], _ k: [Knob]) -> [String: Float] { Dictionary(uniqueKeysWithValues: zip(k.map(\.key), v)) }
+        let motifs = patterns.enumerated().compactMap { q, p -> FilePattern? in
+            let lanes = p.lanes.enumerated().compactMap { t, l -> FileLane? in
+                guard l != Lane() else { return nil }
+                return FileLane(piste: t + 1, longueur: l.length, pas: l.steps.enumerated().compactMap { i, s in
+                    guard s != Step() else { return nil }
+                    let locks = (0..<4).filter { s.lock[$0] >= 0 }.map { (P.all[$0].key, s.lock[$0]) }
+                    return FileStep(pas: i + 1, note: s.note, force: s.vel == 100 ? nil : s.vel, chance: s.prob == 100 ? nil : s.prob, coups: s.ratchet == 1 ? nil : s.ratchet,
+                                    lie: s.slide ? true : nil, duree: s.len == 4 ? nil : s.len, eteint: s.on ? nil : true, verrous: locks.isEmpty ? nil : Dictionary(uniqueKeysWithValues: locks))
+                })
+            }
+            return lanes.isEmpty ? nil : FilePattern(motif: q + 1, pistes: lanes)
+        }
+        let e = JSONEncoder()
+        e.outputFormatting = [.prettyPrinted, .sortedKeys]
+        return try e.encode(FileProject(nom: name, sons: labels, general: named(global, G.all), pistes: sounds.map { named($0, P.all) }, motifs: motifs))
+    }
+
+    init(data: Data) throws {
+        guard let f = try? JSONDecoder().decode(FileProject.self, from: data), f.format == "tresse" else { throw Unreadable() }
+        guard f.version <= 1 else { throw TooNew() }
+        self.init()
+        func read(_ d: [String: Float], _ k: [Knob]) -> [Float] { k.map { $0.clamp(d[$0.key] ?? $0.start) } }
+        name = f.nom
+        for (t, n) in (f.sons ?? []).prefix(trackCount).enumerated() { labels[t] = n }
+        global = read(f.general, G.all)
+        for (t, d) in f.pistes.prefix(trackCount).enumerated() { sounds[t] = read(d, P.all) }
+        func fit(_ v: Int?, _ or: Int, _ r: ClosedRange<Int>) -> Int { min(r.upperBound, max(r.lowerBound, v ?? or)) }
+        for p in f.motifs where patterns.indices.contains(p.motif - 1) {
+            for l in p.pistes where (1...trackCount).contains(l.piste) {
+                var lane = Lane()
+                lane.length = fit(l.longueur, 16, 1...stepCount)
+                for s in l.pas where (1...stepCount).contains(s.pas) {
+                    var x = Step(on: s.eteint != true, note: fit(s.note, 48, 0...127), vel: fit(s.force, 100, 1...127))
+                    x.prob = fit(s.chance, 100, 0...100); x.ratchet = fit(s.coups, 1, 1...4); x.slide = s.lie == true; x.len = fit(s.duree, 4, 1...128)
+                    for i in 0..<4 { if let v = s.verrous?[P.all[i].key], v.isFinite { x.lock[i] = min(1, max(0, v)) } }
+                    lane.steps[s.pas - 1] = x
+                }
+                patterns[p.motif - 1].lanes[l.piste - 1] = lane
+            }
+        }
+    }
+}
+
+// MARK: les 24 oscillateurs
+
+struct EngineInfo {
+    let short: String, name: String, h: String, t: String, m: String
+    static let all: [EngineInfo] = [
+        .init(short: "VCF", name: "ANALOGIQUE + FILTRE", h: "résonance et caractère du filtre", t: "coupure du filtre", m: "forme d'onde et sous-octave"),
+        .init(short: "PHASE", name: "DISTORSION DE PHASE", h: "fréquence de la distorsion", t: "quantité de distorsion", m: "asymétrie"),
+        .init(short: "DX 1", name: "FM 6 OPÉRATEURS, BANQUE 1", h: "le son, parmi 32", t: "brillance (modulateurs)", m: "durée des enveloppes"),
+        .init(short: "DX 2", name: "FM 6 OPÉRATEURS, BANQUE 2", h: "le son, parmi 32", t: "brillance (modulateurs)", m: "durée des enveloppes"),
+        .init(short: "DX 3", name: "FM 6 OPÉRATEURS, BANQUE 3", h: "le son, parmi 32", t: "brillance (modulateurs)", m: "durée des enveloppes"),
+        .init(short: "RELIEF", name: "TERRAIN D'ONDES", h: "le relief parcouru", t: "rayon du tracé", m: "décalage du tracé"),
+        .init(short: "CORDES", name: "MACHINE À CORDES", h: "l'accord", t: "filtre et chorus", m: "registres"),
+        .init(short: "PUCE", name: "PUCE 8 BITS", h: "l'accord", t: "arpège ou renversement", m: "largeur d'impulsion"),
+        .init(short: "ANALOG", name: "ANALOGIQUE VIRTUEL", h: "désaccord des deux ondes", t: "carré variable", m: "dent de scie variable"),
+        .init(short: "PLI", name: "REPLI D'ONDE", h: "forme du repli", t: "quantité de repli", m: "asymétrie"),
+        .init(short: "FM", name: "FM 2 OPÉRATEURS", h: "rapport de fréquences", t: "index de modulation", m: "réinjection"),
+        .init(short: "FORMANT", name: "FORMANTS GRANULAIRES", h: "écart des deux formants", t: "fréquence du formant", m: "largeur du formant"),
+        .init(short: "HARMO", name: "HARMONIQUES", h: "nombre de bosses du spectre", t: "harmonique dominante", m: "largeur de la bosse"),
+        .init(short: "TABLE", name: "TABLES D'ONDES", h: "la banque", t: "la rangée", m: "la colonne"),
+        .init(short: "ACCORD", name: "ACCORDS", h: "l'accord", t: "renversement", m: "forme d'onde"),
+        .init(short: "VOIX", name: "PAROLE", h: "de la voyelle au mot", t: "taille du gosier", m: "le phonème ou le mot"),
+        .init(short: "ESSAIM", name: "ESSAIM", h: "dispersion des hauteurs", t: "densité des grains", m: "durée des grains"),
+        .init(short: "BRUIT", name: "BRUIT FILTRÉ", h: "type de filtre", t: "horloge du bruit", m: "résonance"),
+        .init(short: "PLUIE", name: "PARTICULES", h: "dispersion des hauteurs", t: "densité des gouttes", m: "filtre, puis réverbération"),
+        .init(short: "CORDE", name: "CORDE PINCÉE", h: "inharmonicité", t: "brillance de l'excitation", m: "durée de la corde"),
+        .init(short: "MODAL", name: "RÉSONATEUR MODAL", h: "la matière", t: "brillance de l'excitation", m: "durée de la résonance"),
+        .init(short: "KICK", name: "GROSSE CAISSE", h: "mordant et saturation", t: "brillance", m: "durée"),
+        .init(short: "CAISSE", name: "CAISSE CLAIRE", h: "de la peau au timbre", t: "équilibre des modes", m: "durée"),
+        .init(short: "HAT", name: "CHARLESTON", h: "du métal au bruit", t: "coupure du passe-haut", m: "durée"),
+    ]
+    /// Ceux qui ont leur propre enveloppe : DECAY et COULEUR n'y règlent que les ENV.
+    static func enveloped(_ e: Int) -> Bool { (2...4).contains(e) || e >= 19 }
+    static let chords = ["OCTAVE", "QUINTE", "SUS4", "MIN", "MIN7", "MIN9", "MIN11", "69", "MAJ9", "MAJ7", "MAJ"]
+    /// Ce que vaut HARMONICS quand il choisit dans une liste.
+    static func choice(_ e: Int, _ v: Float) -> String? {
+        switch e {
+        case 6, 7, 14: return chords[min(10, Int(v * 11))]
+        case 2, 3, 4: return "SON \(min(31, Int(v * 1.02 * 32)) + 1)"
+        default: return nil
+        }
+    }
+}
+
+enum Say {
+    static let notes = ["DO", "DO#", "RÉ", "RÉ#", "MI", "FA", "FA#", "SOL", "SOL#", "LA", "LA#", "SI"]
+    static func note(_ n: Int) -> String { notes[n % 12] + "\(n / 12 - 1)" }
+    static let lfoRates = ["4 MES", "2 MES", "1 MES", "3/4", "1/2", "3/8", "1/4", "3/16", "1/8", "1/16", "1/32"]
+    static let dests = ["TIMBRE", "MORPH", "HARMO", "HAUTEUR", "FILTRE", "NIVEAU", "PAN"]
+    static let echoes = ["1/32", "1/16T", "1/16", "1/8T", "1/16.", "1/8", "1/4T", "1/8.", "1/4", "1/4.", "1/2"]
+    static func percent(_ v: Float) -> String { "\(Int((v * 100).rounded()))" }
+    static func param(_ p: Int, _ v: Float, engine: Int) -> String {
+        switch p {
+        case P.harm: return EngineInfo.choice(engine, v) ?? percent(v)
+        case P.tune: return String(format: "%+d", Int(v))
+        case P.lfoRate: return lfoRates[Int(v)]
+        case P.lfoDest: return dests[Int(v)]
+        case P.engine: return EngineInfo.all[Int(v)].short
+        case P.pan: return abs(v) < 0.01 ? "C" : (v < 0 ? "G" : "D") + percent(abs(v))
+        case P.filter: return abs(v) < 0.03 ? "—" : (v < 0 ? "PB " : "PH ") + percent(abs(v))
+        case P.fmAmt, P.timbreAmt, P.morphAmt: return String(format: "%+d", Int((v * 100).rounded()))
+        default: return percent(v)
+        }
+    }
+    static func global(_ g: Int, _ v: Float) -> String {
+        switch g {
+        case G.tempo: return String(format: "%.1f", v)
+        case G.swing: return "\(Int((50 + v * 25).rounded())) %"
+        case G.dlyTime: return echoes[Int(v)]
+        default: return percent(v)
+        }
+    }
+}
