@@ -109,6 +109,7 @@ final class Machine: NSView {
         braid.scale.guess = { [weak self] in self?.guessScale() }
         braid.song.project = { [weak self] in self?.store.project ?? Project() }
         braid.song.edit = { [weak self] n, f in self?.editSong(n, f) }
+        braid.song.pop = { [weak self] m, q in guard let b = self?.braid else { return }; let k = b.bounds.width / BraidView.size.width; m.popUp(positioning: nil, at: CGPoint(x: q.x * k, y: q.y * k), in: b) }
         braid.song.go = { [weak self] in self?.goPart($0) }
         braid.song.record = { [weak self] in self?.recordSong() }
         braid.song.recording = { [weak self] in self?.recorder.busy == true }
@@ -255,7 +256,7 @@ final class Machine: NSView {
         guard kept + parts.count <= Int(TR_SONG) else { return tell("Le morceau a déjà \(kept) parties : il n'y a plus la place d'en bâtir un à la suite") }
         let place = [a] + free.prefix(versions.count - 1)
         for (k, i) in place.enumerated() { p.patterns[i] = versions[k] }
-        p.song.parts += parts.map { SongPart(pattern: place[$0.pattern], turns: $0.turns, mutes: $0.mutes) }
+        p.song.parts += parts.map { var x = $0; x.pattern = place[$0.pattern]; return x }
         p.song.on = true
         store.change("Bâtir le morceau") { $0 = p }
         built.append(Built(parts: p.song.parts, kept: kept, slots: Dictionary(uniqueKeysWithValues: place.dropFirst().map { ($0, p.patterns[$0]) })))

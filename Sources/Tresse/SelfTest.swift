@@ -313,7 +313,7 @@ enum SelfTest {
                 tr_boot(); set(0, [P.engine: 21]); set(1, [P.engine: 22])
                 for i in [0, 4, 8, 12] as [Int32] { step(0, i) }; step(1, 4); step(1, 12)
                 _ = tr_set_step(1, 0, 0, tr_step(on: 1, note: 40, vel: 100, prob: 100, ratchet: 1, slide: 0, len: 4, spare: 0, lock: (-1, -1, -1, -1))); _ = tr_set_length(1, 0, 32)
-                for (i, p) in parts.enumerated() { _ = tr_song_part(Int32(i), p.0, p.1, p.2) }
+                for (i, p) in parts.enumerated() { _ = tr_song_part(Int32(i), p.0, p.1, p.2, 0) }
                 _ = tr_song(Int32(parts.count), on, loop); _ = render(0.1)
             }
             let list: [(Int32, Int32, Int32)] = [(0, 2, 2), (1, 1, 0), (0, 1, 0)]
@@ -336,6 +336,55 @@ enum SelfTest {
             var ll = [Float](repeating: 0, count: 1000), rr = ll
             for k in 0..<12 { _ = tr_midi_realtime(0xF8, 0, Double(k * 1000)); tr_render_at(&ll, &rr, 1000, Double(k * 1000), 1) }
             check(tr_state().song == 1 && tr_state().pattern == 1, "l'horloge MIDI donne une position : le bon endroit du morceau (partie \(tr_state().song + 1))")
+        }
+        print("— les passages")
+        do {
+            let c = 2 * Int(TR_STEMS), bar = 96_000
+            /// Deux parties de deux mesures à 120 BPM : kick à la noire, caisse sur 2 et 4, charleston à la croche, nappe tenue. Rend les pistes séparées, et la sortie.
+            func play(_ x: Int, mutes: Int32 = 0, last: Int = 0, parts: Int = 2, more: Double = 1) -> (stems: [Float], out: [Float], hits: [Int]) {
+                tr_boot(); set(0, [P.engine: 21]); set(1, [P.engine: 22]); set(2, [P.engine: 23]); set(3, [P.engine: 8, P.hold: 1]); set(4, [P.engine: 8, P.delay: 0.0])
+                for i in [0, 4, 8, 12] as [Int32] { step(0, i) }; step(1, 4); step(1, 12); for i in 0..<8 as Range<Int32> { step(2, i * 2) }
+                _ = tr_set_step(0, 3, 0, tr_step(on: 1, note: 48, vel: 110, prob: 100, ratchet: 1, slide: 0, len: 128, spare: 0, lock: (-1, -1, -1, -1)))
+                _ = tr_song_part(0, 0, 2, mutes, Int32(x)); if parts > 1 { _ = tr_song_part(1, 0, 2, 0, Int32(last)) }; _ = tr_song(Int32(parts), true, false); _ = render(0.1)
+                _ = tr_take(0, false, true); _ = tr_play(true); var st: [Float] = [], out: [Float] = [], h: [Int] = [hit(0), hit(1), hit(2)].map { Int($0) }; let h0 = h
+                for _ in 0..<Int((Double(parts) * 4 + more) * 10) { let (l, _) = render(0.1); out += l; st += apart() }
+                h = (0..<3).map { Int(hit($0)) - h0[$0] }
+                return (st, out, h)
+            }
+            func level(_ s: [Float], _ t: Int, _ a: Double, _ b: Double) -> Float {     // en mesures
+                let i = Int(a * Double(bar)), j = min(Int(b * Double(bar)), s.count / c); guard j > i else { return -1 }
+                return (stride(from: i, to: j, by: 1).reduce(Float(0)) { $0 + s[$1 * c + 2 * t] * s[$1 * c + 2 * t] } / Float(j - i)).squareRoot()
+            }
+            /// L'éclat : la part des aigus, par différence d'un échantillon à l'autre.
+            func bright(_ s: [Float], _ t: Int, _ a: Double, _ b: Double) -> Float {
+                let i = Int(a * Double(bar)) + 1, j = min(Int(b * Double(bar)), s.count / c); var d: Float = 0, e: Float = 1e-9
+                for k in i..<j { let x = s[k * c + 2 * t], y = s[(k - 1) * c + 2 * t]; d += (x - y) * (x - y); e += x * x }
+                return (d / e).squareRoot()
+            }
+            check(Passage.all.count == Int(TR_EXITS) && Set(Passage.all.map(\.key)).count == Int(TR_EXITS), "dix fins de partie, dans l'ordre du moteur")
+            let dry = play(0); check(dry.hits == [16, 8, 32] && dry.stems.count / c == 4 * bar, "SEC : rien ne change (\(dry.hits))")
+            func same(_ s: [Float], _ a: Int, _ b: Int) -> Bool { s.count >= b * bar * c && (a * bar..<b * bar - 100).allSatisfy { k in [0, 3].allSatisfy { s[k * c + 2 * $0] == dry.stems[k * c + 2 * $0] } } }      // caisse et charleston ont leur propre hasard
+            for x in [1, 2, 3, 6, 7, 8, 9] { let r = play(x); check(same(r.stems, 0, 1) && r.stems.count == dry.stems.count, "\(Passage.all[x].name) : la première mesure est intacte, et la durée aussi") }
+            for x in [4, 5] { let r = play(x); check(r.stems.count == dry.stems.count && level(r.stems, 0, 2, 2.2) > 0.9 * level(dry.stems, 0, 2, 2.2), "\(Passage.all[x].name) : la suite arrive entière") }
+            let fill = play(1); check(fill.hits[0] == 16 && fill.hits[1] + fill.hits[2] > 43, "FILL : les percussions remplissent (\(fill.hits))")
+            let roll = play(2); check(roll.hits[0] == 16 && roll.hits[1] == 8 - 2 + 4 + 4 + 8, "ROULEMENT : croches, doubles, triples (\(roll.hits[1]) coups de caisse)")
+            check(level(roll.stems, 1, 1.75, 2) > 2 * level(roll.stems, 1, 1, 1.25), "il monte")
+            let hushed = play(2, mutes: 2); check(level(hushed.stems, 1, 0, 1) < 1e-4 && level(hushed.stems, 1, 1.5, 2) > 0.005, "même si la partie fait taire la caisse")
+            let cut = play(3); check(level(cut.stems, 0, 1.02, 2) < 1e-3 && level(cut.stems, 0, 2, 3) > 0.01 && level(cut.stems, 2, 1, 2) > 0.5 * level(dry.stems, 2, 1, 2), "SANS KICK : la dernière mesure sans lui, et il revient")
+            let open = play(4); check(bright(open.stems, 3, 0.25, 0.5) < 0.75 * bright(dry.stems, 3, 0.25, 0.5) && bright(open.stems, 3, 1.75, 2) > 0.95 * bright(dry.stems, 3, 1.75, 2), "FILTRE ↗ : sombre, puis clair")
+            let close = play(5); check(level(close.stems, 2, 1.5, 2) < 0.1 * level(close.stems, 2, 0, 0.2) && level(close.stems, 2, 2.1, 3) > 0.8 * level(dry.stems, 2, 2.1, 3), "FILTRE ↘ : clair puis sombre, et la suite éclate")
+            let echo = play(6); check(level(dry.stems, 8, 2, 2.5) < 1e-4 && level(echo.stems, 8, 2, 2.5) > 0.003, String(format: "ÉCHO : il déborde sur la suite (%.4f)", level(echo.stems, 8, 2, 2.5)))
+            let stut = play(7); check(!same(stut.stems, 1, 2) && level(stut.stems, 0, 1.3, 1.9) > 0.005, "ROULE : la dernière mesure bégaie")
+            let tape = play(8); check(level(tape.stems, 3, 1.98, 2) < 0.15 * level(dry.stems, 3, 1.98, 2) && level(tape.stems, 3, 2.1, 3) > 0.8 * level(dry.stems, 3, 2.1, 3), "BANDE : elle s'arrête, et repart")
+            let gap = play(9); check((0..<4).allSatisfy { level(gap.stems, $0, 1.85, 1.99) < 1e-3 } && level(gap.stems, 0, 2, 2.2) > 0.01, "SILENCE : un temps de vide, puis tout revient")
+            for x in 1..<10 { let r = play(x, last: x, more: 6); check(!tr_state().playing && r.out.allSatisfy(\.isFinite) && peak(r.out[...]) <= 0.96 && rms(r.out[(r.out.count - 20_000)...]) < 0.003, "\(Passage.all[x].name) à la fin du morceau : il s'arrête, puis le calme (\(String(format: "%.5f", rms(r.out[(r.out.count - 20_000)...]))))") }
+            _ = play(8, last: 8, more: 0.5); let m0 = { () -> Float in _ = tr_note(3, 60, 110); let (l, _) = render(0.5); _ = tr_note(3, 60, 0); return rms(l[...]) }(); check(m0 > 0.01, "bande arrêtée à la fin : une note au clavier la relâche")
+            _ = play(8, more: -4.2); check(tr_state().passage == 8, "l'écran sait qu'un passage joue"); _ = tr_play(false); _ = render(0.3); check(tr_state().passage == 0, "STOP au milieu : il s'arrête avec")
+            _ = play(1, more: -4.5); _ = tr_hold(0, true); _ = render(0.1); _ = tr_hold(0, false); _ = render(0.1); check(tr_state().passage == 1, "une touche FILL relâchée pendant le passage ne le coupe pas")
+            _ = play(5, more: -5.5); _ = tr_song_go(1); _ = render(0.1); check(tr_state().passage == 0, "aller ailleurs pendant un passage l'abandonne")
+            // le fichier
+            var p = Project(); p.song.parts = (0..<10).map { SongPart(pattern: $0, turns: 2, mutes: [], leave: $0) }; check((try? Project(data: p.encoded())) == p, "gardés dans le fichier, par leur nom")
+            p.song.parts = [SongPart(pattern: 0, turns: 2)]; check(!String(data: (try? p.encoded()) ?? Data(), encoding: .utf8)!.contains("passage"), "un morceau sans passage s'écrit comme avant")
         }
         // toutes ensemble, sur le projet de départ : les pistes séparées suivent, et rien ne s'emballe
         do {
@@ -465,7 +514,7 @@ enum SelfTest {
             m.remote.target = .dial(.param(P.drive)); m.tell(""); m.hushCaption()
         }
         if CommandLine.arguments.contains("--morceau") {
-            store.edit { $0.song = Song(parts: [SongPart(pattern: 0, turns: 4, mutes: [1, 4, 5]), SongPart(pattern: 1, turns: 4, mutes: [5]), SongPart(pattern: 2, turns: 8), SongPart(pattern: 3, turns: 2, mutes: [0, 1, 2]), SongPart(pattern: 2, turns: 8), SongPart(pattern: 1, turns: 4, mutes: [1]), SongPart(pattern: 0, turns: 4, mutes: [1, 2, 3])], on: true) }
+            store.edit { $0.song = Song(parts: [SongPart(pattern: 0, turns: 4, mutes: [1, 4, 5], leave: 2), SongPart(pattern: 1, turns: 4, mutes: [5], leave: 0), SongPart(pattern: 2, turns: 8, leave: 6), SongPart(pattern: 3, turns: 2, mutes: [0, 1, 2], leave: 4), SongPart(pattern: 2, turns: 8, leave: 3), SongPart(pattern: 1, turns: 4, mutes: [1], leave: 1), SongPart(pattern: 0, turns: 4, mutes: [1, 2, 3], leave: 8)], on: true) }
             _ = tr_play(false); _ = render(0.1); _ = tr_song_go(2); _ = tr_play(true); _ = render(5.5); m.tick(); m.toggleSongPanel()
         }
         if shelf {
@@ -632,6 +681,15 @@ enum SelfTest {
                 tap(.plus(3)); check(parts().map(\.pattern) == [0, 2, 3, 2] && store.project.patterns[4].isEmpty, "+ une deuxième fois : le même motif ressert")
                 store.undo.undo(); check(parts().count == 3, "⌘Z retire la partie posée")
                 check(v.part(CGPoint(x: VaryPanel.box(.part(1)).midX, y: 220)) == 1 && v.part(CGPoint(x: VaryPanel.box(.part(3)).midX, y: 220)) == nil, "les tickets du bas sont les parties du morceau")
+                do {
+                    let menu = b.song.leaves(1); check(menu.items.filter { !$0.isSeparatorItem }.count == 10 && menu.items[0].state == .on, "le menu d'un passage : dix choix, SEC au départ")
+                    let it = menu.items.first { $0.title.hasPrefix("ROULEMENT") }!; _ = it.target?.perform(it.action!); check(parts()[1].leave == 2, "choisir ROULEMENT le pose sur la partie")
+                    store.undo.undo(); check(parts()[1].leave == 0, "⌘Z le retire")
+                    check(b.song.menu(part: 0).items.contains { $0.title == "Finir par" && $0.submenu != nil }, "et le clic droit l'offre aussi")
+                    var shown: NSMenu?; let real = b.song.pop; b.song.pop = { m, _ in shown = m }
+                    let r = b.song.box(.leave(0)); check(b.song.at(CGPoint(x: r.midX, y: r.midY)) == .leave(0), "la ligne du passage répond, sur le ticket"); b.song.down(CGPoint(x: r.midX, y: r.midY), false); check(shown != nil, "un clic ouvre le menu"); b.song.pop = real
+                    for s in [SongPanel.Spot.less(0), .more(0), .mute(0, 0), .mute(0, 7)] { let r = b.song.box(s); check(b.song.at(CGPoint(x: r.midX, y: r.midY)) == s && !r.intersects(b.song.box(.leave(0))), "\(s) garde sa place") }
+                }
                 m.builds = 0; tap(.build); let one = store.project
                 check(parts().count == 3 + Build.plans[0].count && Array(parts().prefix(3)).map(\.pattern) == [0, 2, 3] && one.song.on, "BÂTIR sur un morceau commencé : à la suite, sans rien perdre")
                 tap(.build); check(parts().count == 3 + Build.plans[1].count && store.project.patterns.filter { !$0.isEmpty }.count == one.patterns.filter { !$0.isEmpty }.count, "BÂTIR encore : un autre morceau à la place, et les motifs d'avant rendus")
@@ -957,6 +1015,9 @@ enum SelfTest {
                 let (v, parts) = Build.make(p, 0, room: 15, tracks: Set(0..<trackCount), silent: [], seed: seed)
                 if v.count != 4 || v[0] != p.patterns[0] { ill.append("\(s.name) : \(v.count) versions") }
                 if Set(parts.map(\.pattern)) != [0, 1, 2, 3] { ill.append("\(s.name) : une version ne sert pas") }
+                let kick = heard.contains { Int(p.sounds[$0][P.engine]) == 21 }, perc = heard.contains { [17, 18, 22, 23].contains(Int(p.sounds[$0][P.engine])) }
+                if parts.filter({ $0.leave != 0 }).count < 5 || Set(parts.map(\.leave)).count < 4 || parts.last!.leave == 0 { ill.append("\(s.name) : trop peu de passages") }
+                if parts.contains(where: { ($0.leave == 3 && !kick) || ([1, 2].contains($0.leave) && !perc) }) { ill.append("\(s.name) : un passage que le motif ne peut pas jouer") }
                 if parts.contains(where: { heard.subtracting($0.mutes).isEmpty }) { ill.append("\(s.name) : une partie muette") }
                 if !parts.contains(where: { $0.mutes.isEmpty }) || (heard.count > 1 && parts[0].mutes.isEmpty) { ill.append("\(s.name) : ni entrée ni thème") }
                 bars.append(parts.reduce(0) { $0 + v[$1.pattern].longest * $1.turns } / 16)

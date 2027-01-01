@@ -142,7 +142,7 @@ struct Engine {
     bool scaled(int k) const { int g = int(t[k].p[TR_ENGINE] + 0.5f); return pitches && !(unscaled >> k & 1) && g != 17 && g != 18 && g < 21; }
     int tuned(int k, int note) const { int up = int(std::lround(t[k].p[TR_TUNE])); return scaled(k) ? tr_snap(pitches, note + up) - up : note; }
     // le morceau
-    struct { uint8_t pattern, turns, mutes; } song[TR_SONG];
+    struct { uint8_t pattern, turns, mutes, exit; } song[TR_SONG];
     int songLen, songAt, songTurn, songNext, songFrom; bool songOn, songLoop, songIn; uint8_t hush;     // hush : les pistes que la partie fait taire
     bool sings() const { return songOn && songLen > 0; }
     bool quiet(int k) const { return t[k].p[TR_MUTE] > 0.5f || (hush >> k & 1); }
@@ -164,11 +164,16 @@ struct Engine {
 
     // les touches à tenir
     bool hold[TR_HOLDS];
+    int lent; bool held(int w) const { return hold[w] || (lent >> w & 1); }     // lent : les touches que le passage tient lui-même
+    void turned(int w, bool on); void lend(int mask);
+    // le passage : ce que joue la fin d'une partie. rolls : la piste du roulement ; cuts : celles qu'il coupe ; le filtre s'ouvre jusqu'au pas openTo
+    int passage, remain, rolls, cuts; double openTo, openFor; bool ending; int64_t rest;
+    void leave(); int roller() const;
     int roll; int64_t rollAt; double rollStep; float rollMix;           // 0 : rien ; 1 : attend un pas ; 2 : prend, puis répète ; 3 : s'efface
     int tape, tapeN; double tapePos; float tapeMix;                     // 1 : ralentit ; 2 : s'efface
     float sweep, thrown; Svf dark[2 * TR_STEMS];
     void holds(); bool ghost(int, int64_t); void rollGo() { roll = 2; rollMix = 1; rollAt = clock + kTakeLead; rollStep = B / std::max(1e-9, inc > 0 ? inc : perBlock()); }
-    bool live(const tr_step &s) const { return s.on && !(s.spare == 1 && !hold[TR_FILL]) && !(s.spare == 2 && hold[TR_FILL]); }
+    bool live(const tr_step &s) const { return s.on && !(s.spare == 1 && !held(TR_FILL)) && !(s.spare == 2 && held(TR_FILL)); }
 
     float outL[plaits::kMaxBlockSize], outR[plaits::kMaxBlockSize]; int left;
 
@@ -198,7 +203,7 @@ std::atomic<double> lfoAt[TR_TRACKS][2];
 std::atomic<float> sTempo; std::atomic<int> sSync;
 std::atomic<int> sPattern, sQueued, sStep[TR_TRACKS], sArp[TR_TRACKS], sNote[TR_TRACKS], sHeard[TR_TRACKS];
 std::atomic<bool> sPlaying, sRec;
-std::atomic<double> sPos; std::atomic<int> sSong{-1}, sTurn{0}, sSongNext{-1}, sSongFrom{0};
+std::atomic<double> sPos; std::atomic<int> sSong{-1}, sTurn{0}, sPassage{0}, sSongNext{-1}, sSongFrom{0};
 std::atomic<float> sDuck;
 
 bool enveloped(int engine) { return (engine >= 2 && engine <= 4) || engine >= 19; }     // moteurs qui ont leur propre enveloppe et leur accent
@@ -232,6 +237,7 @@ void Engine::boot() {
         a.restart();
     }
     std::fill(hold, hold + TR_HOLDS, false); roll = tape = tapeN = 0; rollAt = 0; rollStep = 6000; tapePos = 0; rollMix = tapeMix = sweep = thrown = 0;
+    lent = passage = remain = cuts = 0; rolls = -1; openTo = openFor = 0; ending = false; rest = 0;
     freePos = 0;
     outNotes = outClock = false; outTick = 0; host = hostNext = 0; perFrame = 1; inc = 0;
     link = announce = others = false; shift = 0;
@@ -265,9 +271,21 @@ void Engine::fireStep(int k, int64_t n) {
     int l = len[pattern][k], i = int((n - start) % l);
     sStep[k].store(i, std::memory_order_relaxed);
     if (x.skip == n) { x.skip = -1; return; }
+    if (k == rolls) {           // le roulement : croches, doubles, puis triples, de plus en plus fort
+        if (x.held >= 0 || arp[k].playing() || (remain > 8 && remain % 2)) return;
+        int j = 0; while (j < l && !steps[pattern][k][j].on) j++;
+        if (j == l) return;
+        tr_step s = steps[pattern][k][j];
+        for (int q = 0; q < l; q++) if (steps[pattern][k][q].on && steps[pattern][k][q].vel > s.vel) s = steps[pattern][k][q];
+        s.vel = uint8_t(std::max(1.f, 120 * (0.3f + 0.7f * float(16 - std::min(16, remain)) / 15))); s.slide = 0;
+        int r = remain <= 4 ? 2 : 1;
+        x.again = r - 1; x.againEvery = 1.0 / r; x.againAt = pos + x.againEvery; x.againStep = s;
+        fire(k, s.note, s.vel / 127.f, float(0.5 / r / perBlock()), false, s.lock);
+        return;
+    }
     const tr_step &s = steps[pattern][k][i];
-    if (!live(s)) { if (hold[TR_FILL] && !s.on) ghost(k, n); return; }
-    if (s.prob < 100 && !(hold[TR_FILL] && s.prob > 0) && rnd() * 100 >= s.prob) return;       // FILL : plus de hasard, tout joue
+    if (!live(s)) { if (held(TR_FILL) && !s.on) ghost(k, n); return; }
+    if (s.prob < 100 && !(held(TR_FILL) && s.prob > 0) && rnd() * 100 >= s.prob) return;       // FILL : plus de hasard, tout joue
     if (x.held >= 0 || arp[k].playing()) return;            // les doigts passent avant la machine
     Arp &a = arp[k];
     if (a.is(TR_ARP_ON) && a.is(TR_ARP_STEPS)) {
@@ -285,7 +303,7 @@ void Engine::fireStep(int k, int64_t n) {
     }
     const tr_step &after = steps[pattern][k][(i + 1) % l];
     int r = std::max(1, int(s.ratchet));
-    if (hold[TR_FILL] && r == 1 && s.spare == 0 && int(x.p[TR_ENGINE] + 0.5f) == 23 && rnd() < 0.3f) r = 2;
+    if (held(TR_FILL) && r == 1 && s.spare == 0 && int(x.p[TR_ENGINE] + 0.5f) == 23 && rnd() < 0.3f) r = 2;
     double gate = s.len / 8.0;
     if (r > 1) gate = std::min(gate, 0.5) / r * 1.2;
     else if (live(after) && after.slide) gate = std::max(gate, 1.6);       // assez long pour atteindre le pas lié, même avec du swing
@@ -322,7 +340,7 @@ void Engine::holds() {
     for (int i = 0; roll && i < B; i++) {
         int64_t n = clock + i - rollAt;
         if (roll == 1 || n < 0) continue;
-        if (roll == 3) { rollMix -= 1 / 240.f; if (rollMix <= 0) { roll = hold[TR_ROLL] && playing ? 1 : 0; break; } }
+        if (roll == 3) { rollMix -= 1 / 240.f; if (rollMix <= 0) { roll = held(TR_ROLL) && playing ? 1 : 0; break; } }
         double two = std::min(double(kRoll - 1), 2 * rollStep);
         if (n < int64_t(two)) { if (roll == 2) for (int c = 0; c < C; c++) rolled[n][c] = at(c)[i]; continue; }
         double size = n < int64_t(4 * two) ? two : n < int64_t(6 * two) ? two / 2 : two / 4, ph = std::fmod(double(n), size);
@@ -342,8 +360,9 @@ void Engine::holds() {
     }
     // le filtre descend de six octaves en deux temps environ, et se rouvre aussitôt lâché
     float was = sweep;
-    if (hold[TR_SWEEP]) sweep += (1 - sweep) * (1 - std::exp(-float(B) * tempo() / 60 / SR / 0.7f)); else sweep *= std::exp(-float(B) / SR / 0.025f);
-    if (!hold[TR_SWEEP] && sweep < 0.002f) sweep = 0;
+    float ajar = openFor > 0 ? 0.72f * float(std::max(0.0, std::min(1.0, (openTo - pos) / openFor))) : 0;     // le filtre du passage, qui s'ouvre
+    if (held(TR_SWEEP)) sweep += (1 - sweep) * (1 - std::exp(-float(B) * tempo() / 60 / SR / 0.7f)); else if (ajar > 0) sweep += (ajar - sweep) * (1 - std::exp(-float(B) / SR / 0.06f)); else sweep *= std::exp(-float(B) / SR / 0.025f);
+    if (!held(TR_SWEEP) && ajar <= 0 && sweep < 0.002f) sweep = 0;
     if (sweep > 0) {
         Svf k; k.set(21000 * std::pow(2.f, -6.3f * sweep));
         for (int c = 0; c < C; c++) {
@@ -455,7 +474,8 @@ void Engine::songEnd() {
         takeBars = int((steps + 15) / 16);
         takeStop(clock + int64_t(std::llround((takePos + double(steps) - pos) / inc * B)) + kTakeLead, steps % 16 != 0);
     }
-    handle({PLAY, 0, 0, 0, 0, {}});
+    // la bande arrêtée et le filtre fermé le restent, le temps que les échos meurent dessous
+    ending = true; handle({PLAY, 0, 0, 0, 0, {}}); ending = false; rest = clock + 4 * int64_t(SR);
 }
 
 void Engine::sequence() {
@@ -465,6 +485,7 @@ void Engine::sequence() {
         if (others != playing) handle({PLAY, others, 1, 0, 0, {}});
     }
     inc = playing ? pull() : perBlock();
+    if (!playing && lent && clock >= rest) lend(0);
     if (!playing) { arps(freePos); ticks(freePos); freePos += inc; return; }
     for (;;) {
         double at = double(next) + ((next - start) & 1 ? g[TR_SWING] * 0.5 : 0);
@@ -488,11 +509,12 @@ void Engine::sequence() {
         }
         takeAtStep();
         if (!playing) return;
+        leave();
         if (roll == 1) rollGo();
         for (int k = 0; k < TR_TRACKS; k++) fireStep(k, next);
         next++;
     }
-    hush = sings() && songIn && songAt < songLen ? song[songAt].mutes : 0;
+    hush = sings() && songIn && songAt < songLen ? uint8_t((song[songAt].mutes | cuts) & ~(rolls >= 0 ? 1 << rolls : 0)) : 0;
     for (int k = 0; k < TR_TRACKS; k++) {
         Track &x = t[k];
         if (x.again > 0 && pos >= x.againAt) {
@@ -555,7 +577,7 @@ void Engine::arpFire(int k, double at) {
     s.vel = lane(TR_ARP_LANE_VEL).vel; s.len = lane(TR_ARP_LANE_GATE).len; s.prob = lane(TR_ARP_LANE_PROB).prob; s.ratchet = lane(TR_ARP_LANE_RATCHET).ratchet;
     int note = -1;
     // le pas prend sa note même s'il se tait : le rythme et l'ordre restent alignés
-    if (s.on && (s.spare != 1 || hold[TR_FILL])) note = chord ? a.o.next([&] { return rnd(); }) : a.held[a.nh - 1] + int(s.note) - 64 + 12 * a.oct;
+    if (s.on && (s.spare != 1 || held(TR_FILL))) note = chord ? a.o.next([&] { return rnd(); }) : a.held[a.nh - 1] + int(s.note) - 64 + 12 * a.oct;
     bool sounds = note >= 0 && note < 128 && (s.spare < 16 || loop % (s.spare >> 4) == (s.spare & 15) - 1) && (s.prob >= 100 || rnd() * 100 < s.prob);
     // avancer
     a.count++;
@@ -653,6 +675,45 @@ void Engine::live(int k, int note, int vel) {
     }
 }
 
+/// Une touche à tenir vient de s'enfoncer ou de remonter.
+void Engine::turned(int w, bool on) {
+    if (w == TR_ROLL) { if (on) { if (playing) roll = 1; else rollGo(); } else roll = roll == 2 ? 3 : roll == 1 ? 0 : roll; }
+    if (w == TR_TAPE) { if (on) { tape = 1; tapeN = 0; tapePos = 0; tapeMix = 1; } else if (tape) tape = 2; }
+}
+void Engine::lend(int mask) {
+    for (int w = 0; w < TR_HOLDS; w++) { bool was = held(w); lent = (lent & ~(1 << w)) | (mask & 1 << w); if (held(w) != was) turned(w, !was); }
+}
+/// La piste qui roule : la caisse, à défaut une autre percussion qui joue dans ce motif. Une piste muette au mélangeur ne roule pas.
+int Engine::roller() const {
+    for (int want : {22, 18, 17, 23}) for (int k = 0; k < TR_TRACKS; k++) {
+        if (int(t[k].p[TR_ENGINE] + 0.5f) != want || t[k].p[TR_MUTE] > 0.5f || t[k].p[TR_HOLD] > 0.5f) continue;
+        for (int i = 0; i < len[pattern][k]; i++) if (steps[pattern][k][i].on) return k;
+    }
+    return -1;
+}
+/// Avant de jouer le pas `next` : la partie finit-elle, et comment ?
+void Engine::leave() {
+    static const int long_[TR_EXITS] = {0, 16, 16, 16, 32, 32, 8, 16, 8, 4};
+    int now = 0, mask = 0;
+    if (sings() && songIn && songNext < 0 && songAt < songLen) {
+        remain = (song[songAt].turns - songTurn) * longest() - int((next - start) % longest());
+        if (remain <= long_[song[songAt].exit]) now = song[songAt].exit;
+    }
+    bool fresh = now != passage || (now && next == start);
+    if (now == TR_EXIT_SNARE) { if (fresh) rolls = roller(); if (rolls < 0) mask = 1 << TR_ROLL; } else rolls = -1;
+    cuts = 0;
+    if (now == TR_EXIT_KICK) for (int k = 0; k < TR_TRACKS; k++) if (int(t[k].p[TR_ENGINE] + 0.5f) == 21) cuts |= 1 << k;
+    if (now == TR_EXIT_HUSH) cuts = 255;
+    if (now == TR_EXIT_OPEN) { if (fresh || openFor <= 0) openFor = remain; openTo = double(next + remain); } else openFor = 0;
+    if (now == TR_EXIT_FILL) mask = 1 << TR_FILL;
+    if (now == TR_EXIT_CLOSE) mask = 1 << TR_SWEEP;
+    if (now == TR_EXIT_ECHO) mask = 1 << TR_THROW;
+    if (now == TR_EXIT_ROLL) mask = 1 << TR_ROLL;
+    if (now == TR_EXIT_TAPE) mask = 1 << TR_TAPE;
+    passage = now;
+    lend(mask);
+}
+
 void Engine::handle(const Cmd &c) {
     switch (c.kind) {
     case SET: t[c.a].p[c.b] = c.f; break;
@@ -664,13 +725,10 @@ void Engine::handle(const Cmd &c) {
     case LENGTH: len[c.a][c.b] = uint8_t(c.c); break;
     case REC: rec = c.a; break;
     case HOLD:
-        if (hold[c.a] == bool(c.b)) break;
-        hold[c.a] = c.b;
-        if (c.a == TR_ROLL) { if (c.b) { if (playing) roll = 1; else rollGo(); } else roll = roll == 2 ? 3 : roll == 1 ? 0 : roll; }
-        if (c.a == TR_TAPE) { if (c.b) { tape = 1; tapeN = 0; tapePos = 0; tapeMix = 1; } else if (tape) tape = 2; }
+        if (bool was = held(c.a); hold[c.a] = c.b, held(c.a) != was) turned(c.a, !was);
         break;
-    case NOTE: live(c.a, c.b, c.c); break;
-    case TASTE: if (!playing) hush &= ~(1 << c.a); if (c.c > 0) { if (!arp[c.a].playing()) fire(c.a, c.b, c.c / 127.f, -1, false, nullptr); } else if (!arp[c.a].playing() && t[c.a].held < 0) t[c.a].gate = false; break;
+    case NOTE: if (!playing && lent) lend(0); live(c.a, c.b, c.c); break;
+    case TASTE: if (!playing && lent) lend(0); if (!playing) hush &= ~(1 << c.a); if (c.c > 0) { if (!arp[c.a].playing()) fire(c.a, c.b, c.c / 127.f, -1, false, nullptr); } else if (!arp[c.a].playing() && t[c.a].held < 0) t[c.a].gate = false; break;
     case ARP: {
         Arp &a = arp[c.a];
         if (c.f == a.p[c.b]) break;
@@ -694,7 +752,8 @@ void Engine::handle(const Cmd &c) {
     case PLAY:
         if (bool(c.a) == playing) break;
         playing = c.a;
-        if (!playing) roll = roll == 2 ? 3 : 0; else if (hold[TR_ROLL]) roll = 1;      // STOP arrête aussi la répétition
+        passage = cuts = 0; rolls = -1; openFor = 0; lend(ending ? lent & (1 << TR_TAPE | 1 << TR_SWEEP) : 0);
+        if (!playing) roll = roll == 2 ? 3 : 0; else if (held(TR_ROLL)) roll = 1;      // STOP arrête aussi la répétition
         outTick = playing ? 0 : int64_t(std::ceil(freePos * 6));
         if (outClock && !f.on && !playing && !announce) emit(kTakeLead, 1, 0xFC);
         announce = playing;
@@ -731,7 +790,7 @@ void Engine::handle(const Cmd &c) {
             else takeBars = int(std::max<int64_t>(1, (next - takeStep + 15) / 16));
         }
         break;
-    case SONG_PART: song[c.a] = {uint8_t(c.b), uint8_t(c.c & 255), uint8_t(uint16_t(c.c) >> 8)}; break;
+    case SONG_PART: song[c.a] = {uint8_t(c.b), uint8_t(c.c & 255), uint8_t(uint16_t(c.c) >> 8), uint8_t(c.f)}; break;
     case SONG_SET: {
         bool was = sings();
         songLen = c.a; songOn = c.b; songLoop = c.c; songFrom = std::max(0, std::min(songFrom, songLen - 1));
@@ -894,7 +953,7 @@ void Engine::block() {
     const int M = (1 << 18) - 1;
     int di = std::max(0, std::min(TR_DLY_TIMES - 1, int(g[TR_DLY_TIME] + 0.5f)));
     float goal = std::min(260000.f, tr_dly_steps[di] * SR * 15 / tempo()), feed = g[TR_DLY_FEED] * 1.02f;
-    thrown += ((hold[TR_THROW] ? 1.f : 0.f) - thrown) * 0.05f; feed += thrown * std::max(0.f, 0.8f - feed);
+    thrown += ((held(TR_THROW) ? 1.f : 0.f) - thrown) * 0.05f; feed += thrown * std::max(0.f, 0.8f - feed);
     for (int i = 0; i < B; i++) {
         dtime += (goal - dtime) * 0.00015f;
         int n = int(dtime); float fr = dtime - n, o[2];
@@ -918,7 +977,7 @@ void Engine::block() {
     vol += (g[TR_VOLUME] * g[TR_VOLUME] - vol) * 0.1f; satur += (g[TR_SATUR] - satur) * 0.1f;
     float pre = 1 + 5 * satur * satur, post = 1 / (1 + 1.6f * satur);
     for (int i = 0; i < B; i++) { stem[TR_TRACKS][0][i] += wl[i] * 1.6f * duck; stem[TR_TRACKS][1][i] += wr[i] * 1.6f * duck; }
-    if (roll || tape || sweep > 0 || hold[TR_SWEEP]) {
+    if (roll || tape || sweep > 0 || held(TR_SWEEP) || openFor > 0) {
         holds();
         for (int i = 0; i < B; i++) { outL[i] = outR[i] = 0; for (auto &s : stem) { outL[i] += s[0][i]; outR[i] += s[1][i]; } }
     } else for (int i = 0; i < B; i++) { outL[i] += wl[i] * 1.6f * duck; outR[i] += wr[i] * 1.6f * duck; }
@@ -949,7 +1008,7 @@ void Engine::block() {
     // en dernier, et seulement si ça change : 0 veut dire que tout est dans la file
     if (takePhase != takeShown) sTake = takeShown = takePhase;
 
-    sSong = playing && sings() && songIn ? songAt : -1; sTurn = songTurn; sSongNext = playing ? songNext : -1; sSongFrom = songFrom;
+    sSong = playing && sings() && songIn ? songAt : -1; sTurn = songTurn; sPassage = passage; sSongNext = playing ? songNext : -1; sSongFrom = songFrom;
     sPlaying = playing; sRec = rec; sPattern = pattern; sQueued = queued; sPos = playing ? std::max(0.0, pos - double(start)) : 0; sDuck = duck;
     sTempo = tempo(); sSync = link ? 3 : !f.on ? 0 : f.alive ? 2 : 1;
 }
@@ -1012,7 +1071,7 @@ bool tr_set_length(int p, int t, int n) { return in(p, TR_PATTERNS) && in(t, TR_
 bool tr_play(bool on) { return ui(PLAY, on, 0, 0); }
 bool tr_rec(bool on) { return ui(REC, on, 0, 0); }
 bool tr_pattern(int p, int last) { return in(p, TR_PATTERNS) && in(last, TR_PATTERNS) && ui(PATTERN, p, std::max(p, last), 0); }
-bool tr_song_part(int i, int p, int n, int m) { return in(i, TR_SONG) && in(p, TR_PATTERNS) && n >= 1 && n <= 64 && in(m, 256) && ui(SONG_PART, i, p, int16_t(uint16_t(m << 8 | n))); }
+bool tr_song_part(int i, int p, int n, int m, int x) { return in(x, TR_EXITS) && in(i, TR_SONG) && in(p, TR_PATTERNS) && n >= 1 && n <= 64 && in(m, 256) && ui(SONG_PART, i, p, int16_t(uint16_t(m << 8 | n)), float(x)); }
 bool tr_song(int n, bool on, bool loop) { return n >= 0 && n <= TR_SONG && ui(SONG_SET, n, on, loop); }
 bool tr_song_go(int i) { return in(i, TR_SONG) && ui(SONG_GO, i, 0, 0); }
 bool tr_song_moved(int a, int f) { return in(a, TR_SONG) && in(f, TR_SONG) && ui(SONG_MOVED, a, f, 0); }
@@ -1040,7 +1099,7 @@ bool tr_take_written(tr_written *w) { return written.pop(*w); }
 
 tr_state_t tr_state(void) {
     tr_state_t s;
-    s.song = sSong; s.turn = sTurn; s.songNext = sSongNext; s.songFrom = sSongFrom;
+    s.song = sSong; s.turn = sTurn; s.passage = sPassage; s.songNext = sSongNext; s.songFrom = sSongFrom;
     s.playing = sPlaying; s.rec = sRec; s.pattern = sPattern; s.queued = sQueued; s.pos = sPos; s.duck = sDuck; s.tempo = sTempo; s.sync = sSync;
     for (int k = 0; k < TR_TRACKS; k++) { s.step[k] = sStep[k]; s.hits[k] = hits[k]; s.arp[k] = sArp[k]; s.note[k] = sNote[k]; s.heard[k] = sHeard[k]; for (int i = 0; i < 2; i++) s.lfo[2 * k + i] = lfoAt[k][i].load(std::memory_order_relaxed); }
     return s;

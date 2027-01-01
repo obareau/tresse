@@ -95,7 +95,23 @@ enum G {
 }
 
 /// Une partie du morceau : un motif, ses tours, et les pistes qui s'y taisent.
-struct SongPart: Equatable { var pattern = 0, turns = 1, mutes: Set<Int> = [] }
+struct SongPart: Equatable { var pattern = 0, turns = 1, mutes: Set<Int> = [], leave = 0 }
+/// Comment une partie passe à la suivante. L'ordre est celui du moteur ; `key` est le nom gardé dans le fichier.
+struct Passage {
+    let key: String, name: String, hint: String
+    static let all: [Passage] = [
+        .init(key: "sec", name: "SEC", hint: "la partie suivante arrive d'un coup"),
+        .init(key: "fill", name: "FILL", hint: "les percussions remplissent la dernière mesure"),
+        .init(key: "roulement", name: "ROULEMENT", hint: "la caisse roule sur la dernière mesure, de plus en plus serré et fort, même si la partie la fait taire"),
+        .init(key: "sans-kick", name: "SANS KICK", hint: "la grosse caisse se tait la dernière mesure, et revient avec la suite"),
+        .init(key: "filtre-ouvre", name: "FILTRE ↗", hint: "tout s'assourdit, puis s'éclaircit sur deux mesures"),
+        .init(key: "filtre-ferme", name: "FILTRE ↘", hint: "tout s'assombrit sur deux mesures, et la suite éclate"),
+        .init(key: "echo", name: "ÉCHO", hint: "les deux derniers temps partent dans l'écho, qui déborde sur la suite"),
+        .init(key: "roule", name: "ROULE", hint: "la dernière mesure bégaie, de plus en plus serré"),
+        .init(key: "bande", name: "BANDE", hint: "la bande ralentit et s'arrête sur les deux derniers temps"),
+        .init(key: "silence", name: "SILENCE", hint: "un temps de vide avant la suite ; les échos restent"),
+    ]
+}
 struct Song: Equatable { var parts: [SongPart] = [], on = false, loop = false }
 
 struct Project: Equatable {
@@ -120,7 +136,7 @@ private struct FileStep: Codable {
 private struct FileLane: Codable { var piste: Int, longueur: Int, pas: [FileStep] }
 private struct FilePattern: Codable { var motif: Int, pistes: [FileLane] }
 private struct FileArp: Codable { var piste: Int, motif: String, reglages: [String: Float] }
-private struct FilePart: Codable { var motif: Int, tours: Int?, muettes: [Int]? }
+private struct FilePart: Codable { var motif: Int, tours: Int?, muettes: [Int]?, passage: String? }
 private struct FileSong: Codable { var joue: Bool?, boucle: Bool?, parties: [FilePart] }
 private struct FileScale: Codable { var joue: Bool?, tonique: String, mode: String, libres: [Int]? }
 private struct FileProject: Codable {
@@ -148,7 +164,7 @@ extension Project {
         let arpeges = arps.enumerated().filter { $0.1 != Arp() }.map { FileArp(piste: $0 + 1, motif: $1.motif, reglages: named($1.v, A.all)) }
         var morceau: FileSong?
         if song != Song() {
-            let parties = song.parts.map { p -> FilePart in FilePart(motif: p.pattern + 1, tours: p.turns, muettes: p.mutes.isEmpty ? nil : p.mutes.map { $0 + 1 }.sorted()) }
+            let parties = song.parts.map { p -> FilePart in FilePart(motif: p.pattern + 1, tours: p.turns, muettes: p.mutes.isEmpty ? nil : p.mutes.map { $0 + 1 }.sorted(), passage: p.leave == 0 ? nil : Passage.all[p.leave].key) }
             morceau = FileSong(joue: song.on, boucle: song.loop, parties: parties)
         }
         let gamme = scale == Scale() ? nil : FileScale(joue: scale.on, tonique: Say.notes[scale.root], mode: Scale.modes[scale.mode].name, libres: scale.free.isEmpty ? nil : scale.free.map { $0 + 1 }.sorted())
@@ -171,7 +187,7 @@ extension Project {
         if let m = f.morceau {
             for p in m.parties.prefix(Int(TR_SONG)) where (1...patternCount).contains(p.motif) {
                 let quiet = (p.muettes ?? []).filter { (1...trackCount).contains($0) }.map { $0 - 1 }
-                song.parts.append(SongPart(pattern: p.motif - 1, turns: fit(p.tours, 1, 1...64), mutes: Set(quiet)))
+                song.parts.append(SongPart(pattern: p.motif - 1, turns: fit(p.tours, 1, 1...64), mutes: Set(quiet), leave: Passage.all.firstIndex { $0.key == p.passage } ?? 0))
             }
             song.on = m.joue == true && !song.parts.isEmpty; song.loop = m.boucle == true
         }

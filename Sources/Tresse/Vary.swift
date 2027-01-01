@@ -189,7 +189,7 @@ final class VaryPanel {
         switch hovered {
         case .plus(let i): return i < n.cards.count + 1 ? "Pose " + (i == 0 ? "l'original" : "la variation \(i)") + " à la suite du morceau, pour quatre mesures" : ""
         case .song: return "Ouvre le morceau : les tours, les pistes muettes, l'ordre des parties"
-        case .part: return "Clic : partir de cette partie, ou y aller à la mesure suivante · clic droit : dupliquer, retirer"
+        case .part: return "Clic : partir de cette partie, ou y aller à la mesure suivante · clic droit : finir par un passage, dupliquer, retirer"
         case .build: return "Compose un morceau entier avec l'original et trois variations : entrée, thème, pause, retour, fin · encore : un autre"
         case .card(0): return "Ton motif, tel qu'il était : il reste là tant que tu ne retouches pas les pas à la main"
         case .card(let i): return i < n.cards.count + 1 ? "Clic : l'entendre à la place du motif \(pattern() + 1) · en orange ce qui change, un point creux là où un coup est parti" : ""
@@ -256,6 +256,7 @@ final class VaryPanel {
             Ink.center(Ink.text("\(it.pattern + 1)", 13, Ink.black, bold: true), b.minX + 11, b.minY + 11)
             Ink.center(Ink.text("×\(it.turns)", 8.5, Ink.black, bold: true), b.minX + 27, b.minY + 11.5)
             for t in 0..<trackCount { Ink.black.withAlphaComponent(it.mutes.contains(t) || p.patterns[it.pattern].lanes[t].isEmpty ? 0.15 : 1).setFill(); CGRect(x: b.minX + 4 + CGFloat(t) * 3.8, y: b.maxY - 9, width: 2.8, height: 5).fill() }
+            if it.leave != 0 { Ink.black.setFill(); let a = NSBezierPath(), x = b.maxX - 3.6, y = b.maxY - 6.5; a.move(to: CGPoint(x: x, y: y - 2.8)); a.line(to: CGPoint(x: x + 2.8, y: y)); a.line(to: CGPoint(x: x, y: y + 2.8)); a.close(); a.fill() }       // un passage la mène à la suivante
             if i == from, from > 0 { Ink.orange.setFill(); CGRect(x: b.minX - 3.5, y: b.minY + 4, width: 1.5, height: b.height - 8).fill() }
         }
         Ink.text(hint(n), 9.5, soft).draw(at: CGPoint(x: 14, y: 246))

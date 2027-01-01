@@ -1,3 +1,4 @@
+import CTresse
 import Foundation
 
 /// Un morceau tiré d'un seul motif : il entre piste par piste, respire au milieu, revient plus fourni et s'éteint.
@@ -34,6 +35,21 @@ enum Build {
         return Set(heard).subtracting(on)
     }
 
+    /// Comment passer d'un niveau au suivant (nil : c'est la fin), avec ce que le motif a pour le jouer.
+    static func leave(_ from: Level, _ to: Level?, kick: Bool, perc: Bool, _ n: Int) -> Int {
+        let pick: [Int]
+        switch (from, to) {
+        case (_, nil): pick = [TR_EXIT_ECHO, TR_EXIT_TAPE, TR_EXIT_CLOSE]
+        case (.all, .all?): pick = [TR_EXIT_FILL, TR_EXIT_KICK, TR_EXIT_NONE]
+        case (_, .all?): pick = [TR_EXIT_SNARE, TR_EXIT_HUSH, TR_EXIT_ROLL]        // le kick arrive
+        case (.all, .air?): pick = [TR_EXIT_ECHO, TR_EXIT_CLOSE, TR_EXIT_TAPE]
+        case (.all, _), (.lift, .few?), (.lift, .air?): pick = [TR_EXIT_ECHO, TR_EXIT_CLOSE]
+        default: pick = [TR_EXIT_OPEN, TR_EXIT_NONE, TR_EXIT_ECHO]
+        }
+        let fits = pick.filter { !($0 == TR_EXIT_KICK && !kick) && !([TR_EXIT_FILL, TR_EXIT_SNARE].contains($0) && !perc) }
+        return fits[n % fits.count]
+    }
+
     /// Les versions dont le morceau a besoin (l'original en tête, trois autres au plus), et ses parties ; `pattern` y est le rang d'une version.
     static func make(_ p: Project, _ q: Int, room: Int, tracks: Set<Int>, silent: Set<Int>, seed: Int) -> (versions: [Pattern], parts: [SongPart]) {
         let base = p.patterns[q], long = base.longest
@@ -42,10 +58,14 @@ enum Build {
         for d in doses {
             for k in 0..<20 { let v = Vary.make(p, q, dose: d, tracks: tracks, seed: 500_000 + seed * 100 + k); if !versions.contains(v) { versions.append(v); break } }
         }
-        let parts = plans[((seed % plans.count) + plans.count) % plans.count].map { s in
+        let plan = plans[((seed % plans.count) + plans.count) % plans.count]
+        func plays(_ e: Set<Int>) -> Bool { (0..<trackCount).contains { !base.lanes[$0].isEmpty && !silent.contains($0) && e.contains(Int(p.sounds[$0][P.engine])) } }
+        let kick = plays([21]), perc = plays([17, 18, 22, 23])
+        let parts = plan.enumerated().map { i, s -> SongPart in
             // moins de place, moins de versions : la plus proche de celle qu'il fallait
             let v = versions.count < 2 ? 0 : s.version == 0 ? 0 : max(1, (s.version * (versions.count - 1) + 1) / 3)
-            return SongPart(pattern: min(v, versions.count - 1), turns: max(1, min(64, Int((Double(s.bars * 16) / Double(long)).rounded()))), mutes: mutes(p, versions[min(v, versions.count - 1)], s.level, silent: silent))
+            return SongPart(pattern: min(v, versions.count - 1), turns: max(1, min(64, Int((Double(s.bars * 16) / Double(long)).rounded()))), mutes: mutes(p, versions[min(v, versions.count - 1)], s.level, silent: silent),
+                            leave: leave(s.level, i + 1 < plan.count ? plan[i + 1].level : nil, kick: kick, perc: perc, seed / plans.count + i))
         }
         return (versions, parts)
     }

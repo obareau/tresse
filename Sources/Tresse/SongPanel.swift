@@ -3,10 +3,10 @@ import CTresse
 
 /// Le morceau, sur l'écran de la tresse : un ticket par partie, dans l'ordre où elles se jouent.
 final class SongPanel {
-    enum Spot: Hashable { case on, loop, record, part(Int), less(Int), more(Int), mute(Int, Int), add }
+    enum Spot: Hashable { case on, loop, record, part(Int), less(Int), more(Int), mute(Int, Int), leave(Int), add }
     var project: () -> Project = { Project() }, edit: (String, (inout Song) -> [Int]?) -> Void = { _, _ in }
     var go: (Int) -> Void = { _ in }, record: () -> Void = {}, recording: () -> Bool = { false }
-    var hovered: Spot?
+    var hovered: Spot?, pop: (NSMenu, CGPoint) -> Void = { _, _ in }
     private var first = 0, pressed: (Int, CGPoint)?, moving: CGPoint?, shown = 0
     private var song: Song { project().song }
 
@@ -24,7 +24,8 @@ final class SongPanel {
         case .add: return card(song.parts.count)
         case .less(let i): let r = card(i); return CGRect(x: r.minX + 38, y: r.minY + 5, width: 17, height: 17)
         case .more(let i): let r = card(i); return CGRect(x: r.maxX - 23, y: r.minY + 5, width: 17, height: 17)
-        case .mute(let i, let t): let r = card(i); return CGRect(x: r.minX + 7 + CGFloat(t) * 12.1, y: r.minY + 74, width: 11.3, height: 14)
+        case .mute(let i, let t): let r = card(i); return CGRect(x: r.minX + 7 + CGFloat(t) * 12.1, y: r.minY + 62, width: 11.3, height: 13)
+        case .leave(let i): let r = card(i); return CGRect(x: r.minX + 7, y: r.minY + 78.5, width: 96, height: 13.5)
         }
     }
     func at(_ q: CGPoint) -> Spot? {
@@ -32,7 +33,7 @@ final class SongPanel {
         let n = song.parts.count
         for i in visible where i <= n && card(i).contains(q) {
             if i == n { return n < Int(TR_SONG) ? .add : nil }
-            return ([.less(i), .more(i)] + (0..<trackCount).map { Spot.mute(i, $0) }).first { box($0).insetBy(dx: -0.4, dy: -1).contains(q) } ?? .part(i)
+            return ([.less(i), .more(i), .leave(i)] + (0..<trackCount).map { Spot.mute(i, $0) }).first { box($0).insetBy(dx: -0.4, dy: -1).contains(q) } ?? .part(i)
         }
         return nil
     }
@@ -49,6 +50,7 @@ final class SongPanel {
         case .less(let i): turn(i, -1)
         case .more(let i): turn(i, 1)
         case .mute(let i, let t): edit("Piste muette") { $0.parts[i].mutes.formSymmetricDifference([t]); return nil }
+        case .leave(let i): pop(leaves(i), CGPoint(x: box(.leave(i)).minX, y: box(.leave(i)).maxY + 2))
         case .add: add()
         case .part(let i): pressed = (i, q)
         case nil: break
@@ -84,7 +86,19 @@ final class SongPanel {
         @objc func act() { run() }
     }
     func menu(_ q: CGPoint) -> NSMenu? {
-        switch at(q) { case .part(let k), .less(let k), .more(let k), .mute(let k, _): return menu(part: k); default: return nil }
+        switch at(q) { case .part(let k), .less(let k), .more(let k), .mute(let k, _), .leave(let k): return menu(part: k); default: return nil }
+    }
+    /// Les passages, à choisir pour une partie.
+    func leaves(_ i: Int) -> NSMenu {
+        let m = NSMenu(), now = song.parts[i].leave
+        for (k, p) in Passage.all.enumerated() {
+            let it = Item(p.name) { [weak self] in self?.edit("Passage") { if $0.parts.indices.contains(i) { $0.parts[i].leave = k }; return nil } }
+            let t = NSMutableAttributedString(string: p.name, attributes: [.font: NSFont.menuFont(ofSize: 0)])
+            t.append(NSAttributedString(string: "   " + p.hint, attributes: [.font: NSFont.menuFont(ofSize: 11), .foregroundColor: NSColor.secondaryLabelColor]))
+            it.attributedTitle = t; it.state = k == now ? .on : .off; m.addItem(it)
+            if k == 0 { m.addItem(.separator()) }
+        }
+        return m
     }
     func menu(part i: Int) -> NSMenu {
         let m = NSMenu(), which = NSMenu(), p = project(), sub = NSMenuItem(title: "Jouer un autre motif", action: nil, keyEquivalent: "")
@@ -93,6 +107,7 @@ final class SongPanel {
             it.state = p.song.parts[i].pattern == n ? .on : .off; which.addItem(it)
         }
         sub.submenu = which; m.addItem(sub)
+        let end = NSMenuItem(title: "Finir par", action: nil, keyEquivalent: ""); end.submenu = leaves(i); m.addItem(end)
         if p.song.parts.count < Int(TR_SONG) { m.addItem(Item("Dupliquer") { [weak self] in self?.edit("Dupliquer la partie") { s in let n = s.parts.count; s.parts.insert(s.parts[i], at: i + 1); return Array(0...i) + [-1] + Array((i + 1)..<n) } }) }
         if !p.song.parts[i].mutes.isEmpty { m.addItem(Item("Faire jouer toutes les pistes") { [weak self] in self?.edit("Pistes de la partie") { $0.parts[i].mutes = []; return nil } }) }
         m.addItem(.separator())
@@ -102,7 +117,7 @@ final class SongPanel {
     func remove(_ i: Int) { edit("Retirer la partie") { s in var o = Array(s.parts.indices); o.remove(at: i); s.parts.remove(at: i); return o }; scroll(0) }
 
     /// Ce qui bouge avec la musique : la partie, et où elle en est.
-    func seen(_ s: tr_state_t) -> Int { s.song < 0 ? -1 - Int(s.songFrom) : Int(s.song) * 1_000_000 + Int(s.turn) * 1000 + Int(s.pos) + (Int(s.songNext) + 1) * 100_000_000 }
+    func seen(_ s: tr_state_t) -> Int { s.song < 0 ? -1 - Int(s.songFrom) : Int(s.song) * 1_000_000 + Int(s.turn) * 1000 + Int(s.pos) + Int(s.passage) * 10_000_000_000 + (Int(s.songNext) + 1) * 100_000_000 }
 
     private func hint() -> String {
         switch hovered {
@@ -111,6 +126,7 @@ final class SongPanel {
         case .record: return "Joue le morceau du début à la fin et l'enregistre ; avec + PISTES, un fichier par piste"
         case .less, .more: return "Combien de fois le motif tourne ; Majuscule : par quatre"
         case .mute(_, let t): return "La piste \(t + 1) joue ou se tait dans cette partie"
+        case .leave(let i) where song.parts.indices.contains(i): let p = Passage.all[song.parts[i].leave]; return "Fin de la partie — " + p.name + " : " + p.hint
         case .add: return "Ajoute le motif affiché à la fin du morceau"
         default: return "Clic : partir d'ici, ou y aller à la mesure suivante · tirer : déplacer · clic droit : motif, dupliquer, retirer"
         }
@@ -151,6 +167,25 @@ final class SongPanel {
         Ink.text(hint(), 9.5, soft).draw(at: CGPoint(x: 14, y: 246))
     }
 
+    /// Le passage, dessiné en tout petit.
+    static func glyph(_ k: Int, _ r: CGRect, _ c: NSColor) {
+        c.setFill(); c.setStroke()
+        func bar(_ x: CGFloat, _ w: CGFloat, _ h: CGFloat) { CGRect(x: r.minX + x, y: r.maxY - h * r.height, width: w, height: h * r.height).fill() }
+        func wedge(_ a: CGFloat, _ b: CGFloat) { let p = NSBezierPath(); p.move(to: CGPoint(x: r.minX, y: r.maxY)); p.line(to: CGPoint(x: r.minX, y: r.maxY - a * r.height)); p.line(to: CGPoint(x: r.maxX, y: r.maxY - b * r.height)); p.line(to: CGPoint(x: r.maxX, y: r.maxY)); p.close(); p.fill() }
+        switch k {
+        case 1: for (i, h) in [0.5, 1, 0.35, 0.7, 1, 0.5].enumerated() { bar(CGFloat(i) * 3.1, 2, h) }
+        case 2: for (i, x) in [0, 4, 7.5, 10.5, 13, 15, 16.8].enumerated() { bar(x, i < 4 ? 1.8 : 1.1, 0.3 + 0.7 * CGFloat(i) / 6) }
+        case 3: for i in 0..<4 { let o = NSBezierPath(ovalIn: CGRect(x: r.minX + CGFloat(i) * 4.7, y: r.midY - 1.7, width: 3.4, height: 3.4)); o.lineWidth = 0.8; if i == 0 { o.fill() } else { o.stroke() } }
+        case 4: wedge(0.12, 1)
+        case 5: wedge(1, 0.12)
+        case 6: for (i, h) in [1, 0.72, 0.5, 0.32, 0.18].enumerated() { bar(CGFloat(i) * 3.9, 1.8, h) }
+        case 7: for x in [0, 1, 6, 7, 11, 12, 15, 16.5] as [CGFloat] { bar(x, 0.9, 0.9) }
+        case 8: let p = NSBezierPath(); p.lineWidth = 1.3; p.move(to: CGPoint(x: r.minX, y: r.minY + 1)); p.curve(to: CGPoint(x: r.maxX, y: r.maxY - 0.7), controlPoint1: CGPoint(x: r.midX + 3, y: r.minY + 1), controlPoint2: CGPoint(x: r.midX + 2, y: r.maxY)); p.stroke()
+        case 9: bar(0, 2, 1); bar(4, 2, 1); let o = NSBezierPath(rect: CGRect(x: r.minX + 8.5, y: r.minY + 0.5, width: 9, height: r.height - 1)); o.lineWidth = 0.8; o.stroke()
+        default: bar(0, 18, 0.14)
+        }
+    }
+
     /// Un ticket : le motif et ses tours, sa partition en petit, les huit pistes à pointer, et le chemin parcouru.
     private func ticket(_ i: Int, _ part: SongPart, _ p: Project, _ s: tr_state_t, _ r: CGRect, ghost: Bool) {
         let now = Int(s.song) == i, next = Int(s.songNext) == i, from = s.song < 0 && Int(s.songFrom) == i && p.song.on
@@ -158,7 +193,7 @@ final class SongPanel {
         func at(_ b: Spot) -> CGRect { box(b).offsetBy(dx: d.x, dy: d.y) }
         paper.setFill(); Ink.round(r, 6).fill()
         Ink.black.setFill()                                                 // les encoches d'un ticket
-        for x in [r.minX, r.maxX] { NSBezierPath(ovalIn: CGRect(x: x - 4, y: r.minY + 65, width: 8, height: 8)).fill() }
+        for x in [r.minX, r.maxX] { NSBezierPath(ovalIn: CGRect(x: x - 4, y: r.minY + 52.5, width: 8, height: 8)).fill() }
         if next || from { Ink.orange.setStroke(); let o = Ink.round(r.insetBy(dx: 1, dy: 1), 6); o.lineWidth = 2; if next { o.setLineDash([5, 3], count: 2, phase: 0) }; o.stroke() }
         Ink.center(Ink.text("\(part.pattern + 1)", 17, black, bold: true), r.minX + 20, r.minY + 14)
         for (b, t) in [(Spot.less(i), "−"), (.more(i), "+")] {
@@ -168,12 +203,12 @@ final class SongPanel {
         }
         Ink.center(Ink.text("×\(part.turns)", 11.5, black, bold: true), (at(.less(i)).maxX + at(.more(i)).minX) / 2, r.minY + 13.5)
         // la partition : huit lignes de seize pas
-        let b = CGRect(x: r.minX + 8, y: r.minY + 27, width: r.width - 16, height: 36), lanes = p.patterns[part.pattern].lanes, w = b.width / 16
+        let b = CGRect(x: r.minX + 8, y: r.minY + 26, width: r.width - 16, height: 30), lanes = p.patterns[part.pattern].lanes, w = b.width / 16
         for (t, l) in lanes.enumerated() {
             for j in 0..<16 {
                 let on = l.steps[j % l.length].on
                 black.withAlphaComponent(!on ? 0.1 : part.mutes.contains(t) ? 0.22 : 1).setFill()
-                CGRect(x: b.minX + CGFloat(j) * w, y: b.minY + CGFloat(t) * 4.5, width: w - 1.2, height: 3.2).fill()
+                CGRect(x: b.minX + CGFloat(j) * w, y: b.minY + CGFloat(t) * 3.7, width: w - 1.2, height: 2.6).fill()
             }
         }
         for t in 0..<trackCount {
@@ -182,7 +217,13 @@ final class SongPanel {
             Ink.center(Ink.text("\(t + 1)", 8, off ? black.withAlphaComponent(0.45) : Ink.c(0xF2F2F2), bold: true), k.midX, k.midY)
             if off { Ink.line(CGPoint(x: k.minX + 2, y: k.maxY - 2), CGPoint(x: k.maxX - 2, y: k.minY + 2), 1, black.withAlphaComponent(0.45)) }
         }
-        let bar = CGRect(x: r.minX + 8, y: r.minY + 92.5, width: r.width - 16, height: 4)
+        let strip = at(.leave(i)), going = now && s.passage != 0, none = part.leave == 0
+        if none && hovered != .leave(i) { black.withAlphaComponent(0.1).setFill() } else { (going ? Ink.c(0xFFFFFF) : hovered == .leave(i) ? Ink.c(0x4A4540) : black).setFill() }
+        Ink.round(strip, 3).fill()
+        let tint = going ? black : none && hovered != .leave(i) ? black.withAlphaComponent(0.5) : now ? Ink.c(0xF2F2F2) : Ink.orange
+        Self.glyph(part.leave, CGRect(x: strip.minX + 5, y: strip.minY + 3, width: 18, height: 7.5), tint)
+        Ink.text(Passage.all[part.leave].name, 8.5, tint, bold: true, kern: 0.2).draw(at: CGPoint(x: strip.minX + 29, y: strip.minY + 1.5))
+        let bar = CGRect(x: r.minX + 8, y: r.minY + 94.5, width: r.width - 16, height: 3)
         black.withAlphaComponent(0.18).setFill(); bar.fill()
         if now { let long = CGFloat(p.patterns[part.pattern].longest), f = (CGFloat(s.turn) + min(1, CGFloat(s.pos.truncatingRemainder(dividingBy: Double(long))) / long)) / CGFloat(part.turns); black.setFill(); CGRect(x: bar.minX, y: bar.minY, width: bar.width * min(1, f), height: bar.height).fill() }
     }

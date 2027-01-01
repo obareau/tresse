@@ -58,8 +58,11 @@ bool tr_scale(int pitches, int free);
 int tr_snap(int pitches, int note);
 // Le morceau : des parties jouées dans l'ordre. Un tour dure la piste la plus longue du motif.
 enum { TR_SONG = 64 };
-/// mutes : un bit par piste qui se tait.
-bool tr_song_part(int i, int pattern, int turns, int mutes);
+/// Comment une partie finit. FILL, ROULEMENT, SANS KICK et ROULE prennent la dernière mesure, les deux filtres les deux dernières,
+/// ÉCHO et BANDE les deux derniers temps, SILENCE le dernier.
+enum { TR_EXIT_NONE, TR_EXIT_FILL, TR_EXIT_SNARE, TR_EXIT_KICK, TR_EXIT_OPEN, TR_EXIT_CLOSE, TR_EXIT_ECHO, TR_EXIT_ROLL, TR_EXIT_TAPE, TR_EXIT_HUSH, TR_EXITS };
+/// mutes : un bit par piste qui se tait. leave : TR_EXIT_…
+bool tr_song_part(int i, int pattern, int turns, int mutes, int leave);
 /// on : PLAY joue le morceau ; en lecture, il part à la mesure suivante. loop : il recommence, sinon la lecture s'arrête avec lui.
 bool tr_song(int parts, bool on, bool loop);
 /// Va à cette partie : à la mesure suivante en lecture ; à l'arrêt, PLAY partira d'elle.
@@ -114,6 +117,7 @@ typedef struct {
     float duck;                                             // le gain de la pompe
     int32_t heard[TR_TRACKS];                               // la dernière hauteur partie, TON compris
     double lfo[2 * TR_TRACKS];                              // les deux LFO de chaque piste, en tours depuis PLAY
+    int32_t passage;                                        // TR_EXIT_… en train de se jouer
     int32_t song, turn, songNext, songFrom;                 // la partie en cours et ses tours finis ; celle qui attend ; celle d'où part PLAY. -1 : aucune
 } tr_state_t;
 tr_state_t tr_state(void);
