@@ -104,6 +104,13 @@ final class Store {
                 }
             }
         }
+        let song = project.song
+        guard sent.song != song else { return }
+        for (i, p) in song.parts.enumerated() where i >= sent.song.parts.count || sent.song.parts[i] != p {
+            guard tr_song_part(Int32(i), Int32(p.pattern), Int32(p.turns), Int32(p.mutes.reduce(0) { $0 | 1 << $1 })) else { return }
+            if i < sent.song.parts.count { sent.song.parts[i] = p }
+        }
+        if tr_song(Int32(song.parts.count), song.on, song.loop) { sent.song = song }
     }
 
     // MARK: le disque

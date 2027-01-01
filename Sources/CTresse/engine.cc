@@ -46,7 +46,7 @@ template <typename T, uint32_t N> struct Ring {     // un seul qui écrit, un se
     void clear() { w = 0; r = 0; }
 };
 
-enum Kind : uint8_t { SET, GLOBAL, STEP, LENGTH, PLAY, REC, PATTERN, NOTE, TAKE, TAKE_END, TASTE, ARP, ARPSTEP, MIDI_MODE, REALTIME, LINK, HOLD };
+enum Kind : uint8_t { SET, GLOBAL, STEP, LENGTH, PLAY, REC, PATTERN, NOTE, TAKE, TAKE_END, TASTE, ARP, ARPSTEP, MIDI_MODE, REALTIME, LINK, HOLD, SONG_PART, SONG_SET, SONG_GO, SONG_MOVED };
 struct Cmd { Kind kind; int16_t a, b, c; float f; tr_step s; double host = 0; };
 
 struct Svf {                            // filtre à état variable, forme topologique
@@ -121,6 +121,14 @@ struct Engine {
     bool playing, rec;
     int pattern, queued, chainFrom, chainTo, queuedTo;
     double pos;                         // en pas, depuis PLAY
+    // le morceau
+    struct { uint8_t pattern, turns, mutes; } song[TR_SONG];
+    int songLen, songAt, songTurn, songNext, songFrom; bool songOn, songLoop, songIn; uint8_t hush;     // hush : les pistes que la partie fait taire
+    bool sings() const { return songOn && songLen > 0; }
+    bool quiet(int k) const { return t[k].p[TR_MUTE] > 0.5f || (hush >> k & 1); }
+    int longest() const { int n = 1; for (int k = 0; k < TR_TRACKS; k++) n = std::max(n, int(len[pattern][k])); return n; }
+    void songPlay(int i) { songAt = i; songTurn = 0; songNext = -1; songIn = true; pattern = chainFrom = chainTo = song[i].pattern; queued = -1; start = next; }
+    void songSeek(); void songEnd();
     int64_t next, start;                // prochain pas à jouer ; pas où le motif a commencé
     uint32_t seed;
 
@@ -169,7 +177,7 @@ std::atomic<uint32_t> scopeAt{0}, hits[TR_TRACKS];
 std::atomic<float> sTempo; std::atomic<int> sSync;
 std::atomic<int> sPattern, sQueued, sStep[TR_TRACKS], sArp[TR_TRACKS], sNote[TR_TRACKS];
 std::atomic<bool> sPlaying, sRec;
-std::atomic<double> sPos;
+std::atomic<double> sPos; std::atomic<int> sSong{-1}, sTurn{0}, sSongNext{-1}, sSongFrom{0};
 std::atomic<float> sDuck;
 
 bool enveloped(int engine) { return (engine >= 2 && engine <= 4) || engine >= 19; }     // moteurs qui ont leur propre enveloppe et leur accent
@@ -209,6 +217,7 @@ void Engine::boot() {
     std::memset(static_cast<void *>(&f), 0, sizeof f); f.spp = -1;
     for (int &n : sent) n = -1;
     playing = rec = false; pattern = 0; queued = -1; chainFrom = chainTo = queuedTo = 0;
+    songLen = songAt = songTurn = songFrom = 0; songNext = -1; songOn = songLoop = songIn = false; hush = 0;
     pos = 0; next = start = 0; seed = 1;
     std::memset(dly, 0, sizeof dly); dw = 0; dtime = 12000; dlp[0] = dlp[1] = dhp[0] = dhp[1] = 0;
     std::memset(static_cast<void *>(&reverb), 0, sizeof reverb);
@@ -369,9 +378,8 @@ void Engine::realtime(int status, int value, double at) {
             handle({PLAY, 1, 0, 0, 0, {}});
             f.tick = f.from; f.phase = at;
             if (f.from > 0) {
-                int longest = 1;
-                for (int k = 0; k < TR_TRACKS; k++) longest = std::max(longest, int(len[pattern][k]));
-                locate(double(f.from) / 6); start = next - next % longest;
+                locate(double(f.from) / 6); start = next - next % longest();
+                if (sings()) songSeek();
             }
         }
     }
@@ -406,6 +414,28 @@ void Engine::takeAtStep() {
 }
 void Engine::takeStop(int64_t at, bool cut) { takeTo = at; takeCut = cut; }
 
+/// Retrouve la partie qui joue au pas `next`, compté depuis le début du morceau.
+void Engine::songSeek() {
+    auto dur = [&](int i) { pattern = song[i].pattern; return int64_t(longest()) * song[i].turns; };
+    int64_t total = 0, at = 0;
+    for (int i = 0; i < songLen; i++) total += dur(i);
+    int64_t n = next % total;
+    for (int i = 0; i < songLen; i++) {
+        int64_t d = dur(i);
+        if (n < at + d) { int64_t from = next - (n - at); songPlay(i); songTurn = int((n - at) / longest()); start = from + int64_t(songTurn) * longest(); return; }
+        at += d;
+    }
+}
+/// La dernière partie est finie : la lecture s'arrête, et la prise avec elle, pile sur la mesure.
+void Engine::songEnd() {
+    if (takePhase == 2 && takeTo < 0) {
+        int64_t steps = next - takeStep;
+        takeBars = int((steps + 15) / 16);
+        takeStop(clock + int64_t(std::llround((takePos + double(steps) - pos) / inc * B)) + kTakeLead, steps % 16 != 0);
+    }
+    handle({PLAY, 0, 0, 0, 0, {}});
+}
+
 void Engine::sequence() {
     if (f.alive && host - f.last > 0.6 * SR * perFrame) f.alive = false;
     if (link && lk_shares_start() && lk_playing() != others) {
@@ -417,11 +447,18 @@ void Engine::sequence() {
     for (;;) {
         double at = double(next) + ((next - start) & 1 ? g[TR_SWING] * 0.5 : 0);
         if (pos < at) break;
-        int longest = 1;
-        for (int k = 0; k < TR_TRACKS; k++) longest = std::max(longest, int(len[pattern][k]));
+        int longest = this->longest();
         int64_t in = next - start;
         if (in > 0) {
-            if (queued >= 0 && in % 16 == 0) {
+            if (sings() && (songIn || songNext >= 0)) {
+                if (songNext >= 0 && in % 16 == 0) songPlay(std::min(songNext, songLen - 1));
+                else if (songIn && in % longest == 0) {
+                    if (songAt >= songLen) songAt = songLen - 1;
+                    if (++songTurn >= song[songAt].turns) {
+                        if (songAt + 1 < songLen) songPlay(songAt + 1); else if (songLoop) songPlay(0); else { songEnd(); return; }
+                    } else if (pattern != song[songAt].pattern) { pattern = chainFrom = chainTo = song[songAt].pattern; start = next; }
+                }
+            } else if (queued >= 0 && in % 16 == 0) {
                 pattern = queued; chainFrom = queued; chainTo = queuedTo; queued = -1; start = next;
             } else if (chainTo != chainFrom && in % longest == 0) {
                 pattern = pattern >= chainTo || pattern < chainFrom ? chainFrom : pattern + 1; start = next;
@@ -433,6 +470,7 @@ void Engine::sequence() {
         for (int k = 0; k < TR_TRACKS; k++) fireStep(k, next);
         next++;
     }
+    hush = sings() && songIn && songAt < songLen ? song[songAt].mutes : 0;
     for (int k = 0; k < TR_TRACKS; k++) {
         Track &x = t[k];
         if (x.again > 0 && pos >= x.againAt) {
@@ -565,6 +603,7 @@ void Engine::arps(double now) {
 
 /// Une note jouée à la main : elle sonne tout de suite, et s'écrit au pas le plus proche si REC tourne.
 void Engine::live(int k, int note, int vel) {
+    if (!playing) hush &= ~(1 << k);        // à l'arrêt, les doigts réveillent une piste que le morceau faisait taire
     Track &x = t[k];
     if (arp[k].is(TR_ARP_ON) && !(vel == 0 && x.held == note)) { arpKey(k, note, vel); return; }
     if (vel > 0) {
@@ -609,7 +648,7 @@ void Engine::handle(const Cmd &c) {
         if (c.a == TR_TAPE) { if (c.b) { tape = 1; tapeN = 0; tapePos = 0; tapeMix = 1; } else if (tape) tape = 2; }
         break;
     case NOTE: live(c.a, c.b, c.c); break;
-    case TASTE: if (c.c > 0) { if (!arp[c.a].playing()) fire(c.a, c.b, c.c / 127.f, -1, false, nullptr); } else if (!arp[c.a].playing() && t[c.a].held < 0) t[c.a].gate = false; break;
+    case TASTE: if (!playing) hush &= ~(1 << c.a); if (c.c > 0) { if (!arp[c.a].playing()) fire(c.a, c.b, c.c / 127.f, -1, false, nullptr); } else if (!arp[c.a].playing() && t[c.a].held < 0) t[c.a].gate = false; break;
     case ARP: {
         Arp &a = arp[c.a];
         if (c.f == a.p[c.b]) break;
@@ -639,7 +678,8 @@ void Engine::handle(const Cmd &c) {
         announce = playing;
         if (playing) f.tick = 0;
         if (playing) {
-            pos = 0; next = start = 0; shift = 0;
+            pos = 0; next = start = 0; shift = 0; hush = 0; songIn = false; songNext = -1;
+            if (sings()) songPlay(f.on ? 0 : std::min(songFrom, songLen - 1));
             if (link) {         // à plusieurs, on attend le début de mesure : d'ici là, pos est négatif
                 double at = host + kTakeLead * perFrame;
                 if (c.b) lk_join(); else { lk_play(at); others = lk_shares_start(); }
@@ -648,6 +688,7 @@ void Engine::handle(const Cmd &c) {
             for (auto &x : t) { x.lfo = 0; x.again = 0; x.skip = -1; }
             for (Arp &a : arp) { if (a.step) a.clear(); a.origin = 0; a.tick = 0; a.restart(); }
         } else {
+            songIn = false; songNext = -1;
             if (link && !c.b) { lk_stop(host + kTakeLead * perFrame); if (lk_shares_start()) others = false; }
             if (takePhase == 1) takePhase = 0;
             if (takePhase == 2 && takeTo < 0) takeStop(clock + kTakeLead, true);
@@ -668,6 +709,22 @@ void Engine::handle(const Cmd &c) {
             else takeBars = int(std::max<int64_t>(1, (next - takeStep + 15) / 16));
         }
         break;
+    case SONG_PART: song[c.a] = {uint8_t(c.b), uint8_t(c.c & 255), uint8_t(uint16_t(c.c) >> 8)}; break;
+    case SONG_SET: {
+        bool was = sings();
+        songLen = c.a; songOn = c.b; songLoop = c.c; songFrom = std::max(0, std::min(songFrom, songLen - 1));
+        if (was && !sings()) { songIn = false; songNext = -1; if (playing) hush = 0; chainFrom = chainTo = pattern; }
+        if (!was && sings() && playing) { songNext = songFrom; queued = -1; }
+        break;
+    }
+    case SONG_GO:
+        if (c.a >= songLen) break;
+        songFrom = c.a;
+        if (!playing) { pattern = chainFrom = chainTo = song[c.a].pattern; queued = -1; }
+        else if (songOn) songNext = c.a;
+        else handle({PATTERN, song[c.a].pattern, song[c.a].pattern, 0, 0, {}});
+        break;
+    case SONG_MOVED: songAt = c.a; songFrom = c.b; break;
     case PATTERN:
         if (!playing) { pattern = chainFrom = c.a; chainTo = c.b; queued = -1; }
         else if (c.a == pattern) { chainFrom = c.a; chainTo = c.b; queued = -1; }
@@ -691,14 +748,14 @@ void Engine::voice(int k, float *l, float *r, float *dl, float *rv) {
         std::copy(x.nextLock, x.nextLock + TR_LOCKS, x.lock);
         x.chip = 1;
         int n = std::max(0, std::min(127, int(x.target + 0.5f))), was = sent[k];
-        bool out = outNotes && p[TR_MUTE] < 0.5f, tie = x.nextSlide && was >= 0;
+        bool out = outNotes && !quiet(k), tie = x.nextSlide && was >= 0;
         if (was >= 0 && !(tie && out)) { emit(0, 3, 0x80 | k, was); sent[k] = -1; }
         if (out && !(tie && was == n)) {
             emit(0, 3, 0x90 | k, n, std::max(1, std::min(127, int(x.vel * 127 + 0.5f))));
             if (tie) emit(0, 3, 0x80 | k, was);                                     // liée : la nouvelle note part avant que l'ancienne finisse
             sent[k] = n;
         }
-        if (k == 0 && p[TR_MUTE] < 0.5f) duckEnv = 1;
+        if (k == 0 && !quiet(k)) duckEnv = 1;
     }
     // le glissé : de 5 ms à 0,5 s
     x.note += (x.target - x.note) * (1 - std::exp(-float(B) / SR / (0.005f * std::pow(100.f, p[TR_GLIDE]) / 3)));
@@ -750,7 +807,7 @@ void Engine::voice(int k, float *l, float *r, float *dl, float *rv) {
     plaits::Voice::Frame f[plaits::kMaxBlockSize];
     x.voice.Render(a, m, f, B);
 
-    float lv = p[TR_LEVEL], wantGain = p[TR_MUTE] > 0.5f ? 0 : lv * lv * 1.6f * gain;
+    float lv = p[TR_LEVEL], wantGain = quiet(k) ? 0 : lv * lv * 1.6f * gain;
     if (dest == 5) wantGain *= 1 - 0.5f * p[TR_LFO_AMT] + 0.5f * w;
     float pan = std::max(-1.f, std::min(1.f, p[TR_PAN] + (dest == 6 ? w : 0)));
     float wl = std::cos((pan + 1) * float(M_PI) / 4), wr = std::sin((pan + 1) * float(M_PI) / 4);
@@ -858,6 +915,7 @@ void Engine::block() {
     // en dernier, et seulement si ça change : 0 veut dire que tout est dans la file
     if (takePhase != takeShown) sTake = takeShown = takePhase;
 
+    sSong = playing && sings() && songIn ? songAt : -1; sTurn = songTurn; sSongNext = playing ? songNext : -1; sSongFrom = songFrom;
     sPlaying = playing; sRec = rec; sPattern = pattern; sQueued = queued; sPos = playing ? std::max(0.0, pos - double(start)) : 0; sDuck = duck;
     sTempo = tempo(); sSync = link ? 3 : !f.on ? 0 : f.alive ? 2 : 1;
 }
@@ -872,6 +930,7 @@ void tr_boot(void) {
     for (auto &p : peaks) p = 0;
     for (auto &s : scope) for (auto &v : s) v = 0;
     for (int k = 0; k < TR_TRACKS; k++) { hits[k] = 0; sStep[k] = 0; sArp[k] = sNote[k] = -1; }
+    sSong = sSongNext = -1; sTurn = sSongFrom = 0;
     sPlaying = sRec = false; sPattern = 0; sQueued = -1; sPos = 0; sDuck = 1;
     e.boot();
 }
@@ -919,6 +978,10 @@ bool tr_set_length(int p, int t, int n) { return in(p, TR_PATTERNS) && in(t, TR_
 bool tr_play(bool on) { return ui(PLAY, on, 0, 0); }
 bool tr_rec(bool on) { return ui(REC, on, 0, 0); }
 bool tr_pattern(int p, int last) { return in(p, TR_PATTERNS) && in(last, TR_PATTERNS) && ui(PATTERN, p, std::max(p, last), 0); }
+bool tr_song_part(int i, int p, int n, int m) { return in(i, TR_SONG) && in(p, TR_PATTERNS) && n >= 1 && n <= 64 && in(m, 256) && ui(SONG_PART, i, p, int16_t(uint16_t(m << 8 | n))); }
+bool tr_song(int n, bool on, bool loop) { return n >= 0 && n <= TR_SONG && ui(SONG_SET, n, on, loop); }
+bool tr_song_go(int i) { return in(i, TR_SONG) && ui(SONG_GO, i, 0, 0); }
+bool tr_song_moved(int a, int f) { return in(a, TR_SONG) && in(f, TR_SONG) && ui(SONG_MOVED, a, f, 0); }
 bool tr_note(int t, int n, int v) { return in(t, TR_TRACKS) && in(n, 128) && in(v, 128) && ui(NOTE, t, n, v); }
 bool tr_taste(int t, int n, int v) { return in(t, TR_TRACKS) && in(n, 128) && in(v, 128) && ui(TASTE, t, n, v); }
 bool tr_arp(int t, int p, float v) { return in(t, TR_TRACKS) && in(p, TR_ARP_PARAMS) && std::isfinite(v) && ui(ARP, t, p, 0, v); }
@@ -937,6 +1000,7 @@ bool tr_take_written(tr_written *w) { return written.pop(*w); }
 
 tr_state_t tr_state(void) {
     tr_state_t s;
+    s.song = sSong; s.turn = sTurn; s.songNext = sSongNext; s.songFrom = sSongFrom;
     s.playing = sPlaying; s.rec = sRec; s.pattern = sPattern; s.queued = sQueued; s.pos = sPos; s.duck = sDuck; s.tempo = sTempo; s.sync = sSync;
     for (int k = 0; k < TR_TRACKS; k++) { s.step[k] = sStep[k]; s.hits[k] = hits[k]; s.arp[k] = sArp[k]; s.note[k] = sNote[k]; }
     return s;

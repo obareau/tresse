@@ -46,6 +46,16 @@ enum { TR_FILL, TR_ROLL, TR_SWEEP, TR_THROW, TR_TAPE, TR_HOLDS };
 bool tr_hold(int which, bool on);
 /// Joue ce motif : tout de suite à l'arrêt, à la mesure suivante en lecture. La chaîne va de `pattern` à `last`.
 bool tr_pattern(int pattern, int last);
+// Le morceau : des parties jouées dans l'ordre. Un tour dure la piste la plus longue du motif.
+enum { TR_SONG = 64 };
+/// mutes : un bit par piste qui se tait.
+bool tr_song_part(int i, int pattern, int turns, int mutes);
+/// on : PLAY joue le morceau ; en lecture, il part à la mesure suivante. loop : il recommence, sinon la lecture s'arrête avec lui.
+bool tr_song(int parts, bool on, bool loop);
+/// Va à cette partie : à la mesure suivante en lecture ; à l'arrêt, PLAY partira d'elle.
+bool tr_song_go(int i);
+/// La partie en cours a changé de place dans la liste ; elle continue sans à-coup.
+bool tr_song_moved(int now, int from);
 bool tr_note(int track, int note, int vel);                 // vel 0 : relâcher
 bool tr_taste(int track, int note, int vel);                // pareil, sans passer par l'arpégiateur
 
@@ -92,6 +102,7 @@ typedef struct {
     int32_t arp[TR_TRACKS], note[TR_TRACKS];                // le pas de l'arpège et sa note ; -1 s'il se tait
     float tempo; int32_t sync;                              // le tempo joué ; 0 : le nôtre ; 1 : attend une horloge MIDI ; 2 : la suit ; 3 : Ableton Link
     float duck;                                             // le gain de la pompe
+    int32_t song, turn, songNext, songFrom;                 // la partie en cours et ses tours finis ; celle qui attend ; celle d'où part PLAY. -1 : aucune
 } tr_state_t;
 tr_state_t tr_state(void);
 /// Les crêtes depuis le dernier appel : huit pistes, puis gauche et droite.

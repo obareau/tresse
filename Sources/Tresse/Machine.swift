@@ -81,6 +81,11 @@ final class Machine: NSView {
             let k = self.braid.bounds.width / BraidView.size.width
             self.arpMenu().popUp(positioning: nil, at: CGPoint(x: 594 * k, y: 212 * k), in: self.braid)
         }
+        braid.song.project = { [weak self] in self?.store.project ?? Project() }
+        braid.song.edit = { [weak self] n, f in self?.editSong(n, f) }
+        braid.song.go = { [weak self] in self?.goPart($0) }
+        braid.song.record = { [weak self] in self?.recordSong() }
+        braid.song.recording = { [weak self] in self?.recorder.busy == true }
         takes.onChange = { [weak self] in self?.braid.needsDisplay = true }
         braid.playTake = { [weak self] in self?.listen($0) }
         braid.takeMenu = { [weak self] in self?.takeMenu($0) ?? NSMenu() }
@@ -127,7 +132,48 @@ final class Machine: NSView {
         lastNote[t] ?? store.project.patterns[pattern].lanes[t].steps.first { $0.on }?.note ?? store.project.patterns.lazy.flatMap { $0.lanes[t].steps }.first { $0.on }?.note
             ?? [21: 31, 22: 54, 23: 76][engine(t)] ?? 48
     }
-    func reset() { loaded = nil; lastNote = lastNote.map { _ in nil }; chosen = nil; page = 0; choosePattern(0, 0); needsDisplay = true }
+    func reset() { loaded = nil; lastNote = lastNote.map { _ in nil }; chosen = nil; page = 0; choosePattern(0, 0); if store.project.song.on { goPart(0) }; needsDisplay = true }
+
+    /// Muette par sa touche, par un solo, ou par la partie du morceau qui joue.
+    private func silent(_ t: Int) -> Bool {
+        let i = Int(state.song), p = store.project.song.parts
+        return store.silent(t) || (p.indices.contains(i) && p[i].mutes.contains(t))
+    }
+
+    // MARK: le morceau
+
+    @objc func toggleSongPanel() { show(.song) }
+    /// Change le morceau. `f` rend, pour chaque partie, la place qu'elle avait : celle qui joue continue, où qu'elle soit passée.
+    private func editSong(_ n: String, _ f: (inout Song) -> [Int]?) {
+        let s = tr_state(), was = store.project.song.on; var from: [Int]?
+        store.change(n) { from = f(&$0.song); if $0.song.parts.isEmpty { $0.song.on = false } }
+        if let from, !from.isEmpty {
+            let top = from.count - 1
+            func now(_ i: Int32) -> Int32 { Int32(from.firstIndex(of: Int(i)) ?? min(top, max(0, Int(i)))) }
+            _ = tr_song_moved(now(max(0, s.song)), now(s.songFrom))
+        }
+        let on = store.project.song.on
+        if was != on { chain = pattern...pattern; tell(on ? (state.playing ? "Le morceau part à la prochaine mesure" : "Espace joue le morceau") : "Le morceau est arrêté : les motifs se jouent comme avant") }
+        redraw(.song); needsDisplay = true
+    }
+    private func goPart(_ i: Int) {
+        guard store.project.song.parts.indices.contains(i), tr_song_go(Int32(i)) else { return }
+        chain = store.project.song.parts[i].pattern...store.project.song.parts[i].pattern; needsDisplay = true
+    }
+    /// Joue le morceau du début à la fin et l'enregistre.
+    @objc func recordSong() {
+        if recorder.busy { return toggleTake() }
+        let n = (store.project.songSteps + 15) / 16
+        guard n > 0 else { return tell("Le morceau est vide : pose d'abord des parties") }
+        guard n <= 999 else { return tell("Le morceau dépasse 999 mesures : trop long pour une seule prise") }
+        if !store.project.song.on { editSong("Morceau") { $0.on = true; return nil } }
+        takes.stop(); closing = false
+        if tr_state().playing { _ = tr_play(false) }
+        goPart(0)
+        recorder.start(store.project.name.isEmpty ? "Morceau" : store.project.name, bars: n, halt: true, tracks: split ? stemNames : [])
+        if recorder.busy { _ = tr_play(true); tell("Le morceau s'enregistre : \(n) mesure\(n > 1 ? "s" : "")") }
+        redraw(.take)
+    }
 
     private func choosePattern(_ p: Int, _ last: Int) {
         guard tr_pattern(Int32(p), Int32(last)) else { return }
@@ -149,6 +195,7 @@ final class Machine: NSView {
         if s.playing != state.playing { needsDisplay = true }
         if s.playing { for t in 0..<trackCount where steps[t] != old[t] { redraw(.pad(t, old[t] % 16)); redraw(.pad(t, steps[t] % 16)) } }
         if s.rec != state.rec { redraw(.rec) }
+        if s.song != state.song { needsDisplay = true }
         if s.queued != state.queued || (s.queued >= 0 && frameCount % 15 == 0) { for i in 0..<patternCount { redraw(.pattern(i)) } }
         if heard(s) != heard(state) { redraw(Face.piano) }
         state = s
@@ -162,7 +209,7 @@ final class Machine: NSView {
             if v != levels[i] { levels[i] = v; meters[min(i, 8)].needsDisplay = true }
         }
         if recorder.busy || taking { taking = recorder.busy; redraw(.take) }
-        braid.scene = .init(lanes: store.project.patterns[pattern].lanes, engines: (0..<trackCount).map(engine), silent: (0..<trackCount).map(store.silent), track: track, page: page,
+        braid.scene = .init(lanes: store.project.patterns[pattern].lanes, engines: (0..<trackCount).map(engine), silent: (0..<trackCount).map(silent), track: track, page: page,
                             pattern: pattern, state: s, name: store.project.name, values: (0..<3).map { value(.param($0)) }, sound: soundName(track), preset: store.project.labels[track], motif: motifName)
         braid.refresh()
     }
@@ -253,6 +300,7 @@ final class Machine: NSView {
         braid.open = braid.open == c ? nil : c
         showPlace()
         redraw(.sounds); redraw(.motifs); redraw(.shelf); redraw(.split); redraw(.arp)
+        redraw(.song)
         if braid.open == .takes { takes.reload(except: recorder.writing) }
     }
     /// Ouvre le catalogue là où la piste a son son ; sinon à la famille qui ressemble à son moteur.
@@ -283,7 +331,7 @@ final class Machine: NSView {
         loadSound(all[f].presets[k])
     }
     /// Suivant, précédent : dans le catalogue ouvert, celui des sons par défaut.
-    func next(_ d: Int) { if braid.open == .takes { nextTake(d) } else if braid.open == .arp { braid.arp.next(d); braid.needsDisplay = true } else if braid.open == .motifs { nextMotif(d) } else { nextSound(d) } }
+    func next(_ d: Int) { if braid.open == .song { let n = store.project.song.parts.count; if n > 0 { goPart((Int(tr_state().songFrom) + d + n) % n) } } else if braid.open == .takes { nextTake(d) } else if braid.open == .arp { braid.arp.next(d); braid.needsDisplay = true } else if braid.open == .motifs { nextMotif(d) } else { nextSound(d) } }
 
     // MARK: les motifs
 
@@ -574,6 +622,7 @@ final class Machine: NSView {
         case .bars: startValue = Float(bars)
         case .sounds: toggleSounds()
         case .motifs: toggleMotifs()
+        case .song: if shift { editSong("Morceau") { $0.on.toggle(); return nil } } else { toggleSongPanel() }
         case .arp: if shift { toggleArp() } else { toggleArpPanel() }
         case .tempo where state.sync == 1 || state.sync == 2: tell("Le tempo vient de l'horloge MIDI reçue · Horloge, en bas à droite, pour reprendre la main")
         case .tempo: store.begin(); startValue = store.project.global[G.tempo]
@@ -585,6 +634,7 @@ final class Machine: NSView {
             startValue = value(d)
         case .engine(let i): let t = track; store.change("Moteur") { $0.sounds[t][P.engine] = Float(i); $0.sounds[t][P.trim] = 1; $0.labels[t] = "" }; needsDisplay = true
         case .pattern(let p):
+            if store.project.song.on, state.playing { editSong("Morceau") { $0.on = false; return nil } }     // la main reprend le dessus
             if shift { let a = Int(state.queued) >= 0 ? Int(state.queued) : pattern; choosePattern(min(a, p), max(a, p)) } else { choosePattern(p, p) }
         case .page(let p): page = p; follow = false; chosen = nil; needsDisplay = true
         case .follow: follow.toggle(); redraw(.follow)
@@ -863,9 +913,12 @@ final class Machine: NSView {
         case .shelf:
             let on = braid.open == .takes, t = Ink.key(r, 6, down: down || on, on ? Ink.orange : Ink.cap)
             Ink.center(Ink.text("ÉTAGÈRE", 9.5, on ? Ink.black : Ink.paper, bold: true, kern: 0.5), t.midX, t.midY)
+        case .song:
+            let open = braid.open == .song, t = Ink.key(r, 5, down: down || open, open ? Ink.orange : Ink.cap)
+            Ink.center(Ink.text("MORCEAU", 9.5, open ? Ink.black : store.project.song.on ? Ink.orange : Ink.paper, bold: true, kern: 0.5), t.midX, t.midY)
         case .sounds, .motifs:
-            let on = braid.open == (z == .sounds ? .sounds : .motifs), t = Ink.key(r, 6, down: down || on, on ? Ink.orange : Ink.cap)
-            Ink.center(Ink.text(z == .sounds ? "SONS" : "MOTIFS", 10, on ? Ink.black : Ink.paper, bold: true, kern: 1), t.midX, t.midY)
+            let on = braid.open == (z == .sounds ? .sounds : .motifs), t = Ink.key(r, 5, down: down || on, on ? Ink.orange : Ink.cap)
+            Ink.center(Ink.text(z == .sounds ? "SONS" : "MOTIFS", 9.5, on ? Ink.black : Ink.paper, bold: true, kern: 1), t.midX, t.midY)
         case .tempo:
             let sync = state.sync
             Ink.center(Ink.text(Say.global(G.tempo, sync == 2 ? state.tempo : store.project.global[G.tempo]), 25, Ink.orange, bold: true), r.midX, r.midY - 5)
@@ -888,7 +941,7 @@ final class Machine: NSView {
             (follow ? Ink.orange : Ink.cap).setFill(); Ink.round(r, 4).fill()
             Ink.center(Ink.text("SUIVRE", 9.5, follow ? Ink.black : Ink.paper, bold: follow, kern: 1), r.midX, r.midY)
         case .track(let t):
-            let on = t == track, q = store.silent(t)
+            let on = t == track, q = silent(t)
             (on ? Ink.orange : Ink.cap).setFill(); Ink.round(r, 7).fill()
             Ink.text("\(t + 1)", 14, on ? Ink.black : Ink.orange, bold: true).draw(at: CGPoint(x: r.minX + 9, y: r.midY - 9))
             Ink.text(EngineInfo.all[engine(t)].short, 11.5, on ? Ink.black : Ink.c(0xE8E4DC, q ? 0.35 : 1), bold: on).draw(at: CGPoint(x: r.minX + 30, y: r.midY - 7))
@@ -924,7 +977,7 @@ final class Machine: NSView {
         Ink.orange.setFill(); Ink.round(CGRect(x: r.minX + 4 + at * (r.width - 8) - 2, y: r.minY + 2, width: 4, height: r.height - 4), 2).fill()
     }
     private func drawPad(_ t: Int, _ k: Int, _ r: CGRect) {
-        let i = page * 16 + k, l = store.project.patterns[pattern].lanes[t], s = l.steps[i], out = i >= l.length, mine = t == track, q = store.silent(t)
+        let i = page * 16 + k, l = store.project.patterns[pattern].lanes[t], s = l.steps[i], out = i >= l.length, mine = t == track, q = silent(t)
         let here = state.playing && positions(state)[t] == i
         if out {
             Ink.cap.setStroke(); let p = Ink.round(r.insetBy(dx: 1, dy: 1), 6); p.lineWidth = 1; p.stroke()
@@ -1028,6 +1081,7 @@ final class Machine: NSView {
         case .shelf: return "ÉTAGÈRE — les prises : écouter, renommer, tirer vers un autre logiciel"
         case .sounds: return "SONS — \(Presets.families.reduce(0) { $0 + $1.presets.count }) presets par famille, et les tiens"
         case .motifs: return "MOTIFS — \(Motifs.families[0].motifs.count) ensembles pour les huit pistes, \(Motifs.families.dropFirst().reduce(0) { $0 + $1.motifs.count }) parties pour la piste choisie, et les tiens"
+        case .song: return "MORCEAU — poser les motifs dans l'ordre, avec leurs tours et leurs pistes muettes · Majuscule-clic : le jouer, ou non"
         case .tempo: return "TEMPO — glisser de haut en bas ; Majuscule : plus fin"
         case .engine(let i): let e = EngineInfo.all[i]; return "\(e.name) — H : \(e.h) · T : \(e.t) · M : \(e.m)"
         case .pattern(let i): return "MOTIF \(i + 1) — clic : à la mesure suivante · Majuscule-clic : enchaîner jusqu'ici · clic droit : garder, copier, coller, vider"

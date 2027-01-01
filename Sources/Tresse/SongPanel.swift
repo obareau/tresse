@@ -1,0 +1,188 @@
+import AppKit
+import CTresse
+
+/// Le morceau, sur l'écran de la tresse : un ticket par partie, dans l'ordre où elles se jouent.
+final class SongPanel {
+    enum Spot: Hashable { case on, loop, record, part(Int), less(Int), more(Int), mute(Int, Int), add }
+    var project: () -> Project = { Project() }, edit: (String, (inout Song) -> [Int]?) -> Void = { _, _ in }
+    var go: (Int) -> Void = { _ in }, record: () -> Void = {}, recording: () -> Bool = { false }
+    var hovered: Spot?
+    private var first = 0, pressed: (Int, CGPoint)?, moving: CGPoint?, shown = 0
+    private var song: Song { project().song }
+
+    static let onBox = CGRect(x: 562, y: 5, width: 142, height: 18), loopBox = CGRect(x: 404, y: 5, width: 150, height: 18), recBox = CGRect(x: 250, y: 5, width: 146, height: 18)
+    private static let perRow = 6
+    /// La place d'un ticket à l'écran.
+    func card(_ i: Int) -> CGRect { let k = i - first * Self.perRow; return CGRect(x: 12 + CGFloat(k % Self.perRow) * 116.5, y: 30 + CGFloat(k / Self.perRow) * 106, width: 110, height: 101) }
+    private var visible: Range<Int> { let a = first * Self.perRow; return a..<(a + 2 * Self.perRow) }
+    func box(_ s: Spot) -> CGRect {
+        switch s {
+        case .on: return Self.onBox
+        case .loop: return Self.loopBox
+        case .record: return Self.recBox
+        case .part(let i): return card(i)
+        case .add: return card(song.parts.count)
+        case .less(let i): let r = card(i); return CGRect(x: r.minX + 38, y: r.minY + 5, width: 17, height: 17)
+        case .more(let i): let r = card(i); return CGRect(x: r.maxX - 23, y: r.minY + 5, width: 17, height: 17)
+        case .mute(let i, let t): let r = card(i); return CGRect(x: r.minX + 7 + CGFloat(t) * 12.1, y: r.minY + 74, width: 11.3, height: 14)
+        }
+    }
+    func at(_ q: CGPoint) -> Spot? {
+        for s in [Spot.on, .loop, .record] where box(s).contains(q) { return s }
+        let n = song.parts.count
+        for i in visible where i <= n && card(i).contains(q) {
+            if i == n { return n < Int(TR_SONG) ? .add : nil }
+            return ([.less(i), .more(i)] + (0..<trackCount).map { Spot.mute(i, $0) }).first { box($0).insetBy(dx: -0.4, dy: -1).contains(q) } ?? .part(i)
+        }
+        return nil
+    }
+    func scroll(_ d: Int) { first = max(0, min(max(0, song.parts.count / Self.perRow - 1), first + d)) }
+    private func reveal(_ i: Int) { let r = i / Self.perRow; if r < first { first = r } else if r > first + 1 { first = r - 1 } }
+
+    func down(_ q: CGPoint, _ shift: Bool) {
+        let s = at(q)
+        func turn(_ i: Int, _ d: Int) { edit("Tours") { $0.parts[i].turns = max(1, min(64, $0.parts[i].turns + d * (shift ? 4 : 1))); return nil } }
+        switch s {
+        case .on: if song.parts.isEmpty { add() }; edit("Morceau") { $0.on.toggle(); return nil }
+        case .loop: edit("Boucle") { $0.loop.toggle(); return nil }
+        case .record: record()
+        case .less(let i): turn(i, -1)
+        case .more(let i): turn(i, 1)
+        case .mute(let i, let t): edit("Piste muette") { $0.parts[i].mutes.formSymmetricDifference([t]); return nil }
+        case .add: add()
+        case .part(let i): pressed = (i, q)
+        case nil: break
+        }
+    }
+    func drag(_ q: CGPoint) { if let (_, from) = pressed, moving != nil || hypot(q.x - from.x, q.y - from.y) > 6 { moving = q } }
+    func up() {
+        defer { pressed = nil; moving = nil }
+        guard let (i, _) = pressed else { return }
+        guard let q = moving else { return go(i) }
+        let to = slot(q)
+        guard to != i, to != i + 1 else { return }
+        edit("Déplacer la partie") { s in
+            var order = Array(s.parts.indices); order.remove(at: i); order.insert(i, at: to > i ? to - 1 : to)
+            s.parts = order.map { s.parts[$0] }; return order
+        }
+    }
+    /// Entre quelles parties on lâcherait.
+    private func slot(_ q: CGPoint) -> Int {
+        let row = q.y < 30 + 103 ? 0 : 1, col = max(0, min(Self.perRow, Int(((q.x - 12) / 116.5).rounded())))
+        return min(song.parts.count, (first + row) * Self.perRow + col)
+    }
+    private func add() {
+        let n = shown, t = max(1, 64 / project().patterns[n].longest)
+        edit("Ajouter une partie") { $0.parts.append(SongPart(pattern: n, turns: t)); return nil }
+        reveal(song.parts.count)
+    }
+
+    private final class Item: NSMenuItem {
+        let run: () -> Void
+        init(_ t: String, _ f: @escaping () -> Void) { run = f; super.init(title: t, action: #selector(act), keyEquivalent: ""); target = self }
+        required init(coder: NSCoder) { fatalError() }
+        @objc func act() { run() }
+    }
+    func menu(_ q: CGPoint) -> NSMenu? {
+        let i: Int
+        switch at(q) { case .part(let k), .less(let k), .more(let k), .mute(let k, _): i = k; default: return nil }
+        let m = NSMenu(), which = NSMenu(), p = project(), sub = NSMenuItem(title: "Jouer un autre motif", action: nil, keyEquivalent: "")
+        for n in 0..<patternCount {
+            let it = Item("Motif \(n + 1)" + (p.patterns[n].isEmpty ? " (vide)" : "")) { [weak self] in self?.edit("Motif de la partie") { $0.parts[i].pattern = n; return nil } }
+            it.state = p.song.parts[i].pattern == n ? .on : .off; which.addItem(it)
+        }
+        sub.submenu = which; m.addItem(sub)
+        if p.song.parts.count < Int(TR_SONG) { m.addItem(Item("Dupliquer") { [weak self] in self?.edit("Dupliquer la partie") { s in let n = s.parts.count; s.parts.insert(s.parts[i], at: i + 1); return Array(0...i) + [-1] + Array((i + 1)..<n) } }) }
+        if !p.song.parts[i].mutes.isEmpty { m.addItem(Item("Faire jouer toutes les pistes") { [weak self] in self?.edit("Pistes de la partie") { $0.parts[i].mutes = []; return nil } }) }
+        m.addItem(.separator())
+        m.addItem(Item("Retirer la partie") { [weak self] in self?.remove(i) })
+        return m
+    }
+    func remove(_ i: Int) { edit("Retirer la partie") { s in var o = Array(s.parts.indices); o.remove(at: i); s.parts.remove(at: i); return o }; scroll(0) }
+
+    /// Ce qui bouge avec la musique : la partie, et où elle en est.
+    func seen(_ s: tr_state_t) -> Int { s.song < 0 ? -1 - Int(s.songFrom) : Int(s.song) * 1_000_000 + Int(s.turn) * 1000 + Int(s.pos) + (Int(s.songNext) + 1) * 100_000_000 }
+
+    private func hint() -> String {
+        switch hovered {
+        case .on: return "En marche, PLAY joue le morceau ; arrêté, PLAY joue le motif affiché"
+        case .loop: return "UNE FOIS : la lecture s'arrête à la fin · EN BOUCLE : elle reprend à la première partie"
+        case .record: return "Joue le morceau du début à la fin et l'enregistre ; avec + PISTES, un fichier par piste"
+        case .less, .more: return "Combien de fois le motif tourne ; Majuscule : par quatre"
+        case .mute(_, let t): return "La piste \(t + 1) joue ou se tait dans cette partie"
+        case .add: return "Ajoute le motif affiché à la fin du morceau"
+        default: return "Clic : partir d'ici, ou y aller à la mesure suivante · tirer : déplacer · clic droit : motif, dupliquer, retirer"
+        }
+    }
+    func draw(_ s: tr_state_t, pattern: Int) {
+        shown = pattern
+        let p = project(), parts = p.song.parts, ink = Ink.c(0xF2F2F2), soft = Ink.c(0xF2F2F2, 0.5)
+        first = max(0, min(max(0, parts.count / Self.perRow - 1), first))
+        if s.song >= 0, pressed == nil, hovered == nil { reveal(Int(s.song)) }
+        let steps = p.songSteps, bars = Double(steps) / 16
+        Ink.text("MORCEAU" + (steps == 0 ? "" : " · " + (steps % 16 == 0 ? "\(steps / 16)" : String(format: "%.1f", bars)) + " MES · " + Takes.clock(bars * 240 / Double(p.global[G.tempo]))), 11, Ink.orange, bold: true, kern: 1).draw(at: CGPoint(x: 14, y: 7))
+        let rec = recording()
+        for (b, t, on) in [(Spot.record, rec ? "ARRÊTER LA PRISE" : "PRISE DU MORCEAU", rec), (.loop, p.song.loop ? "EN BOUCLE" : "UNE FOIS", p.song.loop), (.on, p.song.on ? "MORCEAU EN MARCHE" : "MORCEAU ARRÊTÉ", p.song.on)] {
+            (on ? Ink.orange : hovered == b ? Ink.c(0x3A3A3A) : Ink.c(0x2E2E2E)).setFill(); Ink.round(box(b), 4).fill()
+            Ink.center(Ink.text(t, 10, on ? Ink.black : ink, bold: true, kern: 0.5), box(b).midX, box(b).midY)
+        }
+        for i in visible where i < parts.count { ticket(i, parts[i], p, s, card(i), ghost: moving != nil && pressed?.0 == i) }
+        if visible.contains(parts.count), parts.count < Int(TR_SONG) {
+            let r = card(parts.count), o = Ink.round(r.insetBy(dx: 1, dy: 1), 6), on = hovered == .add
+            o.lineWidth = 1.5; o.setLineDash([4, 4], count: 2, phase: 0); (on ? Ink.orange : Ink.c(0x5E5851)).setStroke(); o.stroke()
+            Ink.center(Ink.text("+", 24, on ? Ink.orange : soft, bold: true), r.midX, r.midY - 9)
+            Ink.center(Ink.text("MOTIF \(pattern + 1)", 9.5, on ? Ink.orange : soft, bold: true), r.midX, r.midY + 15)
+        }
+        if let q = moving, let (i, _) = pressed {
+            let to = slot(q), k = to - first * Self.perRow, end = k > 0 && k % Self.perRow == 0 && q.x > 400        // en bout de rangée, le trait reste sur la rangée visée
+            let c = end ? card(to - 1) : card(to)
+            Ink.orange.setFill(); CGRect(x: end ? c.maxX + 1.5 : c.minX - 4.5, y: c.minY, width: 3, height: c.height).fill()
+            NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current?.cgContext.setAlpha(0.85)
+            ticket(i, parts[i], p, s, CGRect(x: q.x - 55, y: q.y - 20, width: 110, height: 101), ghost: false)
+            NSGraphicsContext.restoreGraphicsState()
+        }
+        let rows = parts.count / Self.perRow + 1
+        if rows > 2 {
+            let r = CGRect(x: 710, y: 32, width: 3, height: 200)
+            Ink.c(0x1F1F1F).setFill(); Ink.round(r, 1.5).fill()
+            Ink.orange.setFill(); Ink.round(CGRect(x: r.minX, y: r.minY + r.height * CGFloat(first) / CGFloat(rows), width: 3, height: r.height * 2 / CGFloat(rows)), 1.5).fill()
+        }
+        Ink.text(hint(), 9.5, soft).draw(at: CGPoint(x: 14, y: 246))
+    }
+
+    /// Un ticket : le motif et ses tours, sa partition en petit, les huit pistes à pointer, et le chemin parcouru.
+    private func ticket(_ i: Int, _ part: SongPart, _ p: Project, _ s: tr_state_t, _ r: CGRect, ghost: Bool) {
+        let now = Int(s.song) == i, next = Int(s.songNext) == i, from = s.song < 0 && Int(s.songFrom) == i && p.song.on
+        let paper = ghost ? Ink.c(0x4A4540) : now ? Ink.orange : Ink.paper, black = Ink.black, d = CGPoint(x: r.minX - card(i).minX, y: r.minY - card(i).minY)
+        func at(_ b: Spot) -> CGRect { box(b).offsetBy(dx: d.x, dy: d.y) }
+        paper.setFill(); Ink.round(r, 6).fill()
+        Ink.black.setFill()                                                 // les encoches d'un ticket
+        for x in [r.minX, r.maxX] { NSBezierPath(ovalIn: CGRect(x: x - 4, y: r.minY + 65, width: 8, height: 8)).fill() }
+        if next || from { Ink.orange.setStroke(); let o = Ink.round(r.insetBy(dx: 1, dy: 1), 6); o.lineWidth = 2; if next { o.setLineDash([5, 3], count: 2, phase: 0) }; o.stroke() }
+        Ink.center(Ink.text("\(part.pattern + 1)", 17, black, bold: true), r.minX + 20, r.minY + 14)
+        for (b, t) in [(Spot.less(i), "−"), (.more(i), "+")] {
+            let k = at(b)
+            (hovered == b ? Ink.c(0x4A4540) : black).setFill(); Ink.round(k, 4).fill()
+            Ink.center(Ink.text(t, 11, Ink.c(0xF2F2F2), bold: true), k.midX, k.midY)
+        }
+        Ink.center(Ink.text("×\(part.turns)", 11.5, black, bold: true), (at(.less(i)).maxX + at(.more(i)).minX) / 2, r.minY + 13.5)
+        // la partition : huit lignes de seize pas
+        let b = CGRect(x: r.minX + 8, y: r.minY + 27, width: r.width - 16, height: 36), lanes = p.patterns[part.pattern].lanes, w = b.width / 16
+        for (t, l) in lanes.enumerated() {
+            for j in 0..<16 {
+                let on = l.steps[j % l.length].on
+                black.withAlphaComponent(!on ? 0.1 : part.mutes.contains(t) ? 0.22 : 1).setFill()
+                CGRect(x: b.minX + CGFloat(j) * w, y: b.minY + CGFloat(t) * 4.5, width: w - 1.2, height: 3.2).fill()
+            }
+        }
+        for t in 0..<trackCount {
+            let k = at(.mute(i, t)), off = part.mutes.contains(t)
+            (off ? black.withAlphaComponent(0.12) : black).setFill(); Ink.round(k, 2.5).fill()
+            Ink.center(Ink.text("\(t + 1)", 8, off ? black.withAlphaComponent(0.45) : Ink.c(0xF2F2F2), bold: true), k.midX, k.midY)
+            if off { Ink.line(CGPoint(x: k.minX + 2, y: k.maxY - 2), CGPoint(x: k.maxX - 2, y: k.minY + 2), 1, black.withAlphaComponent(0.45)) }
+        }
+        let bar = CGRect(x: r.minX + 8, y: r.minY + 92.5, width: r.width - 16, height: 4)
+        black.withAlphaComponent(0.18).setFill(); bar.fill()
+        if now { let long = CGFloat(p.patterns[part.pattern].longest), f = (CGFloat(s.turn) + min(1, CGFloat(s.pos.truncatingRemainder(dividingBy: Double(long))) / long)) / CGFloat(part.turns); black.setFill(); CGRect(x: bar.minX, y: bar.minY, width: bar.width * min(1, f), height: bar.height).fill() }
+    }
+}

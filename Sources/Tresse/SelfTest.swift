@@ -240,6 +240,37 @@ enum SelfTest {
         check(edge(dark, end) < edge(plain, end) * 0.05 && abs(edge(dark, back) / edge(plain, back) - 1) < 0.02, String(format: "FILTRE : les aigus tombent à %.0f %%, puis reviennent à %.0f %%", 100 * edge(dark, end) / edge(plain, end), 100 * edge(dark, back) / edge(plain, back)))
         let thrown = pass(Int32(TR_THROW), 1, 2, 4, bright: true), dub = pass(Int32(TR_THROW), 1, 2, 4)
         check(gap(plain, thrown, (sec * 2)..<(sec * 4)) > 0.02 && gap(clear, dub, 0..<(sec * 4)) < 1e-4, "ÉCHO : les notes y partent, pas le kick")
+        print("— le morceau")
+        do {
+            /// Motif 1 : 4 kicks et 2 caisses en une mesure. Motif 2 : 1 kick, deux mesures. À 120 BPM, une mesure dure deux secondes.
+            func compose(_ parts: [(Int32, Int32, Int32)], loop: Bool = false, on: Bool = true) {
+                tr_boot(); set(0, [P.engine: 21]); set(1, [P.engine: 22])
+                for i in [0, 4, 8, 12] as [Int32] { step(0, i) }; step(1, 4); step(1, 12)
+                _ = tr_set_step(1, 0, 0, tr_step(on: 1, note: 40, vel: 100, prob: 100, ratchet: 1, slide: 0, len: 4, spare: 0, lock: (-1, -1, -1, -1))); _ = tr_set_length(1, 0, 32)
+                for (i, p) in parts.enumerated() { _ = tr_song_part(Int32(i), p.0, p.1, p.2) }
+                _ = tr_song(Int32(parts.count), on, loop); _ = render(0.1)
+            }
+            let list: [(Int32, Int32, Int32)] = [(0, 2, 2), (1, 1, 0), (0, 1, 0)]
+            compose(list); let a = hit(0); _ = tr_take(0, false, true); _ = tr_play(true)
+            var way: [Int32] = [], parts: [Float] = [], n = 0
+            for _ in 0..<110 { _ = render(0.1); let s = tr_state(); if s.song >= 0, way.last != s.song { way.append(s.song) }; n += took().count / 2; parts += apart() }
+            check(way == [0, 1, 2] && hit(0) - a == 8 + 1 + 4 && !tr_state().playing, "trois parties dans l'ordre, chacune avec ses tours, puis la lecture s'arrête : \(way), \(hit(0) - a) kicks")
+            check(n == 5 * 96_000 && tr_take_state().bars == 5 && !tr_take_state().cut, "une prise libre finit pile avec lui : \(n) échantillons, cinq mesures")
+            let c = 2 * Int(TR_STEMS); func top(_ r: Range<Int>) -> Float { parts.count < n * c ? 9 : r.reduce(0) { max($0, abs(parts[$1 * c + 2])) } }
+            check(top(0..<(4 * 48_000)) < 1e-4 && top((8 * 48_000)..<(10 * 48_000)) > 0.01, String(format: "la caisse se tait dans la première partie (%.6f), et joue dans la dernière (%.3f) ; \(parts.count / c) échantillons", top(0..<(4 * 48_000)), top((8 * 48_000)..<(10 * 48_000))))
+            compose(list, loop: true); _ = tr_play(true); _ = render(10.5); check(tr_state().playing && tr_state().song == 0, "en boucle : il reprend au début")
+            _ = tr_song_go(2); _ = render(0.1); check(tr_state().songNext == 2 && tr_state().song == 0, "aller à une partie : elle attend la mesure"); _ = render(2); check(tr_state().song == 2 && tr_state().songNext == -1, "puis elle joue")
+            _ = tr_song_moved(0, 0); _ = render(0.1); check(tr_state().song == 0 && tr_state().pattern == 0, "déplacée dans la liste, elle continue")
+            _ = tr_song(3, false, true); _ = render(6); check(tr_state().song == -1 && tr_state().pattern == 0 && tr_state().playing, "coupé en route : le motif en cours tourne seul")
+            _ = tr_song_go(1); _ = tr_song(3, true, true); _ = render(2.2); check(tr_state().song == 1, "remis en marche : il part à la mesure, d'où on l'a laissé")
+            _ = tr_play(false); _ = render(0.1); _ = tr_song_go(1); _ = tr_play(true); _ = render(0.1); check(tr_state().song == 1 && tr_state().pattern == 1, "à l'arrêt, PLAY part de la partie choisie")
+            compose(list, on: false); _ = tr_play(true); _ = render(9); check(tr_state().song == -1 && tr_state().pattern == 0, "morceau arrêté : les motifs se jouent comme avant")
+            // une machine qui mène envoie la position : mesure 4, second tour du motif 2… la deuxième partie
+            compose(list); _ = tr_midi_mode(false, false, true); _ = tr_midi_realtime(0xF2, 40, 0); _ = tr_midi_realtime(0xFB, 0, 0)
+            var ll = [Float](repeating: 0, count: 1000), rr = ll
+            for k in 0..<12 { _ = tr_midi_realtime(0xF8, 0, Double(k * 1000)); tr_render_at(&ll, &rr, 1000, Double(k * 1000), 1) }
+            check(tr_state().song == 1 && tr_state().pattern == 1, "l'horloge MIDI donne une position : le bon endroit du morceau (partie \(tr_state().song + 1))")
+        }
         // toutes ensemble, sur le projet de départ : les pistes séparées suivent, et rien ne s'emballe
         do {
             tr_boot(); var p = Factory.project; p.global[G.satur] = 0; for t in 0..<8 { p.sounds[t][P.level] *= 0.5 }
@@ -326,6 +357,10 @@ enum SelfTest {
         if motifs { m.tick(); m.toggleMotifs(); if CommandLine.arguments.contains("--tiens") { try? Motifs.keep("MON MOTIF 1", store.project, 2); try? Motifs.keep("MA PISTE 1", store.project, 2, track: 4); m.track(4); m.braid.family = Motifs.families.count }; if CommandLine.arguments.contains("--partie") { m.track(5); m.braid.family = 6 }; if CommandLine.arguments.contains("--voix") { m.track(7); m.braid.family = Motifs.families.firstIndex { $0.name == "VOIX" }! }; if m.track == 7 { for _ in 0..<19 { m.nextMotif(1) } } else { m.nextMotif(1) } }
         if sounds { m.track(4); m.toggleSounds(); m.nextSound(1) }
         if arp { m.track(5); m.toggleArpPanel(); store.edit { $0.arps[5][A.on] = 1; $0.arps[5][A.order] = 2; $0.arps[5][A.chord] = 8; if CommandLine.arguments.contains("--transpose") { $0.arps[5][A.mode] = 1; $0.arps[5].load("École de Berlin/" + arpLibrary[3].motifs[1].name) } }; _ = tr_note(5, 57, 100); _ = render(0.4) }
+        if CommandLine.arguments.contains("--morceau") {
+            store.edit { $0.song = Song(parts: [SongPart(pattern: 0, turns: 4, mutes: [1, 4, 5]), SongPart(pattern: 1, turns: 4, mutes: [5]), SongPart(pattern: 2, turns: 8), SongPart(pattern: 3, turns: 2, mutes: [0, 1, 2]), SongPart(pattern: 2, turns: 8), SongPart(pattern: 1, turns: 4, mutes: [1]), SongPart(pattern: 0, turns: 4, mutes: [1, 2, 3])], on: true) }
+            _ = tr_play(false); _ = render(0.1); _ = tr_song_go(2); _ = tr_play(true); _ = render(5.5); m.tick(); m.toggleSongPanel()
+        }
         if shelf {
             var done = false
             m.toggleShelf(); m.takes.reload(except: nil) { done = true }
@@ -449,6 +484,32 @@ enum SelfTest {
             click(.hold(2), .shift); check(m.holds(2), "Majuscule-clic : FILTRE reste enfoncé"); click(.hold(2)); check(!m.holds(2), "un clic le relâche")
             key(Face.holdKeys[4], .shift); check(m.holds(4), "au clavier aussi"); key(Face.holdKeys[4]); check(!m.holds(4), "et pareil pour le lâcher")
             m.mouseDown(with: ev(.leftMouseDown, at(.hold(1)))); m.releaseAll(); check(!m.holds(1), "la fenêtre perd la main : tout est lâché"); m.mouseUp(with: ev(.leftMouseUp, at(.hold(1))))
+            // le morceau
+            do {
+                let was = store.project, b = m.braid, k = b.bounds.width / BraidView.size.width
+                func tape(_ t: NSEvent.EventType, _ q: CGPoint) -> NSEvent { ev(t, b.convert(CGPoint(x: q.x * k, y: q.y * k), to: nil)) }
+                func tap(_ s: SongPanel.Spot) { let r = b.song.box(s), q = CGPoint(x: r.midX, y: s == .part(0) || s == .part(1) || s == .part(2) ? r.minY + 45 : r.midY); b.mouseDown(with: tape(.leftMouseDown, q)); b.mouseUp(with: tape(.leftMouseUp, q)); go() }
+                func see() { b.layoutSubtreeIfNeeded(); if let i = b.bitmapImageRepForCachingDisplay(in: b.bounds) { b.cacheDisplay(in: b.bounds, to: i) } }
+                if tr_state().playing { click(.play); go() }
+                store.edit { $0.song = Song(); $0.global[G.tempo] = 120 }; click(.pattern(0)); go(); click(.song); see(); check(b.open == .song, "MORCEAU : l'écran des parties")
+                tap(.add); click(.pattern(1)); go(); see(); tap(.add); tap(.add)
+                check(store.project.song.parts.map(\.pattern) == [0, 1, 1], "+ : ajoute le motif affiché")
+                let t0 = store.project.song.parts[0].turns; tap(.more(0)); tap(.less(1)); tap(.mute(0, 3))
+                check(store.project.song.parts[0].turns == t0 + 1 && store.project.song.parts[1].turns == max(1, store.project.song.parts[1].turns) && store.project.song.parts[0].mutes == [3], "tours et pistes muettes, partie par partie")
+                let from = b.song.card(0), to = b.song.card(2), q = CGPoint(x: from.midX, y: from.minY + 45), z = CGPoint(x: to.maxX + 2, y: to.midY)
+                b.mouseDown(with: tape(.leftMouseDown, q)); b.mouseDragged(with: tape(.leftMouseDragged, z)); see(); b.mouseUp(with: tape(.leftMouseUp, z)); go()
+                check(store.project.song.parts.map(\.pattern) == [1, 1, 0] && store.project.song.parts[2].mutes == [3], "tirer une partie la déplace, avec ses réglages")
+                store.undo.undo(); check(store.project.song.parts.map(\.pattern) == [0, 1, 1], "et ça s'annule")
+                store.edit { $0.song.parts = [SongPart(pattern: 0, turns: 1, mutes: [3]), SongPart(pattern: 1, turns: 1)] }; tap(.on)
+                check((try? Project(data: store.project.encoded())) == store.project && store.project.song.on, "gardé dans le fichier")
+                let had = Set(((try? FileManager.default.contentsOfDirectory(atPath: Recorder.folder.path)) ?? []))
+                tap(.record); settle(); _ = render(1); m.tick(); check(tr_state().song == 0 && m.recorder.busy, "PRISE DU MORCEAU : il part du début et s'enregistre"); see()
+                let bars = (store.project.songSteps + 15) / 16; _ = render(Double(bars) * 2 + 1); settle(0.5)
+                let new = Set(((try? FileManager.default.contentsOfDirectory(atPath: Recorder.folder.path)) ?? [])).subtracting(had)
+                check(!m.recorder.busy && !tr_state().playing && new.count == 1 && new.first!.contains("\(bars) mes"), "et la prise fait tout le morceau : \(new)")
+                click(.play); go(); click(.pattern(3)); go(); check(!store.project.song.on && tr_state().playing, "un motif choisi en pleine lecture reprend la main"); click(.play); go()
+                click(.song); check(!b.browsing, "MORCEAU de nouveau : la tresse revient"); store.edit { $0 = was }; click(.pattern(0)); go(); click(.shelf)
+            }
             m.track(0); store.edit { $0.patterns[Int(tr_state().pattern)].lanes[0].steps[1].on = true }; go(); right(.pad(0, 1)); click(.when)
             let kept = (try? store.project.encoded()).flatMap { try? Project(data: $0) }
             check(store.project.patterns[Int(tr_state().pattern)].lanes[0].steps[1].when == 1 && kept == store.project, "QUE EN FILL : réglé sur le pas choisi, et gardé dans le fichier"); right(.pad(0, 1))

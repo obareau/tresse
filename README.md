@@ -20,6 +20,7 @@ Au premier lancement, Espace fait jouer un projet de départ.
 - **La voix** : l'oscillateur VOIX dit 92 mots anglais (couleurs, chiffres, lettres, alphabet radio, vocabulaire de synthé) et des voyelles. Chaque pas peut dire le sien, et l'affiche : clic droit sur le pas, HARMONICS choisit la banque, MORPH le mot. 31 motifs parlés sont fournis.
 - **Les tiens** : GARDER CE SON, GARDER CE MOTIF (huit pistes, sons et tempo) ou GARDER LA PISTE (ses notes seules), dans les catalogues ou au clic droit. Ils restent d'un projet à l'autre, dans `~/Library/Application Support/Tresse`.
 - **Un séquenceur** de 16 motifs, 1 à 64 pas par piste, chaque piste à sa longueur. Par pas : note, force, durée, chance, répétitions, liaison, et des réglages verrouillés.
+- **Le morceau** : des parties posées dans l'ordre, chacune avec son motif, son nombre de tours et ses pistes muettes. PLAY les joue à la suite, une fois ou en boucle. Cliquer une partie y va à la mesure suivante ; PRISE DU MORCEAU l'enregistre du début à la fin. Jusqu'à 64 parties, gardées dans le projet.
 - **L'écran** : une tresse à huit brins. Chaque brin vibre avec le son de sa piste, chaque perle est un pas.
 - **Les effets** : filtre et saturation par piste, écho calé sur le tempo, réverbération (celle de Rings), LFO, et la POMPE, où la piste 1 creuse les autres.
 - **FILL**, à tenir : les pas au hasard jouent tous, et les percussions remplissent les trous, de plus en plus vers la fin de la mesure ; la grosse caisse ne bouge pas. Chaque pas peut aussi être réservé au FILL, ou s'y taire : clic droit sur le pas, puis TOUJOURS. Une piste qui a ses propres pas de FILL joue ceux-là, et rien d'autre.
@@ -34,6 +35,8 @@ Au premier lancement, Espace fait jouer un projet de départ.
 - **Ableton Link** : tempo et début de mesure partagés avec les autres apps Link du réseau ; le départ et l'arrêt aussi, si l'on veut. Menu Horloge, ou en bas à droite de la façade.
 
 ![Le catalogue des motifs](docs/motifs.png)
+
+![Le morceau](docs/morceau.png)
 
 ![L'étagère des prises](docs/etagere.png)
 
@@ -52,6 +55,7 @@ Au premier lancement, Espace fait jouer un projet de départ.
 | ⌘B, ⌘G | parcourir les sons, garder celui de la piste |
 | ⇧⌘B, ⇧⌘G | parcourir les motifs, garder celui en cours |
 | ⌘↓, ⌘↑ | le suivant, le précédent, dans le catalogue ouvert |
+| ⇧⌘M | composer le morceau ; Majuscule-clic sur MORCEAU : le jouer, ou non |
 | ⌘E, ⇧⌘E | arpégiateur : marche ou arrêt, réglages |
 | ⌘R, ⇧⌘R | prise, étagère des prises |
 | Espace, Retour | lecture, REC |

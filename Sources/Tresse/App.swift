@@ -129,6 +129,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     @objc func arp() { machine.toggleArpPanel() }
     @objc func arpOn() { machine.toggleArp() }
     @objc func motifs() { machine.toggleMotifs() }
+    @objc func song() { machine.toggleSongPanel() }
+    @objc func songTake() { machine.recordSong() }
     @objc func keepPart() { machine.keepPart() }
     @objc func showMine() { try? FileManager.default.createDirectory(at: Motifs.folder, withIntermediateDirectories: true); NSWorkspace.shared.open(Store.folder) }
     @objc func keepMotif() { machine.keepMotif() }
@@ -220,6 +222,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let after = item("Suivant", #selector(soundAfter), String(UnicodeScalar(NSDownArrowFunctionKey)!)), before = item("Précédent", #selector(soundBefore), String(UnicodeScalar(NSUpArrowFunctionKey)!))
         sub("Son", [item("Parcourir les sons", #selector(sounds), "b"), after, before, .separator(), item("Garder le son de la piste…", #selector(keepSound), "g")])
         sub("Arpège", [item("Régler l'arpégiateur", #selector(arp), "E"), item("Marche, arrêt sur cette piste", #selector(arpOn), "e")])
+        sub("Morceau", [item("Composer le morceau", #selector(song), "M"), item("Enregistrer le morceau entier", #selector(songTake))])
         sub("Motif", [item("Parcourir les motifs", #selector(motifs), "B"), .separator(), item("Garder le motif en cours…", #selector(keepMotif), "G"), item("Garder les notes de la piste…", #selector(keepPart)), .separator(), item("Ouvrir le dossier de mes sons et motifs", #selector(showMine))])
         sub("MIDI", []).delegate = target
         sub("Horloge", []).delegate = target
