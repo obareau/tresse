@@ -23,13 +23,15 @@ struct Motif {
     var name: String, parts: [Part?], kit: [Preset]? = nil, tempo: Float = 120, swing: Float = 0
     /// Un motif à toi revient aussi avec ses arpégiateurs et sa gamme.
     var arps: [Arp]? = nil, scale: Scale? = nil
+    /// La tonique et le mode où ses accords se bâtissent ; si la gamme commune est en marche, c'est elle qui décide.
+    var tone: (root: Int, mode: Int)? = nil
     var whole: Bool { parts.count > 1 }
 }
 struct Shelf { let name: String, motifs: [Motif] }
 
 enum Motifs {
     /// Ce qui n'a pas pu être lu dans les textes ci-dessous ; vide, sinon les vérifications échouent.
-    private(set) static var faults: [String] = []
+    static var faults: [String] = []
 
     // MARK: lire l'écriture
 
@@ -56,14 +58,14 @@ enum Motifs {
     /// Des notes, un mot par pas : « . » silence, « - » tient la précédente, « A2 » une note (A4 = 440 Hz).
     /// Après la note : ! forte, , douce, ~ liée, ? une fois sur deux, * répétée, :m7 l'accord.
     /// `LA2=mot` : le pas dit ce mot.
-    private static func notes(_ name: String, _ s: String) -> Part {
+    static func notes(_ name: String, _ s: String) -> Part {
         let w = s.split(separator: " ").map(String.init)
         var l = Lane(), last: Int?, held = 1
         l.length = min(stepCount, max(1, w.count))
         if w.isEmpty || w.count > stepCount { faults.append(name) }
         for (i, x) in w.prefix(stepCount).enumerated() {
             if x == "." { last = nil; continue }
-            if x == "-" { if let j = last { held += 1; l.steps[j].len = held * 8 - 2 } else { faults.append("\(name) : tenue sans note") }; continue }
+            if x == "-" { if let j = last { held += 1; l.steps[j].len = held * 8 - 2; if held > 32 { faults.append("\(name) : note de plus de deux mesures") } } else { faults.append("\(name) : tenue sans note") }; continue }
             let said = x.split(separator: "=").map(String.init), sides = said[0].split(separator: ":").map(String.init)
             var c = Array(sides[0]), t = Step(on: true, note: 48, vel: 92)
             while let e = c.last, "!,~?*".contains(e) {
@@ -368,7 +370,7 @@ enum Motifs {
         }
     }
     /// Huit parties : « KICKS/QUATRE TEMPS », ou « . » pour une piste qui se tait. Sans famille, c'est celle qui va d'habitude à la piste.
-    private static func set(_ name: String, _ tempo: Float, _ swing: Float, _ k: String, _ s: String, _ loud: Float = 1) -> Motif {
+    static func set(_ name: String, _ tempo: Float, _ swing: Float, _ k: String, _ s: String, _ loud: Float = 1) -> Motif {
         let w = s.split(separator: "|").map { $0.trimmingCharacters(in: .whitespaces) }
         if w.count != trackCount { faults.append("ensemble \(name)") }
         let parts = w.enumerated().map { t, x -> Part? in
@@ -538,7 +540,7 @@ enum Motifs {
         set("GRILLE-PAIN", 134, 0, "PRESSE | BÉGAYÉE | ÉTINCELLE | BIT CASSÉ | TRANSFORMATEUR | TAMPON PLEIN | STAB SOMBRE | ARC ÉLECTRIQUE",
             "FONDERIE | COUPURES | MOUCHES | BITS | TECHNO | CIRCUIT OUVERT | . | NÉON"),
     ]
-    static let families: [Shelf] = [Shelf(name: "ENSEMBLES", motifs: sets)] + shelves.map { n, p in Shelf(name: n, motifs: p.map { x in Motif(name: x.name, parts: [x], kit: voice(n, x.name).map { [$0] }) }) }
+    static let families: [Shelf] = [Shelf(name: "ENSEMBLES", motifs: sets)] + shelves.map { n, p in Shelf(name: n, motifs: p.map { x in Motif(name: x.name, parts: [x], kit: voice(n, x.name).map { [$0] }) }) } + [Shelf(name: "VIVANTS", motifs: living)]
     static var all: [Shelf] { families + [Shelf(name: "LES TIENS", motifs: mine)] }
 
     // MARK: les tiens — un fichier .tresse par motif, avec ses sons et son tempo

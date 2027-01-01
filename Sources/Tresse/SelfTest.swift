@@ -575,6 +575,7 @@ enum SelfTest {
         if sounds { m.track(4); m.toggleSounds(); m.nextSound(1) }
         if arp { m.track(5); m.toggleArpPanel(); store.edit { $0.arps[5][A.on] = 1; $0.arps[5][A.order] = 2; $0.arps[5][A.chord] = 8; if CommandLine.arguments.contains("--transpose") { $0.arps[5][A.mode] = 1; $0.arps[5].load("École de Berlin/" + arpLibrary[3].motifs[1].name) } }; _ = tr_note(5, 57, 100); _ = render(0.4) }
         if motifs, CommandLine.arguments.contains("--fin") { m.braid.family = 0; m.braid.reveal(Motifs.families[0].motifs.count - 1) }
+        if motifs, CommandLine.arguments.contains("--vivants") { m.braid.family = Motifs.families.count - 1; m.loadMotif(Motifs.living[11]); m.track(6); m.tick() }
         if sounds, let i = CommandLine.arguments.firstIndex(of: "--famille"), let f = Int(CommandLine.arguments[i + 1]) { m.braid.family = f; m.braid.reveal(Presets.families[f].presets.count - 1) }
         if CommandLine.arguments.contains("--accords") {
             store.edit { $0.sounds[4][P.engine] = 1; $0.sounds[4][P.chord] = 2; $0.sounds[4][P.hold] = 1; $0.scale = Scale(on: false, root: 9, mode: 1); for q in 0..<4 { $0.patterns[q].lanes[4] = Lane(); for (i, n) in [57, 53, 60, 55].enumerated() { var x = Step(on: true, note: n); x.len = 16; $0.patterns[q].lanes[4].steps[i * 4] = x } } }
@@ -796,6 +797,16 @@ enum SelfTest {
                 store.edit { $0.song = Song() }; click(.pattern(0)); go()
                 store.edit { $0.patterns[0] = Pattern() }; go(); check(v.cards.count == 1, "motif vide : rien à varier"); tap(.card(0)); tap(.card(4)); check(store.project.patterns[0].isEmpty, "et rien ne se pose")
                 click(.vary); check(!b.browsing, "VARIER de nouveau : la tresse revient"); store.edit { $0 = was }; m.track(0); go()
+            }
+            // les ensembles vivants
+            do {
+                let was = store.project; if m.braid.browsing { key(53) }; store.edit { $0.scale = Scale() }; click(.pattern(0)); go(); store.undo.removeAllActions(); let before = store.project
+                click(.motifs); let f = Motifs.families.count - 1; m.braid.family = f; m.braid.withKit = true; m.braid.tap(m.braid.cell(0)); go(); let s = Motifs.living[0], q = m.braid.family
+                check(q == f && store.project.sounds[6][P.chord] == s.kit![6].sound[P.chord] && lane(6).motion == s.parts[6]!.lane.motion && store.project.scale == Scale(on: false, root: 9, mode: 4), "VIVANTS : un clic amène accords, mouvements et la gamme des accords, sans allumer GAMME")
+                store.undo.undo(); check(store.project == before, "⌘Z rend tout"); let mine = Scale(on: true, root: 2, mode: 0)
+                store.edit { $0.scale = mine }; m.braid.tap(m.braid.cell(1)); check(store.project.scale == mine, "GAMME en marche : la tienne reste")
+                store.edit { $0.sounds = before.sounds }; m.braid.withKit = false; m.braid.tap(m.braid.cell(3)); check(store.project.sounds == before.sounds && !lane(6).motion.isEmpty && lane(6).motion[P.timbre] == nil && lane(6).motion[P.filter] != nil, "NOTES SEULES : tes sons restent, le filtre bouge, TIMBRE non")
+                m.braid.withKit = true; click(.motifs); store.edit { $0 = was }; m.track(0); go()
             }
             // les accords
             do {
@@ -1102,7 +1113,7 @@ enum SelfTest {
     }
     /// Chaque texte se lit, chaque ensemble joue quatre mesures avec ses sons.
     static func motifs() -> Int32 {
-        let all = Motifs.families, parts = all.dropFirst().flatMap(\.motifs)
+        let all = Motifs.families, parts = all.flatMap(\.motifs).filter { !$0.whole }, wholes = all.flatMap(\.motifs).filter(\.whole)
         check(Motifs.faults.isEmpty, "tout se lit \(Motifs.faults.joined(separator: ", "))")
         for f in all { check(Set(f.motifs.map(\.name)).count == f.motifs.count && !f.motifs.isEmpty, "\(f.name) : \(f.motifs.count), aucun nom en double") }
         check(parts.allSatisfy { !$0.parts[0]!.lane.isEmpty && ![15, 17, 31, 33].contains($0.parts[0]!.lane.length) }, "\(parts.count) parties, aucune vide, aucune mesure d'un pas de trop ou de moins")
@@ -1127,20 +1138,43 @@ enum SelfTest {
             }
         }
         check(dumb.isEmpty, "\(words) mots, tous dits \(dumb.joined(separator: ", "))")
-        for (i, s) in all[0].motifs.enumerated() {
+        for (i, s) in wholes.enumerated() {
             tr_boot(); let fresh = Store(), f = Machine(store: fresh)
             _ = render(0.05); f.tick(); f.toggleMotifs(); f.loadMotif(s); f.tick(); _ = tr_play(true)
             let (l, r) = render(Double(s.parts.compactMap { $0?.lane.length }.max() ?? 16) * 2 * 15 / Double(s.tempo) + 1), v = l + r
             // rejoué quatre fois moins fort, loin du limiteur : la crête d'origine s'en déduit
-            tr_boot(); let calm = Store(), g = Machine(store: calm); _ = render(0.05); g.tick(); g.toggleMotifs(); g.loadMotif(s); calm.edit { for t in 0..<trackCount { $0.sounds[t][P.level] *= 0.5 } }; g.tick(); _ = tr_play(true)
+            tr_boot(); let calm = Store(), g = Machine(store: calm); _ = render(0.05); g.tick(); g.toggleMotifs(); g.loadMotif(s); calm.edit { for t in 0..<trackCount { $0.sounds[t][P.level] *= 0.5; if let o = $0.patterns[0].lanes[t].motion[P.level] { $0.patterns[0].lanes[t].motion[P.level]!.points = o.points.map { $0 > Motion.none / 2 ? $0 * 0.5 : $0 } } } }; g.tick(); _ = tr_play(true)
             let c = render(8), over = 20 * log10(peak((c.0 + c.1)[...]) * 4 / 0.608)
             let odd = [4, 5, 6, 7].flatMap { t in s.parts[t].map { p in p.drum ? [] : p.lane.steps.filter { $0.on && !scale.contains($0.note % 12) }.map(\.note) } ?? [] }
             let mute = (0..<8).filter { s.parts[$0] != nil && hits($0) == 0 }
             check(v.allSatisfy(\.isFinite) && peak(v[...]) <= 0.96 && rms(v[...]) > 0.03 && over < 5 && mute.isEmpty, String(format: "%2d %@ : %.0f BPM, corps %.3f, limiteur %.1f dB", i + 1, s.name, s.tempo, rms(v[...]), max(0, over)) + (odd.isEmpty ? "" : ", \(odd.count) notes de passage") + (mute.isEmpty ? "" : ", muettes : \(mute)"))
         }
+        print("— les ensembles vivants")
+        do {
+            var deaf: [String] = [], dull: [String] = [], off: [String] = []
+            let random: Set<Int> = [15, 16, 17, 18, 19, 20, 22, 23]                 // leur hasard change à chaque écoute : rien à comparer
+            for s in Motifs.living {
+                func solo(_ t: Int, still: Bool = false) -> [Float] {
+                    tr_boot(); let st = Store(), m = Machine(store: st); _ = render(0.05); m.tick(); m.toggleMotifs(); m.loadMotif(s)
+                    st.edit { for i in 0..<trackCount where i != t { $0.patterns[0].lanes[i] = Lane() }; if still { $0.patterns[0].lanes[t].motion = [:] } }; m.tick(); _ = tr_play(true); let v = render(64 * 15 / Double(s.tempo)); return zip(v.0, v.1).map { $0 + $1 }
+                }
+                var line = ""
+                for t in 0..<trackCount where s.parts[t] != nil {
+                    let v = solo(t); line += String(format: " %d:%.0f/%.0f", t + 1, 20 * log10(max(1e-5, rms(v[...]))), 20 * log10(max(1e-5, peak(v[...]))))
+                    if rms(v[...]) < 0.002 { dull.append("\(s.name) piste \(t + 1)") }
+                    let l = s.parts[t]!.lane, e = Int(s.kit![t].sound[P.engine])
+                    if !l.motion.isEmpty, !random.contains(e), !l.steps.contains(where: { $0.on && $0.prob < 100 }) { let w = solo(t, still: true), d = rms(zip(v, w).map { $0 - $1 }[...]) / max(1e-5, rms(v[...])); if d < 0.05 { deaf.append("\(s.name) piste \(t + 1)") } }
+                    let c = s.kit![t].sound[P.chord]; if c > 0 { let g = Scale(on: true, root: 9, mode: s.tone!.mode); for x in l.steps where x.on { if !Chord.notes(s.kit![t].sound, g, on: x.note).allSatisfy({ g.pitches >> ($0 % 12) & 1 == 1 }) { off.append("\(s.name) piste \(t + 1)") } } }
+                }
+                if CommandLine.arguments.contains("--niveaux") { print("   \(s.name) (corps/crête, dB) :" + line) }
+            }
+            let moving = Motifs.living.allSatisfy { $0.parts.contains { !($0?.lane.motion.isEmpty ?? true) } }, chords = Motifs.living.allSatisfy { $0.kit!.contains { $0.sound[P.chord] > 0 } }
+            check(moving && Motifs.living.filter { $0.kit!.contains { $0.sound[P.chord] > 0 } }.count >= Motifs.living.count - 1, "\(Motifs.living.count) ensembles : des mouvements dans tous, des accords \(chords ? "aussi" : "dans tous sauf un")")
+            check(deaf.isEmpty, "chaque piste qui bouge s'entend bouger \(deaf.joined(separator: ", "))"); check(dull.isEmpty, "aucune piste inaudible \(dull.joined(separator: ", "))"); check(off.isEmpty, "chaque accord est dans sa gamme \(Set(off).sorted().joined(separator: ", "))")
+        }
         print("— les variations")
         var faults: [String] = [], moved = [0, 0, 0], total = 0, thin = 0
-        for s in all[0].motifs {
+        for s in wholes {
             let st = Store(), m = Machine(store: st); m.tick(); m.toggleMotifs(); m.loadMotif(s)
             let p = st.project, base = p.patterns[0], scale = p.guessScale()?.pitches ?? 4095
             for dose in 0..<3 {
@@ -1169,7 +1203,7 @@ enum SelfTest {
         check(thin == 0, "aucune n'est l'original (\(thin))")
         check(moved[0] * 2 < moved[1] && moved[1] * 3 < moved[2] * 2, "PEU, MOYEN, FORT : \(moved.map { String(format: "%.1f", Double($0) / Double(total / 3)) }.joined(separator: ", ")) pas changés en moyenne")
         var ill: [String] = [], bars: [Int] = []
-        for s in all[0].motifs {
+        for s in wholes {
             let st = Store(), m = Machine(store: st); m.tick(); m.toggleMotifs(); m.loadMotif(s); let p = st.project
             let heard = Set((0..<trackCount).filter { !p.patterns[0].lanes[$0].isEmpty })
             for seed in 0..<6 {
@@ -1187,7 +1221,7 @@ enum SelfTest {
         }
         check(ill.isEmpty, "un morceau bâti sur chaque ensemble, de \(bars.min()!) à \(bars.max()!) mesures : chaque partie s'entend, les pistes entrent peu à peu " + Set(ill).sorted().prefix(6).joined(separator: " ; "))
         ill = []
-        for (i, s) in all[0].motifs.enumerated() where i % 13 == 0 {
+        for (i, s) in wholes.enumerated() where i % 13 == 0 {
             tr_boot(); let st = Store(), m = Machine(store: st); _ = render(0.05); m.tick(); m.toggleMotifs(); m.loadMotif(s); m.builds = i; m.buildSong(); st.edit { $0.global[G.tempo] = 240 }; m.tick(); _ = render(0.05); _ = tr_play(true)
             for (k, part) in st.project.song.parts.enumerated() {
                 let (l, r) = render(Double(st.project.steps(part)) / 16)
@@ -1197,7 +1231,7 @@ enum SelfTest {
         }
         check(ill.isEmpty, "joués en entier : toutes les parties sonnent, et le morceau s'arrête à sa fin " + ill.joined(separator: " ; "))
         var loud: [String] = []
-        for (i, s) in all[0].motifs.enumerated() where i % 4 == 0 {
+        for (i, s) in wholes.enumerated() where i % 4 == 0 {
             tr_boot(); let st = Store(), m = Machine(store: st); _ = render(0.05); m.tick(); m.toggleMotifs(); m.loadMotif(s)
             let v = Vary.make(st.project, 0, dose: 2, tracks: Set(0..<trackCount), seed: i); st.edit { $0.patterns[0] = v }; m.tick(); _ = tr_play(true); let (l, r) = render(6)
             if !(l + r).allSatisfy(\.isFinite) || peak((l + r)[...]) > 0.96 || rms(l[...]) < 0.02 { loud.append(s.name) }

@@ -34,7 +34,7 @@ final class BraidView: NSView {
     private var mineOpen: Bool { family == names.count - 1 }
     /// Partout sauf chez EUCLIDE, qui va à tous les sons.
     private var offersKit: Bool { open == .motifs && names[family] != "EUCLIDE" }
-    private var wholeShelf: Bool { open == .motifs && (family == 0 || family == names.count - 1) }
+    private var wholeShelf: Bool { open == .motifs && (family == names.count - 1 || Motifs.all[family].motifs.first?.whole == true) }
     var choose: ((Preset) -> Void)?, keep: (() -> Void)?, step: ((Int) -> Void)?, dropMine: ((String) -> Void)?
     private var first = 0 { didSet { needsDisplay = true } }
     private var hovered: Int? { didSet { if hovered != oldValue { needsDisplay = true } } }
@@ -43,7 +43,7 @@ final class BraidView: NSView {
     private var count: Int { open == .motifs ? Motifs.all[family].motifs.count : catalog[family].presets.count }
     private static let columns = 4, rows = 6
     private let keepBox = CGRect(x: 562, y: 5, width: 142, height: 18), arrows = [CGRect(x: 676, y: 202, width: 28, height: 22), CGRect(x: 470, y: 202, width: 28, height: 22)]
-    private func tab(_ i: Int) -> CGRect { CGRect(x: 12 + CGFloat(i) * 57.8, y: 30, width: 55, height: 20) }
+    private func tab(_ i: Int) -> CGRect { let w = 693.6 / CGFloat(max(12, names.count)); return CGRect(x: 12 + CGFloat(i) * w, y: 30, width: w - 2.8, height: 20) }
     func cell(_ i: Int) -> CGRect { CGRect(x: 12 + CGFloat(i % 4) * 173.5, y: 58 + CGFloat(i / 4) * 28, width: 169, height: 24) }
     func revealTake(_ i: Int) { let r = i / 4; if r < first { first = r } else if r > first + 1 { first = r - 1 } }
     /// Montre la page où se trouve ce son.

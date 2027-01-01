@@ -677,11 +677,15 @@ final class Machine: NSView {
             if let k = kit, !m.whole { p.sounds[t] = k[0].applied(to: p.sounds[t]); p.labels[t] = k[0].name; if let a = m.arps { p.arps[t] = a[0] } }
             else if let k = kit {
                 for i in 0..<trackCount { p.sounds[i] = k[i].mixed(to: p.sounds[i]); p.labels[i] = k[i].name }
-                if let a = m.arps { p.arps = a }; if let s = m.scale { p.scale = s }
+                if let a = m.arps { p.arps = a }; if let s = m.scale { p.scale = s }; if let t = m.tone, !p.scale.on { p.scale.root = t.root; p.scale.mode = t.mode }
                 if tr_link_peers() == 0 { p.global[G.tempo] = G.all[G.tempo].clamp(m.tempo) }; p.global[G.swing] = G.all[G.swing].clamp(m.swing)
             }
             func lane(_ x: Part?, _ i: Int) -> Lane { x?.fitted(engine: Int(p.sounds[i][P.engine]), root: roots[i]) ?? Lane() }
-            if m.whole { for i in 0..<trackCount { p.patterns[q].lanes[i] = lane(m.parts[i], i) } } else { p.patterns[q].lanes[t] = lane(m.parts[0], t) }
+            if m.whole { for i in 0..<trackCount {
+                p.patterns[q].lanes[i] = lane(m.parts[i], i)
+                // sur d'autres sons que les siens, seuls gardent un sens le filtre, la place et les envois
+                if kit == nil, m.tone != nil { p.patterns[q].lanes[i].motion = p.patterns[q].lanes[i].motion.filter { [P.filter, P.pan, P.delay, P.reverb].contains($0.key) } }
+            } } else { p.patterns[q].lanes[t] = lane(m.parts[0], t) }
         }
         if kit != nil { if m.whole { lastNote = lastNote.map { _ in nil } } else { lastNote[t] = nil } }
         let now = store.project.patterns[q].lanes
@@ -1451,7 +1455,7 @@ final class Machine: NSView {
         case .split: return split ? "MIX + PISTES — la prise garde aussi un fichier par piste ; clic : le mélange seul" : "MIX SEUL — clic : garder aussi un fichier par piste"
         case .shelf: return "ÉTAGÈRE — les prises : écouter, renommer, tirer vers un autre logiciel"
         case .sounds: return "SONS — \(Presets.families.reduce(0) { $0 + $1.presets.count }) presets par famille, et les tiens"
-        case .motifs: return "MOTIFS — \(Motifs.families[0].motifs.count) ensembles pour les huit pistes, \(Motifs.families.dropFirst().reduce(0) { $0 + $1.motifs.count }) parties pour la piste choisie, et les tiens"
+        case .motifs: return "MOTIFS — \(Motifs.families.reduce(0) { $0 + $1.motifs.filter(\.whole).count }) ensembles pour les huit pistes, \(Motifs.families.reduce(0) { $0 + $1.motifs.filter { !$0.whole }.count }) parties pour la piste choisie, et les tiens"
         case .song: return "MORCEAU — poser les motifs dans l'ordre, avec leurs tours et leurs pistes muettes · Majuscule-clic : le jouer, ou non"
         case .vary: return "VARIER — des versions voisines du motif \(pattern + 1), à écouter d'un clic · l'original reste là"
         case .chord: return "ACCORD — piste \(track + 1) : " + Say.param(P.chord, sound[P.chord], engine: 0) + " · chaque note joue un accord de la gamme · Majuscule-clic : marche, arrêt"
