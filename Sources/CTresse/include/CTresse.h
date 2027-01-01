@@ -50,7 +50,7 @@ enum {
     TR_ARP_ON, TR_ARP_MODE,                                 // mode 0 : égrène l'accord, le motif donne le rythme ; 1 : transpose le motif
     TR_ARP_ORDER, TR_ARP_RATE, TR_ARP_OCTAVES, TR_ARP_LATCH,
     TR_ARP_CHORD,                                           // 0 : les notes tenues ; sinon, l'accord bâti sur chacune
-    TR_ARP_STEPS,                                           // les pas du séquenceur s'égrènent aussi, tant qu'ils durent
+    TR_ARP_STEPS,                                           // les pas du séquenceur s'égrènent aussi, chacun jusqu'au suivant
     TR_ARP_GATE,                                            // 0 à 1 ; 0,5 : les durées du motif
     TR_ARP_DIR,                                             // avant, arrière, aller-retour, hasard
     TR_ARP_LENGTH, TR_ARP_LANE_VEL, TR_ARP_LANE_GATE, TR_ARP_LANE_PROB, TR_ARP_LANE_RATCHET,    // le motif, et la longueur propre de ses bandes (0 : la même)
@@ -64,7 +64,7 @@ bool tr_arp_step(int track, int i, tr_step s);
 bool tr_midi_note(int track, int note, int vel);
 
 /// Un pas écrit par l'enregistrement en direct.
-typedef struct { int32_t pattern, track, step; tr_step s; } tr_written;
+typedef struct { int32_t pattern, track, step; tr_step s; int32_t arp; } tr_written;     // arp : écrit par l'arpégiateur
 bool tr_take_written(tr_written *w);
 
 typedef struct {

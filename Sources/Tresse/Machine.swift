@@ -139,7 +139,7 @@ final class Machine: NSView {
         onTick?()
         store.push()
         var w = tr_written()
-        while tr_take_written(&w) { store.absorb(w); redraw(.pad(Int(w.track), Int(w.step) % 16)) }
+        while tr_take_written(&w) { store.absorb(w); redraw(.pad(Int(w.track), Int(w.step) % 16)); if w.arp != 0, braid.open == .arp { braid.needsDisplay = true } }
         let s = tr_state(), now = CACurrentMediaTime()
         if Int(s.pattern) != pattern { pattern = Int(s.pattern); chosen = nil; needsDisplay = true }
         let steps = positions(s), old = positions(state)
@@ -306,7 +306,6 @@ final class Machine: NSView {
             if let k = kit, !m.whole { p.sounds[t] = k[0].applied(to: p.sounds[t]); p.labels[t] = k[0].name }
             else if let k = kit {
                 for i in 0..<trackCount { p.sounds[i] = k[i].mixed(to: p.sounds[i]); p.labels[i] = k[i].name }
-                for i in 0..<trackCount { p.arps[i][A.steps] = 0 }          // l'ensemble est écrit note à note
                 p.global[G.tempo] = G.all[G.tempo].clamp(m.tempo); p.global[G.swing] = G.all[G.swing].clamp(m.swing)
             }
             func lane(_ x: Part?, _ i: Int) -> Lane { x?.fitted(engine: Int(p.sounds[i][P.engine]), root: roots[i]) ?? Lane() }
@@ -413,7 +412,7 @@ final class Machine: NSView {
     @objc func toggleArp() {
         editArp("Arpège") { $0[A.on] = 1 - $0[A.on] }
         let a = store.project.arps[track]
-        tell(a.on ? "Arpégiateur en marche, piste \(track + 1) : tiens un accord" : "Arpégiateur arrêté, piste \(track + 1)")
+        tell(a.on ? a[A.steps] == 1 ? "Arpégiateur en marche, piste \(track + 1) : ses pas s'égrènent, et les accords que tu tiens" : "Arpégiateur en marche, piste \(track + 1) : tiens un accord" : "Arpégiateur arrêté, piste \(track + 1)")
     }
     private func arpMenu() -> NSMenu {
         let now = store.project.arps[track].motif

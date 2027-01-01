@@ -56,13 +56,13 @@ final class ArpPanel {
         switch hovered {
         case .on: return "Met l'arpégiateur en marche sur cette piste · Majuscule-clic sur ARP fait pareil"
         case .latch: return "MAINTIEN : l'arpège continue quand tu lâches les touches ; un nouvel accord le remplace"
-        case .steps: return "Les pas du séquenceur s'égrènent aussi, tant qu'ils durent : pose des pas longs, et choisis un accord"
+        case .steps: return "Chaque pas du séquenceur s'égrène jusqu'au suivant ; TELS QUELS : seul le clavier s'égrène"
         case .mode(let i): return i == 0 ? "Égrène les notes tenues ; le motif donne le rythme" : "Joue le motif tel qu'il est écrit, à partir de la dernière touche enfoncée"
         case .rate: return "La durée d'une note de l'arpège ; T : en triolets"
         case .octave: return "L'étendue, en octaves"
         case .order(let i): return A.orders[i].0 + " : " + A.orders[i].2
         case .dir: return "Le sens de lecture du motif"
-        case .chord(let i): return i == 0 ? "Les notes tenues, telles quelles" : "Une seule touche fait tout l'accord"
+        case .chord(let i): return i == 0 ? "Les notes tenues ; une note seule prend les hauteurs du motif, sur les octaves choisies" : "Une seule touche fait tout l'accord"
         case .before, .after, .pick: return "304 motifs, venus d'Arpège ; chacun règle aussi le débit, les octaves et le sens"
         case .gate: return "Raccourcit ou allonge toutes les notes ; au milieu, celles du motif"
         case nil: return a.on ? (a[A.mode] == 1 ? "Tiens une touche" : "Tiens un accord") + " au clavier ou en MIDI · REC écrit l'arpège dans les pas" : "L'arpégiateur est arrêté sur cette piste : ARP EN MARCHE, en haut à droite, le lance"

@@ -9,10 +9,10 @@ enum A {
         Knob(1, "mode", "MODE", 0, 1, 0, steps: 2, ""),
         Knob(2, "ordre", "ORDRE", 0, Float(TR_ARP_ORDERS - 1), 0, steps: Int(TR_ARP_ORDERS), ""),
         Knob(3, "debit", "DÉBIT", 0, Float(TR_ARP_RATES - 1), 3, steps: Int(TR_ARP_RATES), ""),
-        Knob(4, "octaves", "OCTAVES", 1, 4, 1, steps: 4, ""),
+        Knob(4, "octaves", "OCTAVES", 1, 4, 2, steps: 4, ""),
         Knob(5, "maintien", "MAINTIEN", 0, 1, 0, steps: 2, ""),
         Knob(6, "accord", "ACCORD", 0, Float(TR_ARP_CHORDS - 1), 0, steps: Int(TR_ARP_CHORDS), ""),
-        Knob(7, "pas", "PAS", 0, 1, 0, steps: 2, ""),
+        Knob(7, "egrene", "PAS", 0, 1, 1, steps: 2, ""),
         Knob(8, "duree", "DURÉE", 0, 1, 0.5, ""),
         Knob(9, "sens", "SENS", 0, 3, 0, steps: 4, ""),
     ]
@@ -55,6 +55,7 @@ struct ArpMotif {
         if let b = Self.cache.object(forKey: k) { return b.r }
         let r = parse(); Self.cache.setObject(Box(r), forKey: k); return r
     }
+    var flat: Bool { Set(read.steps.prefix(read.length).filter { $0.on == 1 }.map(\.note)).count < 2 }
     private func parse() -> Read {
         var r = Read(), n = 0
         for w in text.split(separator: " ").prefix(Int(TR_ARP_STEPMAX)) {
@@ -102,10 +103,10 @@ struct Arp: Equatable {
     subscript(_ k: Int) -> Int { get { Int(v[k]) } set { v[k] = Float(newValue) } }
     var on: Bool { v[A.on] > 0.5 }
     var name: String { ArpMotif.named[motif] == nil ? ArpMotif.straight.name : String(motif.split(separator: "/", maxSplits: 1)[1]) }
-    /// Un motif arrive avec son débit, ses octaves et son sens.
+    /// Un motif arrive avec son débit, son sens et ses octaves, sauf s'il tient sur une seule note : les octaves restent alors comme elles sont.
     mutating func load(_ n: String) {
         let m = ArpMotif.find(n)
         motif = ArpMotif.named[n] == nil ? "" : n
-        if !motif.isEmpty { self[A.rate] = m.rate; self[A.octaves] = m.octaves; self[A.dir] = m.direction }
+        if !motif.isEmpty { self[A.rate] = m.rate; self[A.dir] = m.direction; if !m.flat { self[A.octaves] = m.octaves } }
     }
 }

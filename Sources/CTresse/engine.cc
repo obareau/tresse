@@ -211,10 +211,15 @@ void Engine::fireStep(int k, int64_t n) {
     if (x.held >= 0 || arp[k].playing()) return;            // les doigts passent avant la machine
     Arp &a = arp[k];
     if (a.is(TR_ARP_ON) && a.is(TR_ARP_STEPS)) {
-        a.held[0] = s.note; a.nh = 1; a.vel = s.vel; a.step = true; a.until = double(n) + s.len / 8.0;
+        a.held[0] = s.note; a.nh = 1; a.vel = s.vel; a.step = true;
+        int gap = 1, first = 0;
+        while (gap < l && !steps[pattern][k][(i + gap) % l].on) gap++;
+        while (!steps[pattern][k][first].on) first++;
+        a.until = double(n + gap);          // jusqu'au pas suivant, ou jusqu'à lui-même s'il est seul
         std::copy(s.lock, s.lock + TR_LOCKS, a.lock);
         a.origin = double(n); a.tick = 0; x.again = 0;
-        a.restart(); arpBuild(a);
+        if (i == first) a.restart();        // l'arpège court d'un pas à l'autre, et reprend à chaque tour de la piste
+        arpBuild(a);
         return;
     }
     const tr_step &after = steps[pattern][k][(i + 1) % l];
@@ -280,6 +285,11 @@ void Engine::arpBuild(Arp &a) {
     a.o.np = 0;
     const int8_t *c = kArpChord[a.at(TR_ARP_CHORD, TR_ARP_CHORDS - 1)];
     for (int k = 0; k < a.nh; k++) for (int j = 0; j < 6 && c[j] >= 0; j++) a.o.add(a.held[k] + c[j]);
+    if (a.o.np == 1) {                      // une note seule : ce sont les hauteurs du motif qui font l'accord
+        a.o.np = 0;
+        for (int j = 0, n = a.at(TR_ARP_LENGTH, TR_ARP_STEPMAX); j < n; j++) if (a.s[j].on) a.o.add(a.held[0] + int(a.s[j].note) - 64);
+        if (!a.o.np) a.o.add(a.held[0]);
+    }
     a.o.build([&] { return rnd(); });
 }
 /// Une touche, quand l'arpégiateur est en marche.
@@ -358,7 +368,7 @@ void Engine::arpFire(int k, double at) {
             tr_step w = x.againStep;
             w.ratchet = uint8_t(r); w.slide = slide; w.len = uint8_t(std::max(1.0, std::min(128.0, std::round((r > 1 ? 0.5 : gate) * rate * 8))));
             steps[pattern][k][i] = w;
-            written.push({pattern, k, i, w});
+            written.push({pattern, k, i, w, 1});
         }
     }
 }
@@ -399,14 +409,14 @@ void Engine::live(int k, int note, int vel) {
             tr_step s = {1, uint8_t(note), uint8_t(vel), 100, 1, 0, 4, 0, {-1, -1, -1, -1}};
             steps[pattern][k][x.heldStep] = x.heldWrite = s;
             if (q >= next) x.skip = q;
-            written.push({pattern, k, x.heldStep, s});
+            written.push({pattern, k, x.heldStep, s, 0});
         }
     } else if (x.held == note) {
         x.held = -1; x.gate = false;
         if (x.heldStep >= 0) {
             x.heldWrite.len = uint8_t(std::min(128.0, std::max(1.0, std::round((pos - x.heldFrom) * 8))));
             steps[x.heldPattern][k][x.heldStep] = x.heldWrite;
-            written.push({x.heldPattern, k, x.heldStep, x.heldWrite});
+            written.push({x.heldPattern, k, x.heldStep, x.heldWrite, 0});
             x.heldStep = -1;
         }
     }
@@ -434,7 +444,7 @@ void Engine::handle(const Cmd &c) {
         arpBuild(a);
         break;
     }
-    case ARPSTEP: arp[c.a].s[c.b] = c.s; break;
+    case ARPSTEP: arp[c.a].s[c.b] = c.s; arpBuild(arp[c.a]); break;
     case PLAY:
         if (bool(c.a) == playing) break;
         playing = c.a;

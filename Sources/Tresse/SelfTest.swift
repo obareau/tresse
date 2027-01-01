@@ -529,7 +529,7 @@ enum SelfTest {
         func notes(_ e: [(Double, Int)]) -> [Int] { e.map(\.1) }
         func near(_ e: [(Double, Int)], _ t: [Double]) -> Bool { e.count == t.count && zip(e, t).allSatisfy { abs($0.0 - $1) < 0.01 } }
         func fresh(_ f: (inout Arp) -> Void, motif: String = "") {
-            tr_boot(); var a = Arp(); a.load(motif); a[A.on] = 1; f(&a)
+            tr_boot(); var a = Arp(); a[A.octaves] = 1; a[A.steps] = 0; a.load(motif); a[A.on] = 1; f(&a)
             let m = ArpMotif.find(a.motif).read
             for i in 0..<32 { _ = tr_arp_step(0, Int32(i), m.steps[i]) }
             for (k, n) in ([m.length] + m.lanes).enumerated() { _ = tr_arp(0, Int32(Int(TR_ARP_LENGTH) + k), Float(n)) }
@@ -560,12 +560,29 @@ enum SelfTest {
         // les pas du séquenceur
         fresh { $0[A.chord] = 4; $0[A.steps] = 1 }; var st = Step(on: true, note: 57); st.len = 30; st.lock[P.timbre] = 0.9
         _ = tr_set_step(0, 0, 4, st.c); _ = tr_play(true); e = events(16)
-        check(notes(e) == [57, 60, 64, 57] && near(e, [4, 5, 6, 7]), "un pas long de quatre s'égrène en quatre notes")
+        check(notes(e) == (0..<12).map { [57, 60, 64][$0 % 3] } && near(e, (4..<16).map(Double.init)), "un pas s'égrène jusqu'au suivant, ici la fin du tour")
+        check(notes(events(4)) == [57, 60, 64, 57], "seul dans sa piste, il continue au tour suivant")
         fresh { $0[A.chord] = 4 }; _ = tr_set_step(0, 0, 4, st.c); _ = tr_play(true); e = events(16); check(near(e, [4]), "PAS TELS QUELS : une seule")
+
+        // une seule note, comme dans la plupart des motifs
+        func line(_ on: [Int], _ note: Int = 57) { for i in on { _ = tr_set_step(0, 0, Int32(i), Step(on: true, note: note).c) } }
+        func plain(_ motif: String, _ order: Int = 0) { fresh({ $0 = Arp(); $0.load(motif); $0[A.on] = 1; $0[A.order] = order }) ; let m = ArpMotif.find(motif).read
+            for i in 0..<32 { _ = tr_arp_step(0, Int32(i), m.steps[i]) }; for (k, n) in ([m.length] + m.lanes).enumerated() { _ = tr_arp(0, Int32(Int(TR_ARP_LENGTH) + k), Float(n)) } }
+        plain(""); line([0]); _ = tr_play(true); e = events(16)
+        check(notes(e) == (0..<16).map { $0 % 2 == 0 ? 57 : 69 } && near(e, (0..<16).map(Double.init)), "un seul pas, sans rien régler : il s'égrène sur deux octaves")
+        plain(""); line(Array(0..<16)); _ = tr_play(true); e = events(16)
+        check(notes(e) == (0..<16).map { $0 % 2 == 0 ? 57 : 69 }, "des pas serrés sur la même note : l'arpège avance quand même")
+        plain("Classiques/Mineur"); line([0, 4, 8, 12]); _ = tr_play(true); e = events(16)
+        check(notes(e) == (0..<16).map { 57 + [0, 3, 7, 10, 12][$0 % 5] }, "une note répétée, avec un motif : ses hauteurs font l'accord")
+        plain("Classiques/Mineur", 1); chord([57]); check(notes(events(5)) == [12, 10, 7, 3, 0].map { 57 + $0 }, "au clavier aussi, et l'ordre compte")
+        var still: [String] = []
+        for id in ArpMotif.named.keys { plain(id); line([0]); _ = tr_play(true); if Set(notes(events(32))).count < 2 { still.append(id) } }
+        check(still.isEmpty, "les 304 motifs bougent sur un seul pas \(still.joined(separator: ", "))")
+        _ = tr_play(true); plain(""); line([0]); _ = tr_play(true); _ = events(3); _ = tr_play(false); check(events(8).isEmpty, "arrêt : plus rien")
 
         // REC
         fresh { _ in }; _ = tr_play(true); _ = tr_rec(true); _ = events(0.5); chord([57, 60, 64]); _ = events(15); chord([57, 60, 64], 0)
-        var w = tr_written(), got: [Int: Int] = [:]; while tr_take_written(&w) { got[Int(w.step)] = Int(w.s.note) }
+        var w = tr_written(), got: [Int: Int] = [:]; var byArp = true; while tr_take_written(&w) { got[Int(w.step)] = Int(w.s.note); byArp = byArp && w.arp == 1 }; check(byArp, "REC signale les pas écrits par l'arpège")
         check((1...15).allSatisfy { got[$0] == [57, 60, 64][($0 - 1) % 3] }, "REC écrit l'arpège dans les pas")
         _ = tr_rec(false); _ = tr_arp(0, 0, 0); _ = events(0.5); let again = events(16).count; check(again == got.count, "et le motif le rejoue seul (\(again) notes)")
 
@@ -583,6 +600,8 @@ enum SelfTest {
         // le fichier
         var p = Project(); p.arps[3].load("Classiques/Mineur"); p.arps[3][A.on] = 1; p.arps[3][A.chord] = 5; p.arps[3].v[A.gate] = 0.3
         check((try? Project(data: p.encoded())) == p, "le projet garde l'arpégiateur")
+        let old = String(decoding: try! p.encoded(), as: UTF8.self).replacingOccurrences(of: "\"egrene\" : 1", with: "\"pas\" : 0")
+        check((try? Project(data: Data(old.utf8)))?.arps[3] == p.arps[3] && old.contains("\"pas\" : 0"), "un arpège réglé sous 0.4.0 égrène maintenant ses pas")
         check((try? Project(data: Project().encoded())) == Project(), "et un projet sans arpège se relit pareil")
         print(bad == 0 ? "\nTOUT EST BON" : "\n\(bad) ÉCHEC(S)")
         return bad == 0 ? 0 : 1

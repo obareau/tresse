@@ -47,6 +47,7 @@ final class Store {
         let s = Step(w.s), q = Int(w.pattern), t = Int(w.track), i = Int(w.step)
         project.patterns[q].lanes[t].steps[i] = s
         sent.patterns[q].lanes[t].steps[i] = s
+        if w.arp != 0 { project.arps[t][A.steps] = 0 }       // l'arpège est écrit : ses pas se jouent tels quels
         dirty = true
     }
 
