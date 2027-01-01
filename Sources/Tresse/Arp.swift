@@ -55,7 +55,7 @@ struct ArpMotif {
         if let b = Self.cache.object(forKey: k) { return b.r }
         let r = parse(); Self.cache.setObject(Box(r), forKey: k); return r
     }
-    var flat: Bool { Set(read.steps.prefix(read.length).filter { $0.on == 1 }.map(\.note)).count < 2 }
+    var flat: Bool { Set(read.steps.prefix(read.length).filter { $0.on == 1 && $0.spare != 1 }.map(\.note)).count < 2 }
     private func parse() -> Read {
         var r = Read(), n = 0
         for w in text.split(separator: " ").prefix(Int(TR_ARP_STEPMAX)) {
@@ -67,8 +67,7 @@ struct ArpMotif {
             s.on = 1; s.note = UInt8(64 + max(-12, min(12, v)))
             if let at = marks.firstIndex(of: "@") {
                 let c = marks[marks.index(after: at)...].split(separator: ":").compactMap { UInt8($0) }
-                // sans touche FILL ici : ce qui lui est réservé se tait
-                if c.count == 2 { s.spare = c[1] << 4 | c[0] } else if marks.hasSuffix("@F") { s.on = 0 }
+                if c.count == 2 { s.spare = c[1] << 4 | c[0] } else if marks.hasSuffix("@F") { s.spare = 1 }
                 marks = String(marks[..<at])
             }
             if marks.contains("??") { s.prob = 25 } else if marks.contains("?") { s.prob = 50 }

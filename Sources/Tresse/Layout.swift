@@ -4,7 +4,7 @@ import Carbon.HIToolbox
 /// Ce qui se règle : un bouton de piste, un bouton général, ou une qualité du pas choisi.
 enum Dial: Hashable { case param(Int), global(Int), step(Int) }
 enum Zone: Hashable {
-    case play, rec, take, bars, split, shelf, tempo, sounds, motifs, arp, dial(Dial), engine(Int), pattern(Int), page(Int), follow
+    case play, rec, take, bars, split, shelf, hold(Int), when, tempo, sounds, motifs, arp, dial(Dial), engine(Int), pattern(Int), page(Int), follow
     case track(Int), mute(Int), solo(Int), level(Int), pad(Int, Int), octave(Int), key(Int)
 }
 
@@ -13,9 +13,9 @@ enum Face {
     static let size = CGSize(width: 1360, height: 850)
     static let screen = CGRect(x: 40, y: 84, width: 716, height: 270)
     static let grid = CGRect(x: 26, y: 372, width: 1112, height: 352), mix = CGRect(x: 1152, y: 372, width: 182, height: 352)
-    static let stepTray = CGRect(x: 26, y: 738, width: 282, height: 94), piano = CGRect(x: 322, y: 738, width: 700, height: 94), master = CGRect(x: 1036, y: 738, width: 298, height: 94)
+    static let stepTray = CGRect(x: 26, y: 738, width: 282, height: 94), piano = CGRect(x: 322, y: 738, width: 500, height: 94), holds = CGRect(x: 836, y: 738, width: 186, height: 94), master = CGRect(x: 1036, y: 738, width: 298, height: 94)
     static let vu = CGRect(x: 1263, y: 754, width: 60, height: 62)
-    static let whites = 18, keyCount = 31                         // deux octaves et demie, à partir d'un do
+    static let whites = 15, keyCount = 25                         // deux octaves, d'un do à l'autre
     static let blackIn: Set<Int> = [1, 3, 6, 8, 10]
 
     static func pad(_ t: Int, _ i: Int) -> CGRect { CGRect(x: 322 + CGFloat(i) * 49.5 + CGFloat(i / 4) * 7, y: 400 + CGFloat(t) * 40, width: 45, height: 33) }
@@ -42,6 +42,9 @@ enum Face {
                                    (.sounds, CGRect(x: 194, y: 21, width: 60, height: 21)), (.motifs, CGRect(x: 194, y: 46, width: 60, height: 21)),
                                    (.tempo, CGRect(x: 428, y: 20, width: 112, height: 48)), (.take, CGRect(x: 1202, y: 22, width: 62, height: 44)),
                                    (.bars, CGRect(x: 1270, y: 20, width: 66, height: 15)), (.split, CGRect(x: 1270, y: 37, width: 66, height: 14)), (.shelf, CGRect(x: 1270, y: 53, width: 66, height: 15))]
+        z.append((.hold(0), CGRect(x: 844, y: 746, width: 54, height: 78)))
+        for i in 0..<4 { z.append((.hold(i + 1), CGRect(x: 904 + CGFloat(i % 2) * 56, y: 746 + CGFloat(i / 2) * 41, width: 52, height: 37))) }
+        z.append((.when, CGRect(x: 206, y: 743, width: 94, height: 15)))
         for i in 0..<16 { z.append((.pattern(i), CGRect(x: 554 + CGFloat(i) * 40, y: 22, width: 35, height: 44))) }
         for i in 0..<24 { z.append((.engine(i), CGRect(x: 776 + CGFloat(i % 8) * 70, y: 84 + CGFloat(i / 8) * 31, width: 66, height: 26))) }
         for (d, c, r) in dials { z.append((.dial(d), CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r))) }
@@ -80,6 +83,8 @@ enum Face {
                  kVK_ANSI_K, kVK_ANSI_O, kVK_ANSI_L, kVK_ANSI_P, kVK_ANSI_Semicolon, kVK_ANSI_Quote]
         return Dictionary(uniqueKeysWithValues: k.enumerated().map { ($1, $0) })
     }()
+    /// FILL et les effets à tenir, sur la rangée du bas, après les deux touches d'octave.
+    static let holdKeys = [kVK_ANSI_C, kVK_ANSI_V, kVK_ANSI_B, kVK_ANSI_N, kVK_ANSI_M]
     static let digits = [kVK_ANSI_1, kVK_ANSI_2, kVK_ANSI_3, kVK_ANSI_4, kVK_ANSI_5, kVK_ANSI_6, kVK_ANSI_7, kVK_ANSI_8]
 
     /// Le caractère gravé sur chaque touche, selon la disposition du clavier (AZERTY, QWERTY…).
@@ -89,7 +94,7 @@ enum Face {
         let data = Unmanaged<CFData>.fromOpaque(p).takeUnretainedValue() as Data
         data.withUnsafeBytes { raw in
             guard let layout = raw.bindMemory(to: UCKeyboardLayout.self).baseAddress else { return }
-            for (code, n) in piano2 {
+            for (code, n) in piano2.map({ ($0.key, $0.value) }) + holdKeys.enumerated().map({ ($1, 1000 + $0) }) {
                 var dead: UInt32 = 0, count = 0, chars = [UniChar](repeating: 0, count: 4)
                 if UCKeyTranslate(layout, UInt16(code), UInt16(kUCKeyActionDisplay), 0, UInt32(LMGetKbdType()), OptionBits(kUCKeyTranslateNoDeadKeysMask), &dead, 4, &count, &chars) == noErr, count > 0 {
                     out[n] = String(utf16CodeUnits: chars, count: count).uppercased()

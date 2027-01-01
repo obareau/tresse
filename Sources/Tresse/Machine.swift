@@ -403,7 +403,23 @@ final class Machine: NSView {
         _ = tr_note(Int32(t), Int32(n), 0)
         redraw(Face.piano)
     }
-    func releaseAll() { for s in Array(sounding.keys) { release(s) } }
+    func releaseAll() { for s in Array(sounding.keys) { release(s) }; for s in Array(holding.keys) { letGo(s) } }
+
+    /// Les touches à tenir : qui tient quoi, et celles que Majuscule a verrouillées.
+    private var holding: [String: Int] = [:], stuck: Set<Int> = []
+    func holds(_ i: Int) -> Bool { stuck.contains(i) || holding.values.contains(i) }
+    private func hold(_ i: Int, _ source: String, stick: Bool) {
+        guard holding[source] == nil else { return }
+        let was = holds(i)
+        if stuck.contains(i) { stuck.remove(i) } else if stick { stuck.insert(i) } else { holding[source] = i }
+        if was != holds(i) { _ = tr_hold(Int32(i), holds(i)) }
+        redraw(.hold(i))
+    }
+    private func letGo(_ source: String) {
+        guard let i = holding.removeValue(forKey: source) else { return }
+        if !holds(i) { _ = tr_hold(Int32(i), false) }
+        redraw(.hold(i))
+    }
     @objc func togglePlay() { if !state.playing { takes.stop() }; _ = tr_play(!state.playing) }
     @objc func toggleRec() { _ = tr_rec(!state.rec) }
 
@@ -587,6 +603,8 @@ final class Machine: NSView {
             if s.on { startValue = Float(s.vel) } else { put(i); painting = true }
         case .octave(let d): octave = max(0, min(8, octave + d)); redraw(Face.piano)
         case .key(let n): play(12 * (octave + 1) + n, 100, "souris")
+        case .hold(let i): hold(i, "souris", stick: shift)
+        case .when: if step?.on == true, let i = chosen { store.change("Quand joue le pas") { $0.patterns[pattern].lanes[track].steps[i].when = ($0.patterns[pattern].lanes[track].steps[i].when + 1) % 3 }; redraw(Face.stepTray); redraw(.pad(track, i % 16)) }
         }
         redraw(z)
     }
@@ -637,7 +655,8 @@ final class Machine: NSView {
     override func mouseUp(with e: NSEvent) {
         guard let z = grabbed else { return }
         grabbed = nil
-        release("souris")
+        release("souris"); letGo("souris")
+        switch z { case .hold, .when: redraw(z); return; default: break }
         if case .pad(let t, let k) = z {
             if !moved, !painting { let i = page * 16 + k; editStep(i) { $0 = Step(note: $0.note) }; if chosen == i { chosen = nil }; redraw(.pad(t, k)) }
             store.end("Pas")
@@ -700,6 +719,7 @@ final class Machine: NSView {
         }
         guard !e.isARepeat else { return }
         if let n = Face.piano2[code] { return play(12 * (octave + 1) + n, shift ? 127 : 100, "t\(code)") }
+        if let i = Face.holdKeys.firstIndex(of: code) { return hold(i, "t\(code)", stick: shift) }
         if let t = Face.digits.firstIndex(of: code) {
             if shift { store.change("Muet") { $0.sounds[t][P.mute] = $0.sounds[t][P.mute] > 0.5 ? 0 : 1 }; needsDisplay = true } else { track = t }
             return
@@ -719,7 +739,7 @@ final class Machine: NSView {
         default: super.keyDown(with: e)
         }
     }
-    override func keyUp(with e: NSEvent) { release("t\(e.keyCode)") }
+    override func keyUp(with e: NSEvent) { release("t\(e.keyCode)"); letGo("t\(e.keyCode)") }
 
     // MARK: menus
 
@@ -789,7 +809,7 @@ final class Machine: NSView {
         g.restoreGState()
         Ink.c(0xFFFDF8, 0.8).setStroke(); let rim = Ink.round(body.insetBy(dx: 2, dy: 2), 24); rim.lineWidth = 2; rim.stroke()
         Ink.tray(Face.screen.insetBy(dx: -14, dy: -12), 16)
-        for r in [Face.grid, Face.stepTray, Face.piano] { Ink.tray(r, 14) }
+        for r in [Face.grid, Face.stepTray, Face.piano, Face.holds] { Ink.tray(r, 14) }
         Ink.tray(Face.box[.tempo]!, 9); Ink.tray(Face.vu, 6)
         // le nom, et trois brins qui se tressent
         Ink.text("TRESSE", 30, Ink.black, bold: true, kern: 5).draw(at: CGPoint(x: 28, y: 18))
@@ -884,6 +904,11 @@ final class Machine: NSView {
             let k = Ink.key(r, 6, down: down, Ink.cap)
             Ink.center(Ink.text(d > 0 ? "+" : "−", 15, Ink.paper, bold: true), k.midX, k.midY)
         case .key(let n): drawKey(n, r)
+        case .hold(let i): drawHold(i, r)
+        case .when:
+            guard let s = step, s.on else { break }
+            (s.when == 0 ? Ink.slot : Ink.orange).setFill(); Ink.round(r, 4).fill()
+            Ink.center(Ink.text(["TOUJOURS", "QUE EN FILL", "SAUF EN FILL"][s.when], 8.5, s.when == 0 ? Ink.c(0xE8E4DC, 0.7) : Ink.black, bold: true), r.midX, r.midY)
         case .dial(let d): drawDial(d, r)
         }
     }
@@ -923,9 +948,18 @@ final class Machine: NSView {
             ink.setFill()
             if s.ratchet > 1 { for j in 0..<s.ratchet { CGRect(x: r.minX + 6 + CGFloat(j) * 6, y: r.minY + 8, width: 4, height: 4).fill() } }
             if s.locked { let p = NSBezierPath(); p.move(to: CGPoint(x: r.maxX - 12, y: r.minY + 2)); p.line(to: CGPoint(x: r.maxX - 2, y: r.minY + 2)); p.line(to: CGPoint(x: r.maxX - 2, y: r.minY + 12)); p.close(); (mine ? Ink.paper : Ink.orange).setFill(); p.fill() }
+            if s.when > 0 { Ink.center(Ink.text(s.when == 1 ? "F" : "−F", 8.5, ink, bold: true), r.minX + 9, r.maxY - 21) }
             if s.slide { Ink.line(CGPoint(x: r.minX - 5, y: r.midY + 3), CGPoint(x: r.minX + 7, y: r.midY - 3), 2.5, mine ? Ink.orange : Ink.paper) }
         }
         if mine, chosen == i { Ink.c(0xFFFFFF).setStroke(); let p = Ink.round(r.insetBy(dx: -2, dy: -2), 8); p.lineWidth = 2.5; p.stroke() }
+    }
+
+    static let holdNames = ["FILL", "ROULE", "FILTRE", "ÉCHO", "BANDE"]
+    private func drawHold(_ i: Int, _ r: CGRect) {
+        let on = holds(i), k = Ink.key(r, i == 0 ? 9 : 6, down: on, on ? Ink.orange : Ink.cap), ink = on ? Ink.black : Ink.paper, l = legends[1000 + i] ?? ""
+        Ink.center(Ink.text(Self.holdNames[i], i == 0 ? 13 : 9.5, ink, bold: true, kern: i == 0 ? 1 : 0), k.midX, k.midY - (i == 0 ? 8 : 6))
+        if stuck.contains(i) { ink.setFill(); CGRect(x: k.midX - 9, y: k.maxY - 9, width: 18, height: 3).fill() }        // verrouillée
+        else { Ink.center(Ink.text(l, i == 0 ? 10 : 8.5, ink.withAlphaComponent(0.55), bold: true), k.midX, k.midY + (i == 0 ? 14 : 8)) }
     }
 
     private func drawKey(_ n: Int, _ r: CGRect) {
@@ -1005,6 +1039,9 @@ final class Machine: NSView {
         case .level(let t): return "NIVEAU — piste \(t + 1) : \(Say.percent(store.project.sounds[t][P.level]))"
         case .pad: return "PAS — clic : poser, ôter · glisser en hauteur : force · clic droit : choisir et régler · Option-clic : fin de la piste ici"
         case .octave: return "OCTAVE — \(legends.isEmpty ? "" : "les deux premières touches de la rangée du bas")"
+        case .hold(let i):
+            return Self.holdNames[i] + " — tenir : " + ["les pas de FILL jouent, les pas au hasard jouent tous, et les percussions remplissent les trous", "répète en boucle, de plus en plus serré", "coupe les aigus peu à peu", "jette tout dans l'écho, sauf les kicks", "ralentit la bande jusqu'à l'arrêt"][i] + " · Majuscule : verrouille"
+        case .when: return step?.on == true ? "QUAND JOUE CE PAS — clic : toujours, seulement pendant FILL, ou jamais pendant FILL" : ""
         case .key(let n): return Say.note(min(127, 12 * (octave + 1) + n)) + (chosen == nil ? "" : " — devient la note du pas choisi")
         case .dial(let d):
             let k = spec(d)

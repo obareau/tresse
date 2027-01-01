@@ -22,6 +22,8 @@ Au premier lancement, Espace fait jouer un projet de départ.
 - **Un séquenceur** de 16 motifs, 1 à 64 pas par piste, chaque piste à sa longueur. Par pas : note, force, durée, chance, répétitions, liaison, et des réglages verrouillés.
 - **L'écran** : une tresse à huit brins. Chaque brin vibre avec le son de sa piste, chaque perle est un pas.
 - **Les effets** : filtre et saturation par piste, écho calé sur le tempo, réverbération (celle de Rings), LFO, et la POMPE, où la piste 1 creuse les autres.
+- **FILL**, à tenir : les pas au hasard jouent tous, et les percussions remplissent les trous, de plus en plus vers la fin de la mesure ; la grosse caisse ne bouge pas. Chaque pas peut aussi être réservé au FILL, ou s'y taire : clic droit sur le pas, puis TOUJOURS. Une piste qui a ses propres pas de FILL joue ceux-là, et rien d'autre.
+- **Quatre effets à tenir** : ROULE prend les deux pas qui suivent et les répète en boucle, puis de plus en plus serré ; FILTRE coupe les aigus peu à peu ; ÉCHO y jette tout, sauf les grosses caisses ; BANDE ralentit jusqu'à l'arrêt. Lâchés, la musique reprend là où elle en serait. Ils s'entendent dans les prises, pistes séparées comprises.
 - **Un arpégiateur par piste**, repris d'[Arpège](https://github.com/obareau/arpege) : 22 façons d'égrener un accord tenu, ou l'un de ses 304 motifs transposé par la touche jouée. Du 1/4 au 1/32, triolets compris, sur 1 à 4 octaves, avec MAINTIEN. Une seule touche peut faire tout l'accord, les pas du séquenceur s'égrènent aussi, même sur une seule note, et REC écrit l'arpège dans les pas.
 - **Les prises** : en WAV 24 bits, calées sur la lecture. Elles partent sur un début de mesure et durent le nombre exact de mesures choisi, de 1 à 256, à l'échantillon près ; ou LIBRE, jusqu'au second clic. Le nombre de temps et le tempo sont écrits dans le fichier.
 - **Les pistes séparées** : sur + PISTES, la prise garde aussi un fichier par piste, et un pour l'écho et la réverbération, dans un dossier à côté du mélange. Tous ont exactement la même longueur. Niveau, panoramique, filtre, distorsion et pompe y sont ; la CHAUFFE et le limiteur, qui travaillent sur l'ensemble, n'y sont pas. Ils sont en 32 bits flottants : une piste qui dépasse 0 dB n'est pas écrasée, il suffit de la baisser dans l'autre logiciel. Une piste restée muette n'a pas de fichier.
@@ -54,6 +56,7 @@ Au premier lancement, Espace fait jouer un projet de départ.
 | ⌘R, ⇧⌘R | prise, étagère des prises |
 | Espace, Retour | lecture, REC |
 | 1 à 8, avec Majuscule | choisir une piste, la rendre muette |
+| C, V, B, N et la touche suivante (, en AZERTY) | tenir FILL, ROULE, FILTRE, ÉCHO, BANDE ; avec Majuscule, la touche reste enfoncée |
 | Rangée du milieu du clavier | le piano ; les deux premières touches du bas changent d'octave |
 
 En REC pendant la lecture, tourner HARMONICS, TIMBRE, MORPH ou DECAY écrit le mouvement dans les pas qui passent.

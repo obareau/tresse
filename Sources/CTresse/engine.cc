@@ -46,7 +46,7 @@ template <typename T, uint32_t N> struct Ring {     // un seul qui écrit, un se
     void clear() { w = 0; r = 0; }
 };
 
-enum Kind : uint8_t { SET, GLOBAL, STEP, LENGTH, PLAY, REC, PATTERN, NOTE, TAKE, TAKE_END, TASTE, ARP, ARPSTEP, MIDI_MODE, REALTIME, LINK };
+enum Kind : uint8_t { SET, GLOBAL, STEP, LENGTH, PLAY, REC, PATTERN, NOTE, TAKE, TAKE_END, TASTE, ARP, ARPSTEP, MIDI_MODE, REALTIME, LINK, HOLD };
 struct Cmd { Kind kind; int16_t a, b, c; float f; tr_step s; double host = 0; };
 
 struct Svf {                            // filtre à état variable, forme topologique
@@ -134,6 +134,14 @@ struct Engine {
     int64_t clock, takeFrom, takeTo, takeStep; double takePos;
     void takeAtStep(); void takeStop(int64_t at, bool cut);
 
+    // les touches à tenir
+    bool hold[TR_HOLDS];
+    int roll; int64_t rollAt; double rollStep; float rollMix;           // 0 : rien ; 1 : attend un pas ; 2 : prend, puis répète ; 3 : s'efface
+    int tape, tapeN; double tapePos; float tapeMix;                     // 1 : ralentit ; 2 : s'efface
+    float sweep, thrown; Svf dark[2 * TR_STEMS];
+    void holds(); bool ghost(int, int64_t); void rollGo() { roll = 2; rollMix = 1; rollAt = clock + kTakeLead; rollStep = B / std::max(1e-9, inc > 0 ? inc : perBlock()); }
+    bool live(const tr_step &s) const { return s.on && !(s.spare == 1 && !hold[TR_FILL]) && !(s.spare == 2 && hold[TR_FILL]); }
+
     float outL[plaits::kMaxBlockSize], outR[plaits::kMaxBlockSize]; int left;
 
     void boot(); void block(); void drain(); void handle(const Cmd &);
@@ -146,6 +154,8 @@ struct Engine {
     double perBlock() const { return B * double(tempo()) * 4 / 60 / SR; }       // pas par bloc
 };
 static Engine e;
+const int kRoll = 1 << 17, kTape = 1 << 16;
+static float rolled[kRoll][2 * TR_STEMS], taped[kTape][2 * TR_STEMS];
 
 Ring<Cmd, 65536> uiQ;
 Ring<Cmd, 1024> midiQ;
@@ -192,6 +202,7 @@ void Engine::boot() {
         for (auto &s : a.s) s = tr_step{1, 64, 100, 100, 1, 0, 50, 0, {-1, -1, -1, -1}};
         a.restart();
     }
+    std::fill(hold, hold + TR_HOLDS, false); roll = tape = tapeN = 0; rollAt = 0; rollStep = 6000; tapePos = 0; rollMix = tapeMix = sweep = thrown = 0;
     freePos = 0;
     outNotes = outClock = false; outTick = 0; host = hostNext = 0; perFrame = 1; inc = 0;
     link = announce = others = false; shift = 0;
@@ -224,15 +235,15 @@ void Engine::fireStep(int k, int64_t n) {
     sStep[k].store(i, std::memory_order_relaxed);
     if (x.skip == n) { x.skip = -1; return; }
     const tr_step &s = steps[pattern][k][i];
-    if (!s.on) return;
-    if (s.prob < 100 && rnd() * 100 >= s.prob) return;
+    if (!live(s)) { if (hold[TR_FILL] && !s.on) ghost(k, n); return; }
+    if (s.prob < 100 && !(hold[TR_FILL] && s.prob > 0) && rnd() * 100 >= s.prob) return;       // FILL : plus de hasard, tout joue
     if (x.held >= 0 || arp[k].playing()) return;            // les doigts passent avant la machine
     Arp &a = arp[k];
     if (a.is(TR_ARP_ON) && a.is(TR_ARP_STEPS)) {
         a.held[0] = s.note; a.nh = 1; a.vel = s.vel; a.step = true;
         int gap = 1, first = 0;
-        while (gap < l && !steps[pattern][k][(i + gap) % l].on) gap++;
-        while (!steps[pattern][k][first].on) first++;
+        while (gap < l && !live(steps[pattern][k][(i + gap) % l])) gap++;
+        while (!live(steps[pattern][k][first])) first++;
         a.until = double(n + gap);          // jusqu'au pas suivant, ou jusqu'à lui-même s'il est seul
         std::copy(s.lock, s.lock + TR_LOCKS, a.lock);
         a.origin = double(n); a.tick = 0; x.again = 0;
@@ -243,11 +254,73 @@ void Engine::fireStep(int k, int64_t n) {
     }
     const tr_step &after = steps[pattern][k][(i + 1) % l];
     int r = std::max(1, int(s.ratchet));
+    if (hold[TR_FILL] && r == 1 && s.spare == 0 && int(x.p[TR_ENGINE] + 0.5f) == 23 && rnd() < 0.3f) r = 2;
     double gate = s.len / 8.0;
     if (r > 1) gate = std::min(gate, 0.5) / r * 1.2;
-    else if (after.on && after.slide) gate = std::max(gate, 1.6);       // assez long pour atteindre le pas lié, même avec du swing
+    else if (live(after) && after.slide) gate = std::max(gate, 1.6);       // assez long pour atteindre le pas lié, même avec du swing
     x.again = r - 1; x.againEvery = 1.0 / r; x.againAt = pos + x.againEvery; x.againStep = s;
     fire(k, s.note, s.vel / 127.f, float(gate / perBlock()), s.slide, s.lock);
+}
+
+/// FILL, là où rien n'est écrit : les percussions, sauf la grosse caisse, remplissent les trous, de plus en plus fort vers la fin de la mesure.
+/// Une piste où l'on a écrit ses propres pas de FILL joue ceux-là, et rien d'autre.
+bool Engine::ghost(int k, int64_t n) {
+    Track &x = t[k];
+    int eng = int(x.p[TR_ENGINE] + 0.5f), l = len[pattern][k], i = int((n - start) % l), from = -1;
+    if (!(eng == 17 || eng == 18 || eng == 22 || eng == 23) || x.p[TR_HOLD] > 0.5f || x.held >= 0 || arp[k].playing()) return false;
+    for (int j = 1; j < l; j++) {
+        const tr_step &s = steps[pattern][k][(i - j + l) % l];
+        if (s.on && s.spare == 1) return false;
+        if (from < 0 && live(s)) from = (i - j + l) % l;
+    }
+    if (from < 0) return false;
+    float b = float((n - start) % 16) / 15;
+    if (rnd() >= 0.12f + 0.5f * b * b) return false;
+    tr_step s = steps[pattern][k][from];
+    s.vel = uint8_t(std::min(127.f, std::max(1.f, s.vel * (0.45f + 0.45f * b)))); s.slide = 0;
+    int r = b > 0.7f && rnd() < 0.35f ? 2 : 1;
+    x.again = r - 1; x.againEvery = 1.0 / r; x.againAt = pos + x.againEvery; x.againStep = s;
+    fire(k, s.note, s.vel / 127.f, float(0.5 / r / perBlock()), false, s.lock);
+    return true;
+}
+
+/// Les effets à tenir, sur chaque piste séparée à l'identique : leur somme reste le mélange.
+void Engine::holds() {
+    const int C = 2 * TR_STEMS;
+    auto at = [&](int c) -> float * { return stem[c >> 1][c & 1]; };
+    for (int i = 0; roll && i < B; i++) {
+        int64_t n = clock + i - rollAt;
+        if (roll == 1 || n < 0) continue;
+        if (roll == 3) { rollMix -= 1 / 240.f; if (rollMix <= 0) { roll = hold[TR_ROLL] && playing ? 1 : 0; break; } }
+        double two = std::min(double(kRoll - 1), 2 * rollStep);
+        if (n < int64_t(two)) { if (roll == 2) for (int c = 0; c < C; c++) rolled[n][c] = at(c)[i]; continue; }
+        double size = n < int64_t(4 * two) ? two : n < int64_t(6 * two) ? two / 2 : two / 4, ph = std::fmod(double(n), size);
+        float w = float(std::min(1.0, std::min((size - ph) / 96, (ph + 1) / 24)));         // pas de clic à la couture
+        for (int c = 0; c < C; c++) { float &y = at(c)[i]; y += (rolled[int(ph)][c] * w - y) * rollMix; }
+    }
+    for (int i = 0; tape && i < B; i++) {
+        double T = std::max(0.35, std::min(1.3, 120.0 / tempo())) * SR, speed = std::max(0.0, 1 - tapeN / T);
+        if (tape == 2) { tapeMix -= 1 / 480.f; if (tapeMix <= 0) { tape = 0; break; } }
+        int j = int(tapePos); float fr = float(tapePos - j), w = float(std::min(1.0, speed * 5));
+        if (tapeN < kTape) for (int c = 0; c < C; c++) taped[tapeN][c] = at(c)[i];
+        for (int c = 0; c < C; c++) {
+            float &y = at(c)[i], z = w > 0 && j + 1 < kTape ? (taped[j][c] + (taped[j + 1][c] - taped[j][c]) * fr) * w : 0;
+            y += (z - y) * tapeMix;
+        }
+        tapePos += speed; if (tapeN < kTape) tapeN++;
+    }
+    // le filtre descend de six octaves en deux temps environ, et se rouvre aussitôt lâché
+    float was = sweep;
+    if (hold[TR_SWEEP]) sweep += (1 - sweep) * (1 - std::exp(-float(B) * tempo() / 60 / SR / 0.7f)); else sweep *= std::exp(-float(B) / SR / 0.025f);
+    if (!hold[TR_SWEEP] && sweep < 0.002f) sweep = 0;
+    if (sweep > 0) {
+        Svf k; k.set(21000 * std::pow(2.f, -6.3f * sweep));
+        for (int c = 0; c < C; c++) {
+            Svf &f = dark[c]; f.g = k.g; f.a = k.a;
+            if (was == 0) { f.s1 = 0; f.s2 = at(c)[0]; }
+            for (int i = 0; i < B; i++) { float lo, hi, w = std::min(1.f, (was + (sweep - was) * float(i + 1) / B) * 12); f.run(at(c)[i], lo, hi); at(c)[i] += (lo - at(c)[i]) * w; }
+        }
+    }
 }
 
 /// `at` : en échantillons, depuis le début du bloc.
@@ -356,6 +429,7 @@ void Engine::sequence() {
         }
         takeAtStep();
         if (!playing) return;
+        if (roll == 1) rollGo();
         for (int k = 0; k < TR_TRACKS; k++) fireStep(k, next);
         next++;
     }
@@ -383,7 +457,7 @@ void Engine::arpBuild(Arp &a) {
     for (int k = 0; k < a.nh; k++) for (int j = 0; j < 6 && c[j] >= 0; j++) a.o.add(a.held[k] + c[j]);
     if (a.o.np == 1) {                      // une note seule : ce sont les hauteurs du motif qui font l'accord
         a.o.np = 0;
-        for (int j = 0, n = a.at(TR_ARP_LENGTH, TR_ARP_STEPMAX); j < n; j++) if (a.s[j].on) a.o.add(a.held[0] + int(a.s[j].note) - 64);
+        for (int j = 0, n = a.at(TR_ARP_LENGTH, TR_ARP_STEPMAX); j < n; j++) if (a.s[j].on && a.s[j].spare != 1) a.o.add(a.held[0] + int(a.s[j].note) - 64);
         if (!a.o.np) a.o.add(a.held[0]);
     }
     a.o.build([&] { return rnd(); });
@@ -421,8 +495,8 @@ void Engine::arpFire(int k, double at) {
     s.vel = lane(TR_ARP_LANE_VEL).vel; s.len = lane(TR_ARP_LANE_GATE).len; s.prob = lane(TR_ARP_LANE_PROB).prob; s.ratchet = lane(TR_ARP_LANE_RATCHET).ratchet;
     int note = -1;
     // le pas prend sa note même s'il se tait : le rythme et l'ordre restent alignés
-    if (s.on) note = chord ? a.o.next([&] { return rnd(); }) : a.held[a.nh - 1] + int(s.note) - 64 + 12 * a.oct;
-    bool sounds = note >= 0 && note < 128 && (s.spare == 0 || loop % (s.spare >> 4) == (s.spare & 15) - 1) && (s.prob >= 100 || rnd() * 100 < s.prob);
+    if (s.on && (s.spare != 1 || hold[TR_FILL])) note = chord ? a.o.next([&] { return rnd(); }) : a.held[a.nh - 1] + int(s.note) - 64 + 12 * a.oct;
+    bool sounds = note >= 0 && note < 128 && (s.spare < 16 || loop % (s.spare >> 4) == (s.spare & 15) - 1) && (s.prob >= 100 || rnd() * 100 < s.prob);
     // avancer
     a.count++;
     auto wrap = [&] { a.loop++; a.oct = (a.oct + 1) % octs; };
@@ -528,6 +602,12 @@ void Engine::handle(const Cmd &c) {
     case STEP: steps[c.a][c.b][c.c] = c.s; break;
     case LENGTH: len[c.a][c.b] = uint8_t(c.c); break;
     case REC: rec = c.a; break;
+    case HOLD:
+        if (hold[c.a] == bool(c.b)) break;
+        hold[c.a] = c.b;
+        if (c.a == TR_ROLL) { if (c.b) { if (playing) roll = 1; else rollGo(); } else roll = roll == 2 ? 3 : roll == 1 ? 0 : roll; }
+        if (c.a == TR_TAPE) { if (c.b) { tape = 1; tapeN = 0; tapePos = 0; tapeMix = 1; } else if (tape) tape = 2; }
+        break;
     case NOTE: live(c.a, c.b, c.c); break;
     case TASTE: if (c.c > 0) { if (!arp[c.a].playing()) fire(c.a, c.b, c.c / 127.f, -1, false, nullptr); } else if (!arp[c.a].playing() && t[c.a].held < 0) t[c.a].gate = false; break;
     case ARP: {
@@ -553,6 +633,7 @@ void Engine::handle(const Cmd &c) {
     case PLAY:
         if (bool(c.a) == playing) break;
         playing = c.a;
+        if (!playing) roll = roll == 2 ? 3 : 0; else if (hold[TR_ROLL]) roll = 1;      // STOP arrête aussi la répétition
         outTick = playing ? 0 : int64_t(std::ceil(freePos * 6));
         if (outClock && !f.on && !playing && !announce) emit(kTakeLead, 1, 0xFC);
         announce = playing;
@@ -685,6 +766,7 @@ void Engine::voice(int k, float *l, float *r, float *dl, float *rv) {
     x.trim += (trim - x.trim) * 0.2f;
     float pre = 1 + 11 * x.drive * x.drive, post = 1 / (1 + 2.6f * x.drive), peak = 0;
     float dk = k == 0 ? 1 : duck;
+    float toss = k < TR_TRACKS && engine != 21 ? 0.55f * thrown : 0;
     uint32_t sc = scopeAt.load(std::memory_order_relaxed);
     for (int i = 0; i < B; i++) {
         float z = float(i + 1) / B, y = (f[i].out + (f[i].aux - f[i].out) * x.aux) / 32768.f;
@@ -698,7 +780,7 @@ void Engine::voice(int k, float *l, float *r, float *dl, float *rv) {
         float yl = y * (l0 + (x.panL - l0) * z) * 1.2f, yr = y * (r0 + (x.panR - r0) * z) * 1.2f;
         l[i] += yl; r[i] += yr;
         stem[k][0][i] = yl; stem[k][1][i] = yr;
-        float a1 = s0 + (x.sendD - s0) * z, a2 = s1 + (x.sendR - s1) * z;
+        float a1 = s0 + (x.sendD - s0) * z + toss, a2 = s1 + (x.sendR - s1) * z;
         dl[2 * i] += yl * a1; dl[2 * i + 1] += yr * a1;
         rv[2 * i] += yl * a2; rv[2 * i + 1] += yr * a2;
     }
@@ -721,6 +803,7 @@ void Engine::block() {
     const int M = (1 << 18) - 1;
     int di = std::max(0, std::min(TR_DLY_TIMES - 1, int(g[TR_DLY_TIME] + 0.5f)));
     float goal = std::min(260000.f, tr_dly_steps[di] * SR * 15 / tempo()), feed = g[TR_DLY_FEED] * 1.02f;
+    thrown += ((hold[TR_THROW] ? 1.f : 0.f) - thrown) * 0.05f; feed += thrown * std::max(0.f, 0.65f - feed);
     for (int i = 0; i < B; i++) {
         dtime += (goal - dtime) * 0.00015f;
         int n = int(dtime); float fr = dtime - n, o[2];
@@ -743,15 +826,19 @@ void Engine::block() {
     float v0 = vol, ps[2] = {0, 0};
     vol += (g[TR_VOLUME] * g[TR_VOLUME] - vol) * 0.1f; satur += (g[TR_SATUR] - satur) * 0.1f;
     float pre = 1 + 5 * satur * satur, post = 1 / (1 + 1.6f * satur);
+    for (int i = 0; i < B; i++) { stem[TR_TRACKS][0][i] += wl[i] * 1.6f * duck; stem[TR_TRACKS][1][i] += wr[i] * 1.6f * duck; }
+    if (roll || tape || sweep > 0 || hold[TR_SWEEP]) {
+        holds();
+        for (int i = 0; i < B; i++) { outL[i] = outR[i] = 0; for (auto &s : stem) { outL[i] += s[0][i]; outR[i] += s[1][i]; } }
+    } else for (int i = 0; i < B; i++) { outL[i] += wl[i] * 1.6f * duck; outR[i] += wr[i] * 1.6f * duck; }
     for (int i = 0; i < B; i++) {
-        float y[2] = {(outL[i] + wl[i] * 1.6f * duck) * 1.7f, (outR[i] + wr[i] * 1.6f * duck) * 1.7f};
+        float y[2] = {outL[i] * 1.7f, outR[i] * 1.7f};
         for (float &s : y) if (satur > 0.005f) { float h = std::tanh(s * pre) * post; s += (h - s) * std::min(1.f, satur * 8); }
         // le limiteur : attaque immédiate, jamais au-dessus de 0,95
         float top = std::max(std::fabs(y[0]), std::fabs(y[1]));
         limit = top > limit ? top : limit + (top - limit) * 0.00025f;
         float vl = v0 + (vol - v0) * (i + 1) / B, gn = (limit > 0.95f ? 0.95f / limit : 1) * vl;
         // les pistes séparées : mêmes niveaux, sans la chauffe ni le limiteur ; leur somme est le mélange d'avant ces deux-là
-        stem[TR_TRACKS][0][i] += wl[i] * 1.6f * duck; stem[TR_TRACKS][1][i] += wr[i] * 1.6f * duck;
         for (auto &s : stem) { s[0][i] *= 1.7f * vl; s[1][i] *= 1.7f * vl; }
         outL[i] = y[0] * gn; outR[i] = y[1] * gn;
         ps[0] = std::max(ps[0], std::fabs(outL[i])); ps[1] = std::max(ps[1], std::fabs(outR[i]));
@@ -837,6 +924,7 @@ bool tr_taste(int t, int n, int v) { return in(t, TR_TRACKS) && in(n, 128) && in
 bool tr_arp(int t, int p, float v) { return in(t, TR_TRACKS) && in(p, TR_ARP_PARAMS) && std::isfinite(v) && ui(ARP, t, p, 0, v); }
 bool tr_arp_step(int t, int i, tr_step s) { return in(t, TR_TRACKS) && in(i, TR_ARP_STEPMAX) && uiQ.push({ARPSTEP, int16_t(t), int16_t(i), 0, 0, s}); }
 bool tr_midi_note(int t, int n, int v) { return in(t, TR_TRACKS) && in(n, 128) && in(v, 128) && midiQ.push({NOTE, int16_t(t), int16_t(n), int16_t(v), 0, {}}); }
+bool tr_hold(int w, bool on) { return in(w, TR_HOLDS) && ui(HOLD, w, on, 0); }
 bool tr_midi_mode(bool notes, bool clock, bool follow) { return ui(MIDI_MODE, notes, clock, follow); }
 bool tr_midi_realtime(int status, int value, double host) { return midiQ.push({REALTIME, int16_t(status), int16_t(value), 0, 0, {}, host}); }
 bool tr_link(bool on, bool startStop, float tempo) {

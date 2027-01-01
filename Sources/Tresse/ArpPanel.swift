@@ -120,7 +120,7 @@ final class ArpPanel {
             let vel = CGFloat(m.lanes[0] > 0 ? m.steps[i % m.lanes[0]].vel : s.vel) / 127, long = CGFloat(m.lanes[1] > 0 ? m.steps[i % m.lanes[1]].len : s.len) / 100
             let bar = max(2, (w - 1.5) * (s.slide == 1 ? 1 : min(1, long * CGFloat(pow(4, a.v[A.gate] * 2 - 1))))), tint = here ? Ink.orange : Ink.c(0xE2DDD3)
             let r = high ? CGRect(x: x, y: Self.roll.midY - 2 - CGFloat(Int(s.note) - 64) * 2.7, width: bar, height: 4.5) : CGRect(x: x, y: Self.roll.maxY - 6 - vel * 62, width: bar, height: vel * 62)
-            Ink.sieve(Int(m.lanes[2] > 0 ? m.steps[i % m.lanes[2]].prob : s.prob), tint).setFill(); r.fill()
+            Ink.sieve(Int(m.lanes[2] > 0 ? m.steps[i % m.lanes[2]].prob : s.spare == 1 ? 30 : s.prob), tint).setFill(); r.fill()
             if s.ratchet > 1 { Ink.orange.setFill(); for k in 0..<Int(s.ratchet) { CGRect(x: x + CGFloat(k) * 4, y: Self.roll.minY + 5, width: 2.5, height: 2.5).fill() } }
         }
         var n = a.name

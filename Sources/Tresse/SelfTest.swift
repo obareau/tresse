@@ -198,6 +198,58 @@ enum SelfTest {
                 check(top[2] < 1e-5 && top[0] > 0.01 && top[4] > 0.01 && top[8] > 0.001, "chacune à sa place ; la piste muette est vide, l'écho et la réverbération sont à part")
             }
         }
+        print("— FILL et les effets à tenir")
+        func hit(_ t: Int) -> Int { withUnsafeBytes(of: tr_state().hits) { Int($0.bindMemory(to: UInt32.self)[t]) } }
+        /// Les coups de chaque piste en huit mesures.
+        func bars(_ fill: Bool) -> [Int] {
+            let a = (0..<8).map(hit); _ = tr_hold(Int32(TR_FILL), fill); _ = render(16); _ = tr_hold(Int32(TR_FILL), false)
+            return (0..<8).map { hit($0) - a[$0] }
+        }
+        func step(_ t: Int32, _ i: Int32, when: UInt8 = 0, prob: UInt8 = 100, note: UInt8 = 48) { _ = tr_set_step(0, t, i, tr_step(on: 1, note: note, vel: 100, prob: prob, ratchet: 1, slide: 0, len: 4, spare: when, lock: (-1, -1, -1, -1))) }
+        tr_boot(); for (t, e) in [21, 22, 23, 8, 8, 22].enumerated() { set(t, [P.engine: Float(e)]) }
+        for i in [0, 4, 8, 12] as [Int32] { step(0, i) }; step(1, 4); step(1, 12); step(2, 2); step(2, 6); step(3, 0, when: 1); step(3, 3, when: 2); step(3, 5); step(4, 7, prob: 1); step(5, 4); step(5, 14, when: 1)
+        _ = tr_play(true); _ = render(0.01); let calm = bars(false), full = bars(true), after = bars(false)
+        check(full[0] == calm[0] && calm[0] == 32, "FILL : le kick ne change pas (\(calm[0]) coups en huit mesures, \(full[0]) avec)")
+        check(full[1] > calm[1] + 8 && full[2] > calm[2] + 8, "la caisse et le charley remplissent les trous : \(calm[1]) → \(full[1]), \(calm[2]) → \(full[2])")
+        check(calm[3] == 16 && full[3] == 16, "un pas de FILL remplace un pas ordinaire")
+        check(calm[4] < 4 && full[4] == 8, "un pas au hasard joue à coup sûr : \(calm[4]) → \(full[4])")
+        check(calm[5] == 8 && full[5] == 16, "une piste qui a ses pas de FILL joue ceux-là, et rien d'autre")
+        check(Array(after[0...3]) == Array(calm[0...3]), "lâchée, tout redevient comme avant")
+        /// Un kick dont chaque pas a sa hauteur, avec une touche tenue de `a` à `b` secondes ; 120 BPM, un pas = 6000 échantillons.
+        func pass(_ h: Int32, _ a: Double, _ b: Double, _ len: Double, bright: Bool = false) -> [Float] {
+            tr_boot(); set(0, [P.engine: bright ? 8 : 21, P.level: 0.5]); _ = tr_set_global(Int32(G.pump), 0); _ = tr_set_global(Int32(G.satur), 0)
+            for i in 0..<16 { step(0, Int32(i), note: UInt8(30 + i * (bright ? 2 : 1))) }
+            _ = render(0.3); _ = tr_play(true); var o = render(a).0
+            if h >= 0 { _ = tr_hold(h, true) }; o += render(b - a).0
+            if h >= 0 { _ = tr_hold(h, false) }; return o + render(len - b).0
+        }
+        func gap(_ x: [Float], _ y: [Float], _ r: Range<Int>) -> Float { r.reduce(0) { max($0, abs(x[$1] - y[$1])) } }
+        func level(_ x: [Float], _ r: Range<Int>) -> Float { rms(x[r]) }
+        let clear = pass(-1, 1, 3.5, 6), roll = pass(Int32(TR_ROLL), 1, 3.5, 6), sec = 48_000
+        check(clear.allSatisfy(\.isFinite) && roll.allSatisfy(\.isFinite) && gap(clear, roll, 0..<sec) == 0, "ROULE : rien ne change avant")
+        let two = (sec * 5 / 4 + 9000)..<(sec * 7 / 4), loop = two.reduce(Float(0)) { max($0, abs(roll[$1] - roll[$1 + 12_000])) }, own = two.reduce(Float(0)) { max($0, abs(clear[$1] - clear[$1 + 12_000])) }
+        check(loop < own * 0.05 && own > 0.05, String(format: "puis les deux mêmes pas tournent en boucle (écart %.4f, sans elle %.2f)", loop, own))
+        let late = (sec * 3 + 12_000)..<(sec * 3 + 18_000), tight = late.reduce(Float(0)) { max($0, abs(roll[$1] - roll[$1 + 3000])) }
+        check(tight < own * 0.05 && level(roll, late) > 0.01, String(format: "de plus en plus serré : un demi-pas au bout d'une mesure et demie (écart %.4f)", tight))
+        check(gap(clear, roll, (sec * 7 / 2 + 400)..<(sec * 6)) < 1e-4, "lâchée, la musique reprend là où elle en serait")
+        let tape = pass(Int32(TR_TAPE), 1, 3, 5)
+        check(level(tape, (sec + 2400)..<(sec * 3 / 2)) > 0.01 && level(tape, (sec * 21 / 10)..<(sec * 3)) < 1e-5 && gap(clear, tape, (sec * 3 + 600)..<(sec * 5)) < 1e-4, "BANDE : ralentit, s'arrête, et repart à sa place")
+        let plain = pass(-1, 1, 3, 5, bright: true), dark = pass(Int32(TR_SWEEP), 1, 3, 5, bright: true)
+        func edge(_ x: [Float], _ r: Range<Int>) -> Float { rms(r.map { i -> Float in let a = x[i + 3] - x[i], b = x[i + 2] - x[i + 1]; return a - 3 * b }[...]) }
+        let end = (sec * 5 / 2)..<(sec * 3), back = (sec * 7 / 2)..<(sec * 4)
+        check(edge(dark, end) < edge(plain, end) * 0.05 && abs(edge(dark, back) / edge(plain, back) - 1) < 0.02, String(format: "FILTRE : les aigus tombent à %.0f %%, puis reviennent à %.0f %%", 100 * edge(dark, end) / edge(plain, end), 100 * edge(dark, back) / edge(plain, back)))
+        let thrown = pass(Int32(TR_THROW), 1, 2, 4, bright: true), dub = pass(Int32(TR_THROW), 1, 2, 4)
+        check(gap(plain, thrown, (sec * 2)..<(sec * 4)) > 0.02 && gap(clear, dub, 0..<(sec * 4)) < 1e-4, "ÉCHO : les notes y partent, pas le kick")
+        // toutes ensemble, sur le projet de départ : les pistes séparées suivent, et rien ne s'emballe
+        do {
+            tr_boot(); var p = Factory.project; p.global[G.satur] = 0; for t in 0..<8 { p.sounds[t][P.level] *= 0.5 }
+            let st = Store(); st.replace(p); for _ in 0..<50 { st.push(); _ = render(0.00025) }
+            _ = tr_take(4, true, true); _ = tr_play(true); var mix: [Float] = [], parts: [Float] = []
+            for k in 0..<100 { if k % 7 == 3 { _ = tr_hold(Int32(k / 7 % 5), true) }; if k % 7 == 2 { _ = tr_hold(Int32((k / 7 + 3) % 5), false) }; _ = render(0.1); mix += took(); parts += apart() }
+            let c = 2 * Int(TR_STEMS), n = mix.count / 2; var off: Float = 0
+            if parts.count == n * c { for i in 0..<n { for s in 0..<2 { var sum: Float = 0; for k in 0..<(c / 2) { sum += parts[i * c + 2 * k + s] }; off = max(off, abs(sum - mix[2 * i + s])) } } } else { off = 9 }
+            check(n > 0 && mix.allSatisfy(\.isFinite) && off < 1e-4, String(format: "toutes les touches dans une prise : les pistes séparées suivent (écart %.6f, crête %.2f)", off, mix.map(abs).max() ?? 0))
+        }
     }
 
     private static func files() {
@@ -391,7 +443,16 @@ enum SelfTest {
                 let to = try? m.takes.rename(t, "Renommée"); shelf()
                 check(m.takes.all.first { $0.url == to }?.stems.count == names.count, "renommer la prise renomme ses pistes")
             } else { check(false, "aucune piste séparée : \((try? FileManager.default.contentsOfDirectory(atPath: Recorder.folder.path)) ?? [])") }
-            click(.split); check(!m.split, "MIX SEUL de nouveau"); store.edit { $0 = before }; go()
+            click(.split); check(!m.split, "MIX SEUL de nouveau")
+            // FILL et les effets
+            m.mouseDown(with: ev(.leftMouseDown, at(.hold(0)))); let down = m.holds(0); m.mouseUp(with: ev(.leftMouseUp, at(.hold(0)))); check(down && !m.holds(0), "FILL : tenue sous la souris, lâchée avec elle")
+            click(.hold(2), .shift); check(m.holds(2), "Majuscule-clic : FILTRE reste enfoncé"); click(.hold(2)); check(!m.holds(2), "un clic le relâche")
+            key(Face.holdKeys[4], .shift); check(m.holds(4), "au clavier aussi"); key(Face.holdKeys[4]); check(!m.holds(4), "et pareil pour le lâcher")
+            m.mouseDown(with: ev(.leftMouseDown, at(.hold(1)))); m.releaseAll(); check(!m.holds(1), "la fenêtre perd la main : tout est lâché"); m.mouseUp(with: ev(.leftMouseUp, at(.hold(1))))
+            m.track(0); store.edit { $0.patterns[Int(tr_state().pattern)].lanes[0].steps[1].on = true }; go(); right(.pad(0, 1)); click(.when)
+            let kept = (try? store.project.encoded()).flatMap { try? Project(data: $0) }
+            check(store.project.patterns[Int(tr_state().pattern)].lanes[0].steps[1].when == 1 && kept == store.project, "QUE EN FILL : réglé sur le pas choisi, et gardé dans le fichier"); right(.pad(0, 1))
+            store.edit { $0 = before }; go()
             click(.shelf); check(!m.braid.browsing, "ÉTAGÈRE de nouveau : la tresse revient")
             store.edit { $0.global[G.tempo] = 130 }; click(.pattern(4)); go()
         }

@@ -8,7 +8,7 @@ extern "C" {
 
 enum { TR_TRACKS = 8, TR_PATTERNS = 16, TR_STEPS = 64, TR_LOCKS = 4, TR_SCOPE = 1024, TR_RATE = 48000 };
 
-/// Un pas. len : durée en huitièmes de pas. lock : HARMONICS, TIMBRE, MORPH, DECAY ; négatif = celui de la piste.
+/// Un pas. len : durée en huitièmes de pas. spare : 0 toujours, 1 seulement pendant FILL, 2 jamais pendant FILL. lock : HARMONICS, TIMBRE, MORPH, DECAY ; négatif = celui de la piste.
 typedef struct { uint8_t on, note, vel, prob, ratchet, slide, len, spare; float lock[TR_LOCKS]; } tr_step;
 
 /// Les réglages d'une piste. Les quatre premiers se verrouillent par pas.
@@ -40,6 +40,10 @@ bool tr_set_step(int pattern, int track, int step, tr_step s);
 bool tr_set_length(int pattern, int track, int length);
 bool tr_play(bool on);
 bool tr_rec(bool on);
+/// Les touches à tenir. FILL : des variations ; ROULE : répète en boucle, de plus en plus serré ; FILTRE : coupe les aigus ;
+/// ÉCHO : y jette tout sauf les grosses caisses ; BANDE : ralentit jusqu'à l'arrêt.
+enum { TR_FILL, TR_ROLL, TR_SWEEP, TR_THROW, TR_TAPE, TR_HOLDS };
+bool tr_hold(int which, bool on);
 /// Joue ce motif : tout de suite à l'arrêt, à la mesure suivante en lecture. La chaîne va de `pattern` à `last`.
 bool tr_pattern(int pattern, int last);
 bool tr_note(int track, int note, int vel);                 // vel 0 : relâcher
@@ -58,7 +62,7 @@ enum {
 };
 enum { TR_ARP_ORDERS = 22, TR_ARP_RATES = 6, TR_ARP_CHORDS = 15, TR_ARP_STEPMAX = 32 };
 bool tr_arp(int track, int param, float v);
-/// Un pas du motif. note : 64 + l'écart en demi-tons ; len : sa durée en % ; slide : lié au suivant ; spare : 16 × période + tour (0 : toujours).
+/// Un pas du motif. note : 64 + l'écart en demi-tons ; len : sa durée en % ; slide : lié au suivant ; spare : 16 × période + tour (0 : toujours ; 1 : pendant FILL).
 bool tr_arp_step(int track, int i, tr_step s);
 /// Pareil, depuis le fil MIDI.
 bool tr_midi_note(int track, int note, int vel);

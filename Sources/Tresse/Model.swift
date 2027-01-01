@@ -6,16 +6,18 @@ let trackCount = Int(TR_TRACKS), patternCount = Int(TR_PATTERNS), stepCount = In
 /// Un pas. `lock` : HARMONICS, TIMBRE, MORPH, DECAY propres à ce pas ; -1 = ceux de la piste.
 struct Step: Equatable {
     var on = false, note = 48, vel = 100, prob = 100, ratchet = 1, slide = false, len = 4
+    /// 0 : toujours ; 1 : seulement pendant FILL ; 2 : jamais pendant FILL.
+    var when = 0
     var lock = SIMD4<Float>(repeating: -1)
 
     var locked: Bool { lock.max() >= 0 }
     var c: tr_step {
         tr_step(on: on ? 1 : 0, note: UInt8(clamping: note), vel: UInt8(clamping: vel), prob: UInt8(clamping: prob), ratchet: UInt8(clamping: ratchet),
-                slide: slide ? 1 : 0, len: UInt8(clamping: len), spare: 0, lock: (lock[0], lock[1], lock[2], lock[3]))
+                slide: slide ? 1 : 0, len: UInt8(clamping: len), spare: UInt8(clamping: when), lock: (lock[0], lock[1], lock[2], lock[3]))
     }
     init(on: Bool = false, note: Int = 48, vel: Int = 100) { self.on = on; self.note = note; self.vel = vel }
     init(_ s: tr_step) {
-        on = s.on != 0; note = Int(s.note); vel = Int(s.vel); prob = Int(s.prob); ratchet = Int(s.ratchet); slide = s.slide != 0; len = Int(s.len)
+        on = s.on != 0; note = Int(s.note); vel = Int(s.vel); prob = Int(s.prob); ratchet = Int(s.ratchet); slide = s.slide != 0; len = Int(s.len); when = min(2, Int(s.spare))
         lock = SIMD4(s.lock.0, s.lock.1, s.lock.2, s.lock.3)
     }
 }
@@ -96,7 +98,7 @@ struct Project: Equatable {
 // MARK: le fichier .tresse : du JSON, où chaque réglage porte son nom et où seuls les pas utiles sont écrits.
 
 private struct FileStep: Codable {
-    var pas: Int, note: Int, force: Int?, chance: Int?, coups: Int?, lie: Bool?, duree: Int?, eteint: Bool?, verrous: [String: Float]?
+    var pas: Int, note: Int, force: Int?, chance: Int?, coups: Int?, lie: Bool?, duree: Int?, eteint: Bool?, quand: String?, verrous: [String: Float]?
 }
 private struct FileLane: Codable { var piste: Int, longueur: Int, pas: [FileStep] }
 private struct FilePattern: Codable { var motif: Int, pistes: [FileLane] }
@@ -118,7 +120,7 @@ extension Project {
                     guard s != Step() else { return nil }
                     let locks = (0..<4).filter { s.lock[$0] >= 0 }.map { (P.all[$0].key, s.lock[$0]) }
                     return FileStep(pas: i + 1, note: s.note, force: s.vel == 100 ? nil : s.vel, chance: s.prob == 100 ? nil : s.prob, coups: s.ratchet == 1 ? nil : s.ratchet,
-                                    lie: s.slide ? true : nil, duree: s.len == 4 ? nil : s.len, eteint: s.on ? nil : true, verrous: locks.isEmpty ? nil : Dictionary(uniqueKeysWithValues: locks))
+                                    lie: s.slide ? true : nil, duree: s.len == 4 ? nil : s.len, eteint: s.on ? nil : true, quand: [nil, "fill", "sauf-fill"][s.when], verrous: locks.isEmpty ? nil : Dictionary(uniqueKeysWithValues: locks))
                 })
             }
             return lanes.isEmpty ? nil : FilePattern(motif: q + 1, pistes: lanes)
@@ -147,6 +149,7 @@ extension Project {
                 for s in l.pas where (1...stepCount).contains(s.pas) {
                     var x = Step(on: s.eteint != true, note: fit(s.note, 48, 0...127), vel: fit(s.force, 100, 1...127))
                     x.prob = fit(s.chance, 100, 0...100); x.ratchet = fit(s.coups, 1, 1...4); x.slide = s.lie == true; x.len = fit(s.duree, 4, 1...128)
+                    x.when = s.quand == "fill" ? 1 : s.quand == "sauf-fill" ? 2 : 0
                     for i in 0..<4 { if let v = s.verrous?[P.all[i].key], v.isFinite { x.lock[i] = min(1, max(0, v)) } }
                     lane.steps[s.pas - 1] = x
                 }
