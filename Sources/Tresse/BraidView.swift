@@ -147,7 +147,8 @@ final class BraidView: NSView {
         pick?((0..<trackCount).min { abs(height($0, q.x) - q.y) < abs(height($1, q.x) - q.y) }!)
     }
     override func rightMouseDown(with e: NSEvent) {
-        if open == .scale || open == .lfo || open == .vary { return }
+        if open == .vary { if let i = vary.part(spot(e)) { NSMenu.popUpContextMenu(song.menu(part: i), with: e, for: self) }; return }
+        if open == .scale || open == .lfo { return }
         if open == .song { if let m = song.menu(spot(e)) { NSMenu.popUpContextMenu(m, with: e, for: self) }; return }
         if open == .takes {
             if let i = takeAt(spot(e)), let t = takes?.all[i], let m = takeMenu?(t) { NSMenu.popUpContextMenu(m, with: e, for: self) }

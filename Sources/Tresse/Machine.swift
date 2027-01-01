@@ -96,6 +96,10 @@ final class Machine: NSView {
             let q = self.pattern; self.store.change("Variation") { $0.patterns[q] = v }; self.chosen = nil; self.needsDisplay = true
         }
         braid.vary.aside = { [weak self] v, base in self?.layAside(v, base) ?? false }
+        braid.vary.add = { [weak self] v, base in self?.addToSong(v, base) }
+        braid.vary.build = { [weak self] base, t in self?.build(base, t) }
+        braid.vary.go = { [weak self] in self?.goPart($0) }
+        braid.vary.openSong = { [weak self] in self?.show(.song) }
         braid.lfo.sound = { [weak self] in self?.sound ?? P.all.map(\.start) }
         braid.lfo.set = { [weak self] p, v in self?.setLfo(p, v) }
         braid.lfo.live = { [weak self] p, v in self?.set(.param(p), v) }
@@ -202,12 +206,65 @@ final class Machine: NSView {
     @objc func toggleVaryPanel() { show(.vary) }
     /// La variation va dans le prochain motif vide, et l'original revient à sa place.
     private func layAside(_ v: Pattern, _ base: Pattern) -> Bool {
-        let q = pattern, all = store.project.patterns
-        guard let to = (1..<patternCount).map({ (q + $0) % patternCount }).first(where: { all[$0].isEmpty }) else { tell("Les seize motifs sont pris : vides-en un, clic droit sur sa touche"); return false }
+        let q = pattern
+        guard let to = spare(store.project).first else { tell("Les seize motifs sont pris : vides-en un, clic droit sur sa touche"); return false }
         store.change("Poser la variation") { $0.patterns[to] = v; $0.patterns[q] = base }
         chosen = nil; needsDisplay = true
         tell("La variation est dans le motif \(to + 1), l'original est revenu dans le motif \(q + 1)")
         return true
+    }
+
+    /// Les motifs libres, à partir de celui qu'on voit : vides, et que le morceau ne joue pas.
+    private func spare(_ p: Project) -> [Int] { let used = Set(p.song.parts.map(\.pattern)); return (1..<patternCount).map { (pattern + $0) % patternCount }.filter { p.patterns[$0].isEmpty && !used.contains($0) } }
+    /// L'original, là où il est ; s'il n'est plus nulle part, il reprend sa place dans le motif affiché.
+    private func home(_ base: Pattern, _ p: inout Project) -> Int {
+        if p.patterns[pattern] == base { return pattern }
+        if let i = p.patterns.firstIndex(of: base) { return i }
+        p.patterns[pattern] = base; return pattern
+    }
+    /// Une version à la suite du morceau. Elle a son propre motif, pour que l'essai d'une autre carte ne la change pas.
+    private func addToSong(_ v: Pattern, _ base: Pattern) {
+        var p = store.project; let q = pattern, to: Int
+        guard p.song.parts.count < Int(TR_SONG) else { return tell("Le morceau a déjà ses \(TR_SONG) parties") }
+        if v == base { to = home(base, &p) }
+        else if let i = p.patterns.indices.first(where: { p.patterns[$0] == v && ($0 != q || p.patterns.contains(base)) }) { to = i }
+        else if let i = spare(p).first { to = i; p.patterns[i] = v; if p.patterns[q] == v { _ = home(base, &p) } }
+        else { return tell("Les seize motifs sont pris : vides-en un, clic droit sur sa touche") }
+        let turns = max(1, 64 / v.longest)
+        p.song.parts.append(SongPart(pattern: to, turns: turns))
+        store.change("Poser dans le morceau") { $0 = p }
+        chosen = nil; redraw(.song); needsDisplay = true
+        tell("Partie \(p.song.parts.count) du morceau : motif \(to + 1), ×\(turns)")
+    }
+
+    /// Ce que BÂTIR a posé : tant que le morceau est resté tel quel, le redemander le remplace.
+    private struct Built { var parts: [SongPart], kept: Int, slots: [Int: Pattern] }
+    private var built: [Built] = []
+    var builds = Int.random(in: 0..<1000)
+    @objc func buildSong() { build(braid.vary.cards[0], braid.vary.tracks) }
+    private func build(_ base: Pattern, _ tracks: Set<Int>) {
+        guard !base.isEmpty else { return tell("Le motif \(pattern + 1) est vide : il faut un motif pour bâtir un morceau") }
+        var p = store.project
+        if let b = built.last(where: { $0.parts == p.song.parts }) {
+            p.song.parts.removeSubrange(b.kept...)
+            let used = Set(p.song.parts.map(\.pattern))
+            for (i, v) in b.slots where p.patterns[i] == v && v != base && !used.contains(i) { p.patterns[i] = i == pattern && !p.patterns.contains(base) ? base : Pattern() }
+        }
+        let kept = p.song.parts.count, a = home(base, &p), free = spare(p).filter { $0 != a }
+        let (versions, parts) = Build.make(p, a, room: free.count, tracks: tracks, silent: Set((0..<trackCount).filter(store.silent)), seed: builds); builds += 1
+        guard kept + parts.count <= Int(TR_SONG) else { return tell("Le morceau a déjà \(kept) parties : il n'y a plus la place d'en bâtir un à la suite") }
+        let place = [a] + free.prefix(versions.count - 1)
+        for (k, i) in place.enumerated() { p.patterns[i] = versions[k] }
+        p.song.parts += parts.map { SongPart(pattern: place[$0.pattern], turns: $0.turns, mutes: $0.mutes) }
+        p.song.on = true
+        store.change("Bâtir le morceau") { $0 = p }
+        built.append(Built(parts: p.song.parts, kept: kept, slots: Dictionary(uniqueKeysWithValues: place.dropFirst().map { ($0, p.patterns[$0]) })))
+        braid.vary.adopt(versions.dropFirst(), base)
+        if pattern != a { choosePattern(a, a) }
+        chosen = nil; goPart(kept)
+        let bars = (parts.indices.reduce(0) { $0 + p.steps(p.song.parts[kept + $1]) } + 15) / 16
+        tell((kept > 0 ? "À la suite du morceau : " : "Morceau bâti : ") + "\(parts.count) parties, \(bars) mesures · " + (versions.count < 4 ? "peu de motifs libres, \(versions.count - 1) variation\(versions.count > 2 ? "s" : "")" : state.playing ? "il part à la mesure suivante" : "Espace le joue"))
+        redraw(.song); needsDisplay = true
     }
 
     // MARK: les LFO

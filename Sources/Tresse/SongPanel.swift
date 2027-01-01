@@ -84,8 +84,9 @@ final class SongPanel {
         @objc func act() { run() }
     }
     func menu(_ q: CGPoint) -> NSMenu? {
-        let i: Int
-        switch at(q) { case .part(let k), .less(let k), .more(let k), .mute(let k, _): i = k; default: return nil }
+        switch at(q) { case .part(let k), .less(let k), .more(let k), .mute(let k, _): return menu(part: k); default: return nil }
+    }
+    func menu(part i: Int) -> NSMenu {
         let m = NSMenu(), which = NSMenu(), p = project(), sub = NSMenuItem(title: "Jouer un autre motif", action: nil, keyEquivalent: "")
         for n in 0..<patternCount {
             let it = Item("Motif \(n + 1)" + (p.patterns[n].isEmpty ? " (vide)" : "")) { [weak self] in self?.edit("Motif de la partie") { $0.parts[i].pattern = n; return nil } }

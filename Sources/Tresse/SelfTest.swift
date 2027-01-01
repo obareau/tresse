@@ -446,7 +446,7 @@ enum SelfTest {
         if arp { m.track(5); m.toggleArpPanel(); store.edit { $0.arps[5][A.on] = 1; $0.arps[5][A.order] = 2; $0.arps[5][A.chord] = 8; if CommandLine.arguments.contains("--transpose") { $0.arps[5][A.mode] = 1; $0.arps[5].load("École de Berlin/" + arpLibrary[3].motifs[1].name) } }; _ = tr_note(5, 57, 100); _ = render(0.4) }
         if motifs, CommandLine.arguments.contains("--fin") { m.braid.family = 0; m.braid.reveal(Motifs.families[0].motifs.count - 1) }
         if sounds, let i = CommandLine.arguments.firstIndex(of: "--famille"), let f = Int(CommandLine.arguments[i + 1]) { m.braid.family = f; m.braid.reveal(Presets.families[f].presets.count - 1) }
-        if CommandLine.arguments.contains("--variations") { m.tick(); m.toggleVaryPanel(); m.braid.vary.choose(3); m.tick(); m.tick() }
+        if CommandLine.arguments.contains("--variations") { m.tick(); m.toggleVaryPanel(); store.edit { $0.song = Song() }; m.builds = 0; m.buildSong(); m.braid.vary.choose(3); m.tick(); m.tick() }
         if CommandLine.arguments.contains("--lfo") {
             m.track(7)
             store.edit { p in
@@ -624,6 +624,25 @@ enum SelfTest {
                 click(.pattern(1)); go(); check(v.cards[0] == store.project.patterns[1], "un autre motif a ses propres variations"); click(.pattern(0)); go(); check(v.cards[0] == base, "et le premier retrouve son original")
                 store.edit { $0.patterns[0].lanes[5].steps[1] = Step(on: true, note: 60) }; check(v.cards[0] == store.project.patterns[0] && v.now == 0, "retouché à la main : il devient le nouvel original")
                 m.next(1); check(v.now == 1, "⌘↓ : la suivante")
+                // le morceau par les variations
+                store.edit { $0 = was; $0.song = Song(); $0.patterns = [Pattern](repeating: Pattern(), count: patternCount); $0.patterns[0] = base; $0.patterns[1] = Factory.project.patterns[0] }; store.undo.removeAllActions(); click(.pattern(0)); go()
+                let deck = v.cards; func parts() -> [SongPart] { store.project.song.parts }
+                tap(.plus(0)); tap(.plus(3)); check(parts().map(\.pattern) == [0, 2] && store.project.patterns[2] == deck[3] && store.project.patterns[0] == base, "+ : l'original puis la variation 3 dans le morceau, chacun son motif")
+                tap(.card(5)); tap(.plus(5)); check(parts().map(\.pattern) == [0, 2, 3] && store.project.patterns[3] == deck[5] && store.project.patterns[0] == base, "+ sur la variation à l'essai : elle part à côté, l'original revient")
+                tap(.plus(3)); check(parts().map(\.pattern) == [0, 2, 3, 2] && store.project.patterns[4].isEmpty, "+ une deuxième fois : le même motif ressert")
+                store.undo.undo(); check(parts().count == 3, "⌘Z retire la partie posée")
+                check(v.part(CGPoint(x: VaryPanel.box(.part(1)).midX, y: 220)) == 1 && v.part(CGPoint(x: VaryPanel.box(.part(3)).midX, y: 220)) == nil, "les tickets du bas sont les parties du morceau")
+                m.builds = 0; tap(.build); let one = store.project
+                check(parts().count == 3 + Build.plans[0].count && Array(parts().prefix(3)).map(\.pattern) == [0, 2, 3] && one.song.on, "BÂTIR sur un morceau commencé : à la suite, sans rien perdre")
+                tap(.build); check(parts().count == 3 + Build.plans[1].count && store.project.patterns.filter { !$0.isEmpty }.count == one.patterns.filter { !$0.isEmpty }.count, "BÂTIR encore : un autre morceau à la place, et les motifs d'avant rendus")
+                store.undo.undo(); check(store.project == one, "⌘Z ramène le précédent, en entier"); store.undo.undo(); check(parts().count == 3 && !store.project.song.on, "et encore : le morceau d'avant")
+                store.edit { $0.song = Song() }; tap(.build); let made = parts().map(\.pattern).first { $0 != 0 }!
+                click(.pattern(made)); go(); if tr_state().pattern == made { check(v.cards[0] == base, "le motif d'une variation bâtie garde l'original sur sa carte") }
+                tap(.build); check(store.project.patterns[0] == base && parts().contains { $0.pattern == 0 } && m.braid.vary.cards[0] == base, "BÂTIR depuis une variation part de l'original")
+                check(parts().allSatisfy { !store.project.patterns[$0.pattern].isEmpty }, "aucune partie sur un motif vide")
+                store.edit { p in p.song = Song(); for q in 0..<patternCount where p.patterns[q].isEmpty { p.patterns[q] = Factory.project.patterns[q % 2] } }; click(.pattern(0)); go()
+                tap(.plus(6)); check(parts().isEmpty, "seize motifs pris : + ne pose rien"); tap(.build); check(!parts().isEmpty && parts().allSatisfy { $0.pattern == 0 }, "et BÂTIR se contente de l'original")
+                store.edit { $0.song = Song() }; click(.pattern(0)); go()
                 store.edit { $0.patterns[0] = Pattern() }; go(); check(v.cards.count == 1, "motif vide : rien à varier"); tap(.card(0)); tap(.card(4)); check(store.project.patterns[0].isEmpty, "et rien ne se pose")
                 click(.vary); check(!b.browsing, "VARIER de nouveau : la tresse revient"); store.edit { $0 = was }; m.track(0); go()
             }
@@ -930,6 +949,31 @@ enum SelfTest {
         check(faults.isEmpty, "\(total) variations : longueurs, temps forts, gamme et bornes tiennent " + Set(faults).sorted().prefix(8).joined(separator: " ; "))
         check(thin == 0, "aucune n'est l'original (\(thin))")
         check(moved[0] * 2 < moved[1] && moved[1] * 3 < moved[2] * 2, "PEU, MOYEN, FORT : \(moved.map { String(format: "%.1f", Double($0) / Double(total / 3)) }.joined(separator: ", ")) pas changés en moyenne")
+        var ill: [String] = [], bars: [Int] = []
+        for s in all[0].motifs {
+            let st = Store(), m = Machine(store: st); m.tick(); m.toggleMotifs(); m.loadMotif(s); let p = st.project
+            let heard = Set((0..<trackCount).filter { !p.patterns[0].lanes[$0].isEmpty })
+            for seed in 0..<6 {
+                let (v, parts) = Build.make(p, 0, room: 15, tracks: Set(0..<trackCount), silent: [], seed: seed)
+                if v.count != 4 || v[0] != p.patterns[0] { ill.append("\(s.name) : \(v.count) versions") }
+                if Set(parts.map(\.pattern)) != [0, 1, 2, 3] { ill.append("\(s.name) : une version ne sert pas") }
+                if parts.contains(where: { heard.subtracting($0.mutes).isEmpty }) { ill.append("\(s.name) : une partie muette") }
+                if !parts.contains(where: { $0.mutes.isEmpty }) || (heard.count > 1 && parts[0].mutes.isEmpty) { ill.append("\(s.name) : ni entrée ni thème") }
+                bars.append(parts.reduce(0) { $0 + v[$1.pattern].longest * $1.turns } / 16)
+            }
+            for room in 0..<3 { let (v, parts) = Build.make(p, 0, room: room, tracks: Set(0..<trackCount), silent: [], seed: room); if v.count != room + 1 || Set(parts.map(\.pattern)) != Set(0...room) { ill.append("\(s.name) : \(room) motifs libres") } }
+        }
+        check(ill.isEmpty, "un morceau bâti sur chaque ensemble, de \(bars.min()!) à \(bars.max()!) mesures : chaque partie s'entend, les pistes entrent peu à peu " + Set(ill).sorted().prefix(6).joined(separator: " ; "))
+        ill = []
+        for (i, s) in all[0].motifs.enumerated() where i % 13 == 0 {
+            tr_boot(); let st = Store(), m = Machine(store: st); _ = render(0.05); m.tick(); m.toggleMotifs(); m.loadMotif(s); m.builds = i; m.buildSong(); st.edit { $0.global[G.tempo] = 240 }; m.tick(); _ = render(0.05); _ = tr_play(true)
+            for (k, part) in st.project.song.parts.enumerated() {
+                let (l, r) = render(Double(st.project.steps(part)) / 16)
+                if rms(l[...]) < 0.002 { ill.append("\(s.name), partie \(k + 1) : muette") }; if !(l + r).allSatisfy(\.isFinite) || peak((l + r)[...]) > 0.96 { ill.append("\(s.name), partie \(k + 1) : sature") }
+            }
+            _ = render(0.3); if tr_state().playing { ill.append("\(s.name) : ne s'arrête pas à la fin") }
+        }
+        check(ill.isEmpty, "joués en entier : toutes les parties sonnent, et le morceau s'arrête à sa fin " + ill.joined(separator: " ; "))
         var loud: [String] = []
         for (i, s) in all[0].motifs.enumerated() where i % 4 == 0 {
             tr_boot(); let st = Store(), m = Machine(store: st); _ = render(0.05); m.tick(); m.toggleMotifs(); m.loadMotif(s)

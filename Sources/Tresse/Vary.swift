@@ -98,24 +98,38 @@ enum Vary {
 
 /// L'écran des variations : l'original et sept voisins. Un clic met la carte à la place du motif ; l'original reste là.
 final class VaryPanel {
-    enum Spot: Hashable { case card(Int), dose(Int), track(Int), fresh, aside }
+    enum Spot: Hashable { case plus(Int), card(Int), dose(Int), track(Int), part(Int), fresh, aside, song, build }
     /// Ce qu'on sait d'un motif : d'où il vient, et tout ce qu'on en a tiré.
     private struct Nest { var base: Pattern, cards: [Pattern] = [], known: [Pattern] = [], roll = 0, now = 0 }
     var project: () -> Project = { Project() }, pattern: () -> Int = { 0 }, put: (Pattern) -> Void = { _ in }, aside: (Pattern, Pattern) -> Bool = { _, _ in false }, tell: (String) -> Void = { _ in }
     var hovered: Spot?
     private(set) var dose = 1, tracks = Set(0..<trackCount)
-    private var nests: [Int: Nest] = [:]
+    private var nests: [Nest] = [], current = -1
+    /// Le morceau : y poser une version, le bâtir, aller à une partie, l'ouvrir.
+    var add: (Pattern, Pattern) -> Void = { _, _ in }, build: (Pattern, Set<Int>) -> Void = { _, _ in }, go: (Int) -> Void = { _ in }, openSong: () -> Void = {}
+    private var playing = -1
+    static let chips = 12
+    /// La première partie montrée : la fin du morceau, ou celle qui joue.
+    private var first: Int {
+        let n = project().song.parts.count, end = max(0, n - Self.chips)
+        return playing >= 0 && playing < n ? min(end, max(0, playing - Self.chips / 2)) : end
+    }
+    func part(_ q: CGPoint) -> Int? { if case .part(let k) = at(q), k + first < project().song.parts.count { return k + first }; return nil }
 
     static func box(_ s: Spot) -> CGRect {
         switch s {
-        case .card(let i): return CGRect(x: 12 + CGFloat(i % 4) * 173.5, y: 30 + CGFloat(i / 4) * 89, width: 169, height: 84)
+        case .card(let i): return CGRect(x: 12 + CGFloat(i % 4) * 173.5, y: 30 + CGFloat(i / 4) * 76, width: 169, height: 72)
+        case .plus(let i): let b = box(.card(i)); return CGRect(x: b.maxX - 23, y: b.minY + 4, width: 19, height: 14)
         case .dose(let i): return CGRect(x: 232 + CGFloat(i) * 56, y: 5, width: 53, height: 18)
-        case .track(let t): return CGRect(x: 12 + CGFloat(t) * 86.8, y: 211, width: 83, height: 24)
+        case .track(let t): return CGRect(x: 12 + CGFloat(t) * 86.8, y: 183, width: 83, height: 20)
+        case .song: return CGRect(x: 12, y: 208, width: 72, height: 31)
+        case .part(let k): return CGRect(x: 89 + CGFloat(k) * 40.5, y: 208, width: 37.5, height: 31)
+        case .build: return CGRect(x: 578, y: 208, width: 126, height: 31)
         case .fresh: return CGRect(x: 408, y: 5, width: 146, height: 18)
         case .aside: return CGRect(x: 562, y: 5, width: 142, height: 18)
         }
     }
-    static let spots: [Spot] = (0..<8).map { .card($0) } + (0..<3).map { .dose($0) } + (0..<trackCount).map { .track($0) } + [.fresh, .aside]
+    static let spots: [Spot] = (0..<8).map { .plus($0) } + (0..<8).map { .card($0) } + (0..<3).map { .dose($0) } + (0..<trackCount).map { .track($0) } + (0..<chips).map { .part($0) } + [.fresh, .aside, .song, .build]
     func at(_ q: CGPoint) -> Spot? { Self.spots.first { Self.box($0).insetBy(dx: -1, dy: -1).contains(q) } }
 
     /// Les huit cartes, l'original en tête, et celle qui est en place ; -1 si c'est une variation d'un tirage d'avant.
@@ -133,24 +147,30 @@ final class VaryPanel {
         }
         n.known += n.cards
     }
-    /// Un motif retouché à la main devient le nouvel original ; une variation en place, non.
+    /// La famille du motif affiché. Une variation rangée ailleurs garde la sienne ; un motif retouché à la main en fonde une.
     @discardableResult private func nest() -> Nest {
-        let q = pattern(), it = project().patterns[q]
-        if var n = nests[q], it == n.base || n.known.contains(it) {
-            let i = it == n.base ? 0 : n.cards.firstIndex(of: it).map { $0 + 1 } ?? -1
-            if i != n.now { n.now = i; nests[q] = n }
-            return n
+        let it = project().patterns[pattern()]
+        func mine(_ n: Nest) -> Bool { it == n.base || n.known.contains(it) }
+        if !nests.indices.contains(current) || !mine(nests[current]) {
+            if let i = nests.lastIndex(where: { it == $0.base }) ?? nests.lastIndex(where: mine) { current = i }
+            else { var n = Nest(base: it); draw(&n); nests.append(n); current = nests.count - 1 }
         }
-        var n = Nest(base: it); draw(&n); nests[q] = n
-        return n
+        nests[current].now = it == nests[current].base ? 0 : nests[current].cards.firstIndex(of: it).map { $0 + 1 } ?? -1
+        return nests[current]
     }
-    private func again(_ f: (inout Nest) -> Void = { _ in }) { var n = nest(); f(&n); draw(&n); nests[pattern()] = n }
+    private func again(_ f: (inout Nest) -> Void = { _ in }) { var n = nest(); f(&n); draw(&n); nests[current] = n }
+    /// Des versions bâties ailleurs : elles restent de la famille quand le morceau les affiche.
+    func adopt(_ v: ArraySlice<Pattern>, _ base: Pattern) { if let i = nests.lastIndex(where: { $0.base == base }) { nests[i].known += v } }
     func choose(_ i: Int) { let c = cards; if c.indices.contains(i), !c[0].isEmpty { put(c[i]); tell(i == 0 ? "L'original est revenu dans le motif \(pattern() + 1)" : "Variation \(i), dans le motif \(pattern() + 1) · ⌘Z ou L'ORIGINAL pour revenir") } }
     func step(_ d: Int) { let n = cards.count; choose((max(0, now) + d + n) % n) }
 
     func down(_ q: CGPoint) {
         switch at(q) {
+        case .plus(let i): let c = cards; if c.indices.contains(i), !c[0].isEmpty { add(c[i], c[0]) }
         case .card(let i): choose(i)
+        case .song: openSong()
+        case .part: if let i = part(q) { go(i) }
+        case .build: build(nest().base, tracks)
         case .dose(let i): dose = i; again()
         case .track(let t): tracks.formSymmetricDifference([t]); again()
         case .fresh: again { $0.roll += 1 }
@@ -162,20 +182,28 @@ final class VaryPanel {
         }
     }
 
+    /// Une variation à l'essai dans un motif que le morceau joue, et l'original nulle part ailleurs.
+    private var onSong: Bool { let p = project(), q = pattern(); return p.song.parts.contains { $0.pattern == q } && !p.patterns.contains(nests[current].base) }
     private func hint(_ n: Nest) -> String {
         if n.base.isEmpty { return "Le motif \(pattern() + 1) est vide : pose des pas, ou charge un motif, puis reviens" }
         switch hovered {
+        case .plus(let i): return i < n.cards.count + 1 ? "Pose " + (i == 0 ? "l'original" : "la variation \(i)") + " à la suite du morceau, pour quatre mesures" : ""
+        case .song: return "Ouvre le morceau : les tours, les pistes muettes, l'ordre des parties"
+        case .part: return "Clic : partir de cette partie, ou y aller à la mesure suivante · clic droit : dupliquer, retirer"
+        case .build: return "Compose un morceau entier avec l'original et trois variations : entrée, thème, pause, retour, fin · encore : un autre"
         case .card(0): return "Ton motif, tel qu'il était : il reste là tant que tu ne retouches pas les pas à la main"
         case .card(let i): return i < n.cards.count + 1 ? "Clic : l'entendre à la place du motif \(pattern() + 1) · en orange ce qui change, un point creux là où un coup est parti" : ""
         case .dose(let i): return ["Une retouche ou deux, sur quelques pistes", "La plupart des pistes bougent un peu", "Toutes les pistes, et la moitié de leurs coups : un cousin plutôt qu'un frère"][i]
         case .track(let t): return "Piste \(t + 1) : " + (tracks.contains(t) ? "elle varie · clic : la laisser telle quelle" : "elle reste telle quelle · clic : la faire varier")
         case .fresh: return "Sept autres variations du même original"
         case .aside: return "Met la variation dans le prochain motif vide, et l'original revient ici : A et A′, pour le morceau"
+        case nil where n.now != 0 && onSong: return "Le morceau joue ce motif, donc cette variation · L'ORIGINAL la retire, + la pose à part"
         case nil: return "Les temps forts et la gamme tiennent ; les sons ne changent pas · ⌘↓ ⌘↑ : suivante, précédente"
         }
     }
 
     func draw(_ st: tr_state_t) {
+        playing = Int(st.song)
         let n = nest(), p = project(), ink = Ink.c(0xF2F2F2), soft = Ink.c(0xF2F2F2, 0.5), all = [n.base] + n.cards
         Ink.text("VARIATIONS · MOTIF \(pattern() + 1)", 11, Ink.orange, bold: true, kern: 1).draw(at: CGPoint(x: 14, y: 7))
         func chip(_ s: Spot, _ t: String, _ on: Bool) {
@@ -192,8 +220,11 @@ final class VaryPanel {
             if here { Ink.orange.setStroke(); let o = Ink.round(b.insetBy(dx: 0.75, dy: 0.75), 5); o.lineWidth = 1.5; o.stroke() }
             Ink.text(i == 0 ? "L'ORIGINAL" : "VARIATION \(i)", 9, here ? Ink.orange : ink, bold: true, kern: 0.5).draw(at: CGPoint(x: b.minX + 8, y: b.minY + 5))
             let changed = (0..<trackCount).filter { all[i].lanes[$0] != n.base.lanes[$0] }
-            if i > 0 { let t = Ink.text(changed.map { "\($0 + 1)" }.joined(separator: " "), 8.5, soft, bold: true); t.draw(at: CGPoint(x: b.maxX - 8 - t.size().width, y: b.minY + 5)) }
-            let roll = CGRect(x: b.minX + 8, y: b.minY + 20, width: b.width - 16, height: 59), cols = CGFloat(max(16, n.base.longest)), w = roll.width / cols, h = roll.height / CGFloat(trackCount)
+            if i > 0 { let t = Ink.text(changed.map { "\($0 + 1)" }.joined(), 8.5, soft, bold: true, kern: 1.5); t.draw(at: CGPoint(x: b.maxX - 27 - t.size().width, y: b.minY + 5)) }
+            let plus = Self.box(.plus(i)), hot = hovered == .plus(i)
+            (hot ? Ink.orange : Ink.c(0x2E2E2E)).setFill(); Ink.round(plus, 3.5).fill()
+            Ink.center(Ink.text("+", 11, hot ? Ink.black : ink, bold: true), plus.midX, plus.midY - 0.5)
+            let roll = CGRect(x: b.minX + 8, y: b.minY + 20, width: b.width - 16, height: 48), cols = CGFloat(max(16, n.base.longest)), w = roll.width / cols, h = roll.height / CGFloat(trackCount)
             for k in 1..<4 { Ink.c(0x262626).setFill(); CGRect(x: roll.minX + roll.width * CGFloat(k) / 4, y: roll.minY, width: 1, height: roll.height).fill() }
             for t in 0..<trackCount {
                 let l = all[i].lanes[t], o = n.base.lanes[t], y = roll.minY + CGFloat(t) * h
@@ -201,11 +232,11 @@ final class VaryPanel {
                 // une piste plus courte se répète, en retrait, comme elle s'entend
                 for c in 0..<Int(cols) where l.steps[c % l.length].on || o.steps[c % l.length].on {
                     let s = c % l.length, echo: CGFloat = c < l.length ? 1 : 0.38, it = l.steps[s], new = it != o.steps[s], x = roll.minX + CGFloat(c) * w
-                    guard it.on else { guard c < l.length else { continue }; Ink.c(0x8A4A1C).setStroke(); let r = NSBezierPath(rect: CGRect(x: x + 0.5, y: y + 2.5, width: max(1.5, min(3, w - 1)), height: 2)); r.lineWidth = 0.7; r.stroke(); continue }
-                    let up = CGFloat(it.note - low) / CGFloat(span) * 3, lit = here && st.playing && steps[t] == c
+                    guard it.on else { guard c < l.length else { continue }; Ink.c(0x8A4A1C).setStroke(); let r = NSBezierPath(rect: CGRect(x: x + 0.5, y: y + 2.5, width: max(1.5, min(3, w - 1)), height: 1.6)); r.lineWidth = 0.7; r.stroke(); continue }
+                    let up = CGFloat(it.note - low) / CGFloat(span) * 2.4, lit = here && st.playing && steps[t] == c
                     (lit ? Ink.c(0xFFFFFF) : new ? Ink.c(0xF97316, echo) : Ink.c(0xE8E4DC, (0.35 + 0.5 * CGFloat(it.vel) / 127) * echo)).setFill()
                     let long = max(1, min(min(CGFloat(l.length - s), cols - CGFloat(c)), CGFloat(it.len) / 8))
-                    CGRect(x: x, y: y + 4 - up, width: max(1.3, long * w - (w > 3 ? 1.5 : 0.5)), height: 2.6).fill()
+                    CGRect(x: x, y: y + 3.2 - up, width: max(1.3, long * w - (w > 3 ? 1.5 : 0.5)), height: 2.4).fill()
                 }
             }
         }
@@ -214,6 +245,18 @@ final class VaryPanel {
             (hovered == .track(t) ? Ink.c(0x3A3A3A) : on ? Ink.c(0x2A2A2A) : Ink.c(0x161616)).setFill(); Ink.round(b, 4).fill()
             (on && !empty ? Ink.orange : Ink.c(0x4A4540)).setFill(); NSBezierPath(ovalIn: CGRect(x: b.minX + 7, y: b.midY - 3, width: 6, height: 6)).fill()
             Ink.text("\(t + 1) " + EngineInfo.all[Int(p.sounds[t][P.engine])].short, 9.5, Ink.c(0xF2F2F2, on && !empty ? 1 : 0.35), bold: true).draw(at: CGPoint(x: b.minX + 18, y: b.midY - 6))
+        }
+        // le morceau, en petits tickets
+        for (s, t) in [(Spot.song, "MORCEAU"), (.build, "BÂTIR LE MORCEAU")] { let b = Self.box(s); (hovered == s ? Ink.c(0x3A3A3A) : Ink.c(0x2E2E2E)).setFill(); Ink.round(b, 4).fill(); Ink.center(Ink.text(t, 10, s == .song && p.song.on ? Ink.orange : ink, bold: true, kern: 0.3), b.midX, b.midY) }
+        let parts = p.song.parts, from = first
+        if parts.isEmpty { Ink.text("+ sur une carte la pose ici, à la suite des autres", 9.5, Ink.c(0xF2F2F2, 0.35)).draw(at: CGPoint(x: 96, y: 218)) }
+        for k in 0..<Self.chips where k + from < parts.count {
+            let i = k + from, it = parts[i], b = Self.box(.part(k)), lit = playing == i
+            (lit ? Ink.orange : hovered == .part(k) ? Ink.c(0xFFFFFF) : Ink.paper).setFill(); Ink.round(b, 4).fill()
+            Ink.center(Ink.text("\(it.pattern + 1)", 13, Ink.black, bold: true), b.minX + 11, b.minY + 11)
+            Ink.center(Ink.text("×\(it.turns)", 8.5, Ink.black, bold: true), b.minX + 27, b.minY + 11.5)
+            for t in 0..<trackCount { Ink.black.withAlphaComponent(it.mutes.contains(t) || p.patterns[it.pattern].lanes[t].isEmpty ? 0.15 : 1).setFill(); CGRect(x: b.minX + 4 + CGFloat(t) * 3.8, y: b.maxY - 9, width: 2.8, height: 5).fill() }
+            if i == from, from > 0 { Ink.orange.setFill(); CGRect(x: b.minX - 3.5, y: b.minY + 4, width: 1.5, height: b.height - 8).fill() }
         }
         Ink.text(hint(n), 9.5, soft).draw(at: CGPoint(x: 14, y: 246))
     }
