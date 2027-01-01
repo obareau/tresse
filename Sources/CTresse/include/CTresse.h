@@ -29,6 +29,7 @@ enum {
     TR_CRUSH,                                               // BROYER : moins de bits et moins d'échantillons
     TR_STUTTER,                                             // BÉGAYER : 0 rien ; sinon la taille du morceau répété, tr_stutter_steps
     TR_BEATS,                                               // un WAV CALÉ : les temps que dure le fichier entier, sans changer de hauteur ; 0 : à sa vitesse
+    TR_GRAIN,                                               // un WAV en GRAIN : 0 non, 1 le temps avance, 2 il est figé
     TR_PARAMS
 };
 enum { TR_TEMPO, TR_SWING, TR_DLY_TIME, TR_DLY_FEED, TR_ROOM, TR_PUMP, TR_SATUR, TR_VOLUME, TR_MACRO, TR_GLOBALS };
@@ -50,6 +51,19 @@ extern const int tr_wav_cuts[TR_WAV_CUTS];                  // 1, 2, 4, 8, 16, 3
 bool tr_wav(int track, const float *mono, uint32_t frames);
 /// Où en est la lecture, de 0 à 1 dans le fichier ; -1 : il se tait.
 float tr_wav_head(int track);
+/// En GRAIN, le WAV devient un nuage de petits morceaux. HARMONICS les disperse, et au-delà de la moitié en envoie à l'octave ; TIMBRE : leur taille ;
+/// MORPH : l'endroit, qu'on peut promener quand le temps est figé ; OUT → AUX : combien se jouent à l'envers.
+enum { TR_SPECKS = 8 };
+/// Où sont les grains qui sonnent, de 0 à 1 dans le fichier ; -1 : personne.
+void tr_wav_specks(int track, float *out);
+
+/// L'heure de la lecture : `pos`, en pas depuis PLAY, s'entend à `host` ; une mesure commence tous les 16 pas après `start`. `step` : la durée d'un pas.
+typedef struct { bool playing; double host, pos, start, step; } tr_clock;
+tr_clock tr_clock_now(void);
+// Ce qui entre par la carte son, d'un fil à l'autre. `host` : l'heure du premier échantillon.
+bool tr_in_push(const float *mono, uint32_t frames, double host);      // le fil audio de l'entrée
+uint32_t tr_in_pull(float *out, uint32_t most, double *host);           // un bloc à la fois ; 0 : rien de plus
+void tr_in_clear(void);                                     // quand l'entrée est arrêtée
 
 /// À appeler une fois avant tout, ou pour repartir de zéro quand rien ne joue.
 void tr_boot(void);

@@ -25,7 +25,7 @@ enum Presets {
     private static let HT = P.fmAmt, TI = P.timbreAmt, MO = P.morphAmt, AUX = P.aux, FI = P.filter, DR = P.drive, EC = P.delay, RV = P.reverb, HO = P.hold, GL = P.glide,
                        LR = P.lfoRate, LA = P.lfoAmt, LD = P.lfoDest, LS = P.lfoShape, R2 = P.lfo2Rate, A2 = P.lfo2Amt, D2 = P.lfo2Dest, S2 = P.lfo2Shape, CR = P.crush, BG = P.stutter
 
-    static let families: [Family] = plaits + [Family(name: "WAV", presets: sliced + locked)]
+    static let families: [Family] = plaits + [Family(name: "WAV", presets: sliced + locked + clouds)]
     private static let plaits: [Family] = [
         Family(name: "KICKS", presets: [
             p("ROND", 21, 31, 0.12, 0.35, 0.42), p("PROFOND", 21, 28, 0.1, 0.25, 0.62), p("SEC", 21, 34, 0.25, 0.55, 0.22), p("CLUB", 21, 31, 0.3, 0.5, 0.4, 0.5, 0.5, [DR: 0.2]),
@@ -218,6 +218,14 @@ enum Presets {
         sync("BRISÉE LENTE", "BOUCLE BRISÉE", 8, [FI: -0.1, RV: 0.15]), sync("DROITE GRAVE", "BOUCLE DROITE", 4, [P.tune: -7, DR: 0.2]), sync("USINE AIGUË", "BOUCLE D'USINE", 4, [P.tune: 7, FI: 0.2, CR: 0.2]), sync("ROBOT TRAÎNANT", "PHRASE DE ROBOT", 24, [P.tune: -5, RV: 0.3]),
         sync("PIANO SANS FIN", "PIANO", 64, [RV: 0.5, FI: -0.1], 0.8), sync("CHŒUR SANS FIN", "CHŒUR", 64, [RV: 0.5], from: 0.1, 0.8), sync("CLOCHE SANS FIN", "CLOCHE", 64, [RV: 0.5, P.tune: -12], 0.8), sync("MORCEAU NOYÉ", "MORCEAU ENTIER", 128, [RV: 0.6, FI: -0.25], 0.8),
         sync("TÔLE SANS FIN", "PLUIE DE TÔLE", 48, [RV: 0.4, P.tune: -12], 0.8), sync("PIANO À REBOURS", "PIANO", 8, [AUX: 1, RV: 0.3]),
+    ]
+    /// Les mêmes, en GRAIN : le temps avance (1) ou il est figé (2) ; puis l'endroit, la taille, la dispersion.
+    private static func cloud(_ name: String, _ file: String, _ mode: Float, _ place: Float, _ size: Float, _ spread: Float, _ more: [Int: Float] = [:], _ d: Float = 0.7) -> Preset { w(name, file, false, place, size, d, [HO: 1, P.grain: mode, P.harm: spread].merging(more) { $1 }) }
+    private static let clouds: [Preset] = [
+        cloud("CHŒUR EN NUAGE", "CHŒUR", 2, 0.35, 0.75, 0.12, [RV: 0.5, LR: -1, LA: 0.3, LD: 1]), cloud("CHŒUR D'OCTAVES", "CHŒUR", 2, 0.4, 0.7, 0.8, [RV: 0.6]), cloud("VENT À REBOURS", "CHŒUR", 2, 0.5, 0.8, 0.5, [P.tune: -12, AUX: 1, RV: 0.5], 0.8), cloud("PIANO GELÉ", "PIANO", 2, 0.06, 0.8, 0.05, [RV: 0.4]),
+        cloud("PIANO EN PLUIE", "PIANO", 1, 0, 0.35, 0.5, [P.beats: 16, RV: 0.4, EC: 0.25]), cloud("CLOCHE FIGÉE", "CLOCHE", 2, 0.05, 0.85, 0.06, [RV: 0.5]), cloud("POUSSIÈRE DE CLOCHE", "CLOCHE", 2, 0.12, 0.2, 0.62, [RV: 0.5, EC: 0.3]), cloud("CORDE FILÉE", "CORDE", 2, 0.12, 0.7, 0.08, [RV: 0.3]),
+        cloud("BASSE GELÉE", "BASSE", 2, 0.3, 0.6, 0.06, [FI: -0.1]), cloud("ROBOT BÈGUE", "PHRASE DE ROBOT", 2, 0.1, 0.3, 0.02, [LR: 6, LA: 0.8, LD: 1, LS: 5]), cloud("ROBOT EN CENDRES", "PHRASE DE ROBOT", 1, 0, 0.3, 0.45, [P.beats: 16, RV: 0.4, DR: 0.2]), cloud("TÔLE EN NUAGE", "PLUIE DE TÔLE", 2, 0.4, 0.5, 0.55, [P.tune: -12, RV: 0.5]),
+        cloud("GRAVIER", "BOUCLE BRISÉE", 1, 0, 0.25, 0.22, [P.beats: 4]), cloud("BATTERIE GELÉE", "BOUCLE BRISÉE", 2, 0.02, 0.12, 0.02, [DR: 0.3, LR: 5, LA: 0.9, LD: 1, LS: 5]), cloud("USINE EN MIETTES", "BOUCLE D'USINE", 1, 0, 0.15, 0.4, [P.beats: 4, CR: 0.3]), cloud("MORCEAU ÉVANOUI", "MORCEAU ENTIER", 1, 0, 0.9, 0.3, [P.beats: 64, RV: 0.6, FI: -0.2]),
     ]
     /// Ce que visent les niveaux d'une famille : une crête pour ce qui frappe, un corps pour ce qui dure.
     static func target(_ family: String) -> (peak: Float?, body: Float) {

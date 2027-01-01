@@ -58,7 +58,7 @@ enum SelfTest {
     private static func hits(_ t: Int) -> Int { let h = tr_state().hits; return withUnsafeBytes(of: h) { Int($0.bindMemory(to: UInt32.self)[t]) } }
 
     static func run() -> Int32 {
-        engines(); timing(); sequence(); live(); files(); wavs(); synced(); demo()
+        engines(); timing(); sequence(); live(); files(); wavs(); synced(); grains(); intake(); demo()
         print(bad == 0 ? "\nTOUT EST BON" : "\n\(bad) ÉCHEC(S)")
         return bad == 0 ? 0 : 1
     }
@@ -110,7 +110,8 @@ enum SelfTest {
             for i in 0..<16 { let a = i * 6000 + 700; if abs(rate(v[a..<(a + 4400)]) / tones[15 - i] - 1) > 0.01 { wrong.append(i + 1) } }
             check(wrong.isEmpty, "seize pas, seize tranches dans l'ordre demandé \(wrong)")
             // l'envers est l'endroit retourné
-            let noise = try Waves.take(sound("bruit.wav", [{ let n = (0..<48_024).map { _ in Float.random(in: -0.7...0.7) }; return (0..<48_000).map { n[$0..<($0 + 24)].reduce(0, +) / 6 } }()])).wave
+            let noise = try Waves.take(sound("bruit.wav", [{ var seed: UInt32 = 2027; let n = (0..<48_024).map { _ -> Float in seed = seed &* 1_664_525 &+ 1_013_904_223; return Float(seed >> 8) / 16_777_216 * 1.4 - 0.7 };      // toujours le même bruit
+                return (0..<48_000).map { n[$0..<($0 + 24)].reduce(0, +) / 6 } }()])).wave
             put(noise, [P.harm: Waves.harm(4), P.morph: 0.4]); let a = play(60, 0.3); put(noise, [P.harm: Waves.harm(4), P.morph: 0.4, P.aux: 1]); _ = render(0.5); let b = play(60, 0.3)
             let fa = a.firstIndex { abs($0) > 1e-4 } ?? 0, fb = b.firstIndex { abs($0) > 1e-4 } ?? 0; var best = 0.0
             for d in -60...60 { var xy = 0.0, xx = 0.0, yy = 0.0; for i in 2000..<10_000 { let x = Double(a[fa + i]), y = Double(b[fb + 11_999 - i + d]); xy += x * y; xx += x * x; yy += y * y }; best = max(best, xy / (xx * yy).squareRoot()) }
@@ -205,6 +206,72 @@ enum SelfTest {
             tr_boot(); for t in 0..<8 { _ = tr_wav(Int32(t), choir.data, UInt32(choir.data.count)); set(t, [P.engine: 24, P.harm: 0, P.timbre: 1, P.morph: 0, P.decay: 1, P.hold: 1, P.chord: 2, P.beats: 16]) }; _ = render(0.1); for t in 0..<8 { _ = tr_note(Int32(t), 60, 100) }; _ = render(0.5)
             var worst = 0.0, sum = 0.0; for _ in 0..<400 { let t = CACurrentMediaTime(); _ = render(512.0 / 48_000); let x = CACurrentMediaTime() - t; worst = max(worst, x); sum += x }; check(sum / 400 < 0.0053, String(format: "trente-deux voix calées : %.0f %% du temps en moyenne, %.0f %% au pire", sum / 400 / 0.010667 * 100, worst / 0.010667 * 100))
         } catch { check(false, "les WAV calés : \(error)") }
+    }
+
+    private static func grains() {
+        print("— le grain")
+        func put(_ w: Wave, _ more: [Int: Float] = [:]) { tr_boot(); _ = tr_wav(0, w.data, UInt32(w.data.count)); set(0, [P.engine: 24, P.harm: 0.05, P.timbre: 0.6, P.morph: 0.3, P.decay: 0.5, P.hold: 1, P.grain: 2, P.trim: w.trim].merging(more) { $1 }); _ = render(0.1) }
+        func hold(_ n: Int, _ s: Double) -> [Float] { _ = tr_note(0, Int32(n), 110); let v = render(s).0; _ = tr_note(0, Int32(n), 0); return v }
+        func jump(_ v: ArraySlice<Float>) -> Float { zip(v, v.dropFirst()).reduce(0) { max($0, abs($1.1 - $1.0)) } }
+        do {
+            var steps = [Float](); let tones = (0..<4).map { 220.0 * pow(2, Double($0) * 7 / 12) }; for f in tones { steps += sine(f, 24_000) }; let g = try Waves.take(sound("quatre.wav", [steps])).wave
+            var ok = true, line = ""; put(g, [P.grain: 0, P.timbre: 1, P.morph: 0]); let plain = hold(60, 0.4), loud = rms(plain[4800...]), calm = jump(plain[4800...])
+            for (i, f) in tones.enumerated() { put(g, [P.morph: (Float(i) + 0.5) / 4, P.harm: 0]); let v = hold(60, 4), a = v[9600...]
+                // les grains ne sont pas en phase : on compte les passages à zéro
+                let p = rate(a), parts = stride(from: 9600, to: v.count - 9600, by: 9600).map { rms(v[$0..<($0 + 9600)]) }; line += String(format: " %.0f", p); ok = ok && abs(p / f - 1) < 0.06 && parts.min()! > 0.25 * loud && parts.max()! < 2 * loud && jump(a) < 8 * calm }
+            check(ok, "figé, il tient la note de l'endroit choisi, aussi longtemps qu'on veut :" + line)
+            put(g, [P.morph: 0.12, P.harm: 0]); _ = tr_note(0, 60, 110); _ = render(0.5); set(0, [P.morph: 0.9]); _ = render(0.8); let late = rate(render(1).0[...]); check(abs(late / tones[3] - 1) < 0.06, String(format: "MORPH promène le nuage pendant la note (%.0f Hz)", late))
+            put(g, [P.harm: 0, P.morph: 0.1]); let up = rate(hold(72, 2)[9600...]); check(abs(up / 440 - 1) < 0.06, String(format: "la note le transpose (%.0f Hz)", up))
+            // le temps avance : au rythme du fichier, ou CALÉ
+            for (beats, long) in [(Float(0), 2.0), (8, 4)] { put(g, [P.grain: 1, P.morph: 0, P.harm: 0, P.timbre: 0.3, P.hold: 0, P.decay: 1, P.beats: beats]); let v = hold(60, 5), end = Double(v.lastIndex { abs($0) > 2e-3 } ?? 0) / 48_000; let n = Int(long * 48_000 / 4); ok = true
+                for i in 0..<4 { ok = ok && abs(rate(v[(i * n + n / 3)..<(i * n + n * 3 / 4)]) / tones[i] - 1) < 0.08 }; check(ok && abs(end - long) < 0.1, String(format: beats == 0 ? "AVANCE : il traverse le fichier en deux secondes (%.2f)" : "CALÉ sur huit temps : en quatre secondes, à la même hauteur (%.2f)", end)) }
+            // dispersion, envers, tailles
+            put(g, [P.harm: 1, P.timbre: 0.2]); let wide = hold(60, 3); put(g, [P.harm: 0, P.timbre: 0.2]); let tight = hold(60, 3)
+            func spread(_ v: [Float]) -> Int { Set(stride(from: 9600, to: v.count - 2400, by: 2400).map { Int(12 * log2(max(50, rate(v[$0..<($0 + 2400)])) / 220)) }).count }; check(spread(wide) > spread(tight) + 3, "DISPERSION : il pioche partout (\(spread(tight)) hauteurs, puis \(spread(wide)))")
+            line = ""; ok = true; for t in [Float(0), 0.25, 0.5, 0.75, 1] { for a in [Float(0), 1] { put(g, [P.timbre: t, P.aux: a, P.harm: 0.3]); let v = hold(60, 2), b = rms(v[9600...]); line += String(format: " %.2f", b / loud); ok = ok && b > 0.25 * loud && b < 2.2 * loud && v.allSatisfy { $0.isFinite && abs($0) < 1 } } }; check(ok, "de 10 à 600 ms, à l'endroit et à l'envers :" + line)
+            put(g); _ = hold(60, 1); _ = render(2); check(rms(render(0.5).0[...]) < 1e-3, "la note lâchée, il se tait")
+            put(g, [P.hold: 0]); let v = hold(60, 3); check(rms(v[0..<4800]) > 5 * rms(v[120_000...]) && peak(v[0..<720]) > 0.1 * peak(v[...]), "sans TENUE, il part franc et s'éteint")
+            put(g); _ = tr_play(true); func lap() -> [Float] { tr_boot(); _ = tr_wav(0, g.data, UInt32(g.data.count)); set(0, [P.engine: 24, P.harm: 0.5, P.timbre: 0.4, P.morph: 0.3, P.grain: 2, P.hold: 1]); var s = Step(on: true, note: 60); s.len = 32; _ = tr_set_step(0, 0, 0, s.c); _ = tr_set_step(0, 0, 8, s.c); _ = render(0.1); _ = tr_play(true); return render(3).0 }; let one = lap(); check(one == lap() && one[..<40_000] != one[48_000..<88_000], "le hasard est le même à chaque PLAY, mais pas d'une note à l'autre")
+            put(try Waves.take(sound("longue note.wav", [sine(220, 192_000)])).wave); _ = tr_note(0, 60, 110); var all = [Float]();   // une note continue : le fichier n'a aucun clic à lui
+             for i in 0..<30 { set(0, [P.grain: Float(i % 3), P.beats: i % 2 == 0 ? 0 : 4]); all += render(0.06).0 }; check(all.allSatisfy { $0.isFinite && abs($0) < 1 } && jump(all[...]) < 12 * calm, String(format: "passer de l'un à l'autre en jouant ne claque pas (%.1f)", jump(all[...]) / calm))
+            put(try Waves.take(sound("court.wav", [sine(300, 700)])).wave, [P.timbre: 1, P.harm: 1, P.tune: 24]); check(hold(100, 1).allSatisfy { $0.isFinite && abs($0) < 1 }, "un WAV minuscule ne casse rien")
+            var p = Project(); p.sounds[1][P.engine] = 24; p.sounds[1][P.harm] = 0.9; p.sounds[1][P.grain] = 2; p.scale = Scale(on: true, root: 9, mode: 0); let d = try p.encoded(); check(try Project(data: d).sounds == p.sounds && String(decoding: d, as: UTF8.self).contains("\"version\" : 4") && p.scaled(1) && Waves.cuts(p.sounds[1]) == 1, "gardé dans le projet ; la gamme l'accorde, et il n'a pas de tranches")
+            let choir = Waves.get("tresse:CHŒUR")!; tr_boot(); for t in 0..<8 { _ = tr_wav(Int32(t), choir.data, UInt32(choir.data.count)); set(t, [P.engine: 24, P.harm: 0.3, P.timbre: 0.7, P.morph: 0.3, P.hold: 1, P.chord: 2, P.grain: 2]) }; _ = render(0.1); for t in 0..<8 { _ = tr_note(Int32(t), 60, 100) }; _ = render(0.5)
+            let t0 = CACurrentMediaTime(); _ = render(4); let cost = (CACurrentMediaTime() - t0) / 4; check(cost < 0.5, String(format: "trente-deux nuages : %.0f %% du temps", cost * 100))
+        } catch { check(false, "le grain : \(error)") }
+    }
+
+    private static func intake() {
+        print("— l'entrée")
+        for d in Device.inputs() { check(d.voices > 0 && d.rate > 0 && d.delay() >= 0, "\(d.name) : \(d.voices) voie(s), \(Int(d.rate)) Hz, \(d.delay()) échantillons de retard") }
+        // ce que joue Tresse revient par l'entrée, à l'heure où on l'entend : la prise doit tomber sur la mesure
+        func run(rate: Double, late: Double = 0, bars: Int, shift: Int = 0, setup: () -> Void, _ script: (Intake, Int) -> Void, ticks: Int, play: Bool = true) -> ([Float], Int, [String]) {
+            let n = Intake(); var got: ([Float], Int) = ([], -1), said: [String] = []
+            tr_boot(); setup(); _ = render(0.1); n.pretend(rate: rate, second: 48_000); n.pick = .init(uid: "essai", voice: 1); n.shift = shift; n.bars = bars; n.done = { got = ($0, $1) }; n.failed = { said.append($0) }
+            var host = 4800.0, wait = [Float](), sent = 0.0
+            for i in 0..<ticks {
+                script(n, i); var v = [Float](repeating: 0, count: 800), r = v; tr_render(&v, &r, 800)
+                if rate == 48_000 { _ = tr_in_push(v, 800, host + late) } else { wait += v; let want = Int((Double(i + 1) * 800 * rate / 48_000).rounded(.down)) - Int(sent); let x = (0..<want).map { k -> Float in let q = (sent + Double(k)) * 48_000 / rate, j = Int(q), f = Float(q - Double(j)); return j + 1 < wait.count ? wait[j] * (1 - f) + wait[j + 1] * f : wait.last! }; _ = tr_in_push(x, UInt32(x.count), 4800 + sent * 48_000 / rate + late); sent += Double(want) }
+                host += 800; n.tick()
+            }
+            n.shift = 0; UserDefaults.standard.removeObject(forKey: "entree"); UserDefaults.standard.removeObject(forKey: "entree-calage essai"); return (got.0, got.1, said)
+        }
+        let was = UserDefaults.standard.dictionary(forKey: "entree")
+        func kicks() { set(0, [P.engine: 21, P.decay: 0.3]); for i in 0..<4 { _ = tr_set_step(0, 0, Int32(i * 4), Step(on: true, note: 36).c) }; _ = tr_set_global(Int32(G.tempo), 117) }
+        func first(_ v: [Float]) -> Int { v.firstIndex { abs($0) > 0.02 } ?? -1 }
+        let bar = Int((240.0 / 117 * 48_000).rounded())
+        for (r, b) in [(48_000.0, 1), (44_100, 2), (96_000, 1)] {
+            let g = run(rate: r, bars: b, setup: kicks, { n, i in if i == 5 { _ = tr_play(true) }; if i == 40 { n.press() } }, ticks: 520)
+            check(abs(g.0.count - bar * b) <= 1 && g.1 == b * 4 && (0..<120).contains(first(g.0)) && strikes(g.0).count >= 4 * b - 1, "\(Int(r)) Hz, \(b) mesure(s) : \(g.0.count) échantillons pour \(bar * b), le premier coup à \(first(g.0)) \(g.2)")
+        }
+        let moved = run(rate: 48_000, late: 960, bars: 1, shift: 20, setup: kicks, { n, i in if i == 5 { _ = tr_play(true) }; if i == 40 { n.press() } }, ticks: 400); check((0..<120).contains(first(moved.0)), "une carte en retard de 20 ms : le calage la rattrape (\(first(moved.0)))")
+        let free = run(rate: 48_000, bars: 0, setup: kicks, { n, i in if i == 5 { _ = tr_play(true) }; if i == 40 || i == 300 { n.press() } }, ticks: 600); check(free.1 == 8 && abs(free.0.count - 2 * bar) <= 1, "LIBRE : le second clic finit la mesure en cours (\(free.1) temps)")
+        let still = run(rate: 48_000, bars: 1, setup: kicks, { n, i in if i == 5 { n.press() }; if i == 60 { _ = tr_note(0, 36, 110) } }, ticks: 300); check(still.1 == 4 && abs(still.0.count - bar) <= 1 && (100..<400).contains(first(still.0)), "à l'arrêt : il attend le premier son (\(first(still.0)))")
+        let early = run(rate: 48_000, bars: 1, setup: kicks, { n, i in if i == 5 { n.press() }; if i == 30 { _ = tr_play(true) } }, ticks: 300); check(early.1 == 4 && (0..<120).contains(first(early.0)), "PRENDRE puis PLAY : dès la première mesure")
+        let cut = run(rate: 48_000, bars: 4, setup: kicks, { n, i in if i == 5 { _ = tr_play(true); n.press() }; if i == 320 { _ = tr_play(false) } }, ticks: 500); check(cut.1 == 8 && abs(cut.0.count - 2 * bar) <= 1, "STOP en route : les mesures finies restent (\(cut.1) temps)")
+        let none = run(rate: 48_000, bars: 1, setup: {}, { n, i in if i == 5 { _ = tr_play(true); n.press() } }, ticks: 400); check(none.1 == -1 && none.2.count == 1, "une entrée muette : il le dit, et ne pose rien \(none.2)")
+        let off = run(rate: 48_000, bars: 4, setup: kicks, { n, i in if i == 5 { _ = tr_play(true); n.press() }; if i == 200 { n.press() } }, ticks: 800); check(off.1 == -1 && off.2.isEmpty, "un second clic annule")
+        if let w = was { UserDefaults.standard.set(w, forKey: "entree") }
     }
 
     private static func engines() {
@@ -845,7 +912,7 @@ enum SelfTest {
             m.tick(); _ = render(1.1); m.toggleLfoPanel(); m.tick(); m.tick()
         }
         if CommandLine.arguments.contains("--wav") {
-            _ = tr_play(false); _ = tr_pattern(2, 2); _ = render(0.05); m.tick(); m.loadMotif(Motifs.sampled[CommandLine.arguments.contains("--vide") ? 1 : CommandLine.arguments.contains("--cale") ? 11 : 2]); m.track(CommandLine.arguments.contains("--vide") ? 4 : 3); m.tick(); m.toggleWavPanel(); _ = render(0.05); _ = tr_play(true); _ = render(1.02); m.tick(); m.tick()
+            _ = tr_play(false); _ = tr_pattern(2, 2); _ = render(0.05); m.tick(); m.loadMotif(Motifs.sampled[CommandLine.arguments.contains("--vide") ? 1 : CommandLine.arguments.contains("--cale") ? 11 : CommandLine.arguments.contains("--grain") ? 18 : 2]); m.track(CommandLine.arguments.contains("--vide") ? 4 : CommandLine.arguments.contains("--grain") ? 6 : 3); m.tick(); m.toggleWavPanel(); _ = render(0.05); _ = tr_play(true); _ = render(1.02); m.tick(); m.tick()
         }
         if CommandLine.arguments.contains("--gamme") { m.track(5); store.edit { $0.scale = Scale(on: true, root: 9, mode: 9, free: [7]) }; m.tick(); _ = render(0.1); m.toggleScalePanel(); m.tick(); _ = render(0.08); m.tick(); m.tick() }
         if CommandLine.arguments.contains("--liaisons") {
@@ -1394,6 +1461,14 @@ enum SelfTest {
             tap(.half); tap(.half); tap(.half); tap(.half); check(sound(4)[P.beats] == 1, "÷2 s'arrête à un temps"); store.undo.undo(); check(sound(4)[P.beats] == 2, "⌘Z"); tap(.sync); check(sound(4)[P.beats] == 0, "CALÉ de nouveau : à sa vitesse"); tap(.half); check(sound(4)[P.beats] == 2, "÷2 cale aussi")
             m.lay(Waves.url("tresse:PIANO")!, on: 4); go(); check(sound(4)[P.beats] == 8, "un autre WAV sur une piste calée : calé, sur ses temps à lui"); m.lay(file, on: 4); go(); tap(.sync); tap(.tempo)
             check(Set(WavPanel.spots).count == WavPanel.spots.count && !WavPanel.spots.contains { a in WavPanel.spots.contains { $0 != a && WavPanel.box($0).intersects(WavPanel.box(a)) } }, "aucune touche de l'écran n'en recouvre une autre")
+            // GRAIN
+            tap(.grain); check(sound(4)[P.grain] == 2 && sound(4)[P.hold] == 1 && b.wav.shown.contains(.freeze) && !b.wav.shown.contains(.sow(0)), "GRAIN : un nuage figé, et ses deux touches"); tap(.flow); check(sound(4)[P.grain] == 1, "AVANCE"); tap(.freeze); tap(.wave, 0.6); check(abs(sound(4)[P.morph] - 0.6) < 0.01, "FIGÉ : l'endroit suit la souris")
+            check(Set(b.wav.shown).count == b.wav.shown.count && !b.wav.shown.contains { a in b.wav.shown.contains { $0 != a && WavPanel.box($0).intersects(WavPanel.box(a)) } }, "là non plus, rien ne se recouvre"); tap(.cut(3)); check(sound(4)[P.grain] == 0 && Waves.cuts(sound(4)) == 8 && sound(4)[P.timbre] == 1, "TRANCHES en sort"); tap(.grain); tap(.grain); check(sound(4)[P.grain] == 0 && Waves.cuts(sound(4)) == 1, "GRAIN de nouveau : le WAV entier")
+            // l'entrée, sans la carte
+            let i = b.wav.intake, kept = i.pick, span = i.bars; i.pretend(rate: 48_000, second: 48_000); i.bars = 1; tap(.bars); check(i.bars == 2, "le nombre de mesures"); let s0 = i.shift; tap(.later); check(i.shift == s0 + 1, "le calage"); tap(.sooner)
+            m.track(5); store.edit { $0.patterns[0].lanes[5] = Lane(); $0.sounds[5][P.engine] = 8 }; tap(.record); check(i.phase == .armed, "PRENDRE attend"); m.took(sine(220, 192_000), 8); go(); check(sound(5)[P.engine] == 24 && sound(5)[P.beats] == 8 && lane(5).length == 32 && lane(5).steps[0].on && lane(5).steps.filter(\.on).count == 1, "la prise est sur la piste, calée, avec son pas"); store.undo.undo(); check(sound(5)[P.engine] == 8 && !lane(5).steps[0].on, "⌘Z l'ôte d'un coup")
+            store.undo.redo(); tap(.cut(4)); tap(.sow(0)); let sown = lane(5); m.took(sine(330, 192_000), 8); check(lane(5) == sown && Waves.cuts(sound(5)) == 16, "reprise par-dessus : les tranches et les pas restent")
+            tap(.record); i.close(); i.pick = kept; i.bars = span; go()
             // garder le son, l'étagère, le catalogue
             try? Presets.keep(Preset(name: "MA GAMME", root: 60, sound: sound(4), wave: store.project.waves[4])); Presets.load(); store.edit { $0.put(Presets.mine.last!, on: 6) }; check(store.project.waves[6] == store.project.waves[4] && store.missing.isEmpty, "un son gardé revient avec son WAV"); try? Presets.drop("MA GAMME")
             try? Motifs.keep("À WAV", store.project, 0); let p = store.project; store.edit { $0 = Project() }; m.toggleMotifs(); m.loadMotif(Motifs.mine.first { $0.name == "À WAV" }!); check(store.project.waves[4] == p.waves[4] && lane(4) == p.patterns[0].lanes[4], "un motif gardé aussi"); try? Motifs.drop("À WAV")

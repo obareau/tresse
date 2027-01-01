@@ -50,7 +50,7 @@ extension Motifs {
 
     static let TRI = 1, SEPT = 2, NEUF = 3, SIX = 4, SUS2 = 5, SUS4 = 6, QUINTE = 7, OCT = 8, QUARTES = 9, GRAPPE = 10
     static let SERRE = 0, RENV1 = 1, RENV2 = 2, OUVERT = 3, PRES = 4
-    static let MINEUR = 1, HARMO = 2, DORIEN = 3, PHRYGIEN = 4
+    static let MINEUR = 1, HARMO = 2, DORIEN = 3, PHRYGIEN = 4, LYDIEN = 6
 
     static let living: [Motif] = [
         // dark ambient

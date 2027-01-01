@@ -154,6 +154,8 @@ final class Machine: NSView {
         braid.playTake = { [weak self] in self?.listen($0) }
         braid.takeMenu = { [weak self] in self?.takeMenu($0) ?? NSMenu() }
         registerForDraggedTypes([.fileURL])
+        braid.wav.intake.done = { [weak self] in self?.took($0, $1) }
+        braid.wav.intake.failed = { [weak self] in self?.tell($0); self?.braid.needsDisplay = true }
         braid.wav.track = { [weak self] in self?.track ?? 0 }
         braid.wav.project = { [weak self] in self?.store.project ?? Project() }
         braid.wav.lost = { [weak self] in self?.store.missing.contains($0) ?? false }
@@ -621,7 +623,7 @@ final class Machine: NSView {
         var w = tr_written()
         while tr_take_written(&w) { store.absorb(w); redraw(.pad(Int(w.track), Int(w.step) % 16)); if w.arp != 0, braid.open == .arp { braid.needsDisplay = true } }
         let s = tr_state(), now = CACurrentMediaTime()
-        store.follow(s); fall()
+        store.follow(s); fall(); braid.wav.intake.tick(); if braid.open != .wav, braid.wav.intake.phase == .open { braid.wav.intake.close() }
         if !store.open { letGoOfKnobs() } else { writeMoves(s) }
         if s.tempo != state.tempo || s.sync != state.sync { redraw(.tempo) }
         if Int(s.pattern) != pattern { pattern = Int(s.pattern); chosen = nil; needsDisplay = true }
@@ -715,7 +717,9 @@ final class Machine: NSView {
         let v = at ?? value(d)
         switch d {
         case .param(P.morph) where engine(track) == Speech.engine: return Speech.word(value(.param(P.harm)), v)
-        case .param(P.morph) where engine(track) == Waves.engine: let n = Waves.cuts(value(.param(P.harm))); return n > 1 ? "TRANCHE \(Waves.slice(v, of: n) + 1)" : Say.percent(v)
+        case .param(P.harm) where engine(track) == Waves.engine && sound[P.grain] > 0.5: return Say.percent(v)
+        case .param(P.timbre) where engine(track) == Waves.engine && sound[P.grain] > 0.5: return "\(Waves.grain(v)) MS"
+        case .param(P.morph) where engine(track) == Waves.engine: let n = Waves.cuts(sound, lock: value(.param(P.harm))); return n > 1 ? "TRANCHE \(Waves.slice(v, of: n) + 1)" : Say.percent(v)
         case .param(let p): return Say.param(p, v, engine: engine(track))
         case .global(let g): return Say.global(g, v)
         case .step(let i):
@@ -744,6 +748,7 @@ final class Machine: NSView {
     }
     private func show(_ c: BraidView.Catalog) {
         braid.open = braid.open == c ? nil : c
+        if braid.open == .wav { braid.wav.refresh() } else if !braid.wav.intake.busy { braid.wav.intake.close() }      // l'écran fermé, l'entrée aussi
         if store.aiming, braid.open != .macro { toggleAiming() }         // l'écran fermé, on ne vise plus
         showPlace()
         redraw(.sounds); redraw(.motifs); redraw(.shelf); redraw(.split); redraw(.arp)
@@ -890,10 +895,11 @@ final class Machine: NSView {
         } catch { let a = NSAlert(); a.messageText = "« \(u.lastPathComponent) » ne peut pas aller sur une piste."; a.informativeText = error.localizedDescription; a.runModal(); return false }
     }
     /// Un autre WAV sur une piste WAV garde tous les réglages ; sinon il arrive entier, à sa vitesse.
-    private func layWave(_ id: String, on t: Int) {
+    private func layWave(_ id: String, on t: Int, then: (inout Project) -> Void = { _ in }) {
         guard let w = Waves.get(id) else { return }
         let was = engine(t); settle()
         store.change("WAV") { p in
+            defer { then(&p) }
             p.waves[t] = id; p.sounds[t][P.trim] = w.trim; p.labels[t] = Waves.title(id)
             guard was != Waves.engine else { if p.sounds[t][P.beats] > 0 { p.sounds[t][P.beats] = Float(w.count) }; return }
             var s = P.all.map(\.start); s[P.engine] = Float(Waves.engine); s[P.harm] = Waves.harm(1); s[P.timbre] = 1; s[P.morph] = 0; s[P.decay] = 1; s[P.trim] = w.trim
@@ -907,6 +913,42 @@ final class Machine: NSView {
             }; for k in [P.harm, P.timbre, P.morph, P.decay] { p.patterns[q].lanes[t].motion[k] = nil } }
         }
         lastNote[t] = Int(TR_WAV_ROOT)
+    }
+    /// Les entrées son, et leurs voies.
+    private func inputMenu() -> NSMenu {
+        let m = NSMenu(title: "Entrée"), all = Device.inputs(), now = braid.wav.intake.pick
+        braid.wav.refresh()
+        for d in all {
+            let n = min(32, d.voices), top = NSMenuItem(title: d.name, action: nil, keyEquivalent: ""), sub = NSMenu(title: d.name)
+            for v in (n > 1 ? 0 : 1)...max(1, n) {
+                let i = NSMenuItem(title: v == 0 ? "Voies 1 et 2 ensemble" : "Voie \(v)", action: #selector(chooseInput), keyEquivalent: ""); i.target = self; i.tag = v; i.representedObject = d.uid
+                i.state = now == .init(uid: d.uid, voice: v) ? .on : .off; sub.addItem(i)
+            }
+            top.submenu = sub; top.state = now?.uid == d.uid ? .on : .off; m.addItem(top)
+        }
+        if all.isEmpty { m.addItem(NSMenuItem(title: "Aucune entrée son", action: nil, keyEquivalent: "")) }
+        return m
+    }
+    @objc private func chooseInput(_ i: NSMenuItem) {
+        guard let u = i.representedObject as? String else { return }
+        let n = braid.wav.intake; n.close(); n.pick = .init(uid: u, voice: i.tag); n.listen(); braid.needsDisplay = true
+    }
+    private var takeTrack = 0
+    /// Une prise de l'entrée : elle devient le WAV de la piste, calé, avec un pas pour le jouer.
+    func took(_ v: [Float], _ beats: Int) {
+        let t = takeTrack
+        do {
+            let w = try Waves.keep("PRISE PISTE \(t + 1)", v, beats), q = pattern, had = engine(t) == Waves.engine && store.project.patterns[q].lanes[t].steps.contains(where: \.on)
+            layWave(w.id, on: t) { p in
+                if beats > 0 { p.sounds[t][P.beats] = Float(beats) }
+                guard !had else { return }              // un WAV déjà posé sur des pas : les pas restent, le son change
+                var l = Lane(); l.length = beats > 0 ? min(stepCount, beats * 4) : 16; l.steps[0] = Step(on: true, note: max(0, min(127, Int(TR_WAV_ROOT) - Int(p.sounds[t][P.tune])))); l.steps[0].len = min(254, l.length * 8)
+                p.patterns[q].lanes[t] = l
+            }
+            tell("Sur la piste \(t + 1)" + (beats > 0 ? " : \(beats / 4) mesure\(beats > 4 ? "s" : ""), calée\(beats > 4 ? "s" : "")" : "") + (had ? " · tes pas n'ont pas bougé" : " · TRANCHES pour découper"))
+            if !state.playing, t == track { taste(plainNote, 0.5) }
+        } catch { tell("La prise n'a pas pu être gardée : \(error.localizedDescription)") }
+        needsDisplay = true; braid.needsDisplay = true
     }
     private func wavSpot(_ s: WavPanel.Spot) {
         let t = track
@@ -924,15 +966,28 @@ final class Machine: NSView {
             let n = s == .sync ? (on ? 0 : was) : max(1, min(Int(P.all[P.beats].high), s == .half ? fine ? was - 1 : was / 2 : fine ? was + 1 : was * 2))
             settle(); store.change(s == .sync ? "Calé" : "Temps du WAV") { $0.sounds[t][P.beats] = Float(n) }
             tell(n == 0 ? "\(Waves.title(w.id)) joue à sa vitesse" : "\(Waves.title(w.id)) dure \(n) temps, à tous les tempos")
-        case .cut(let i): settle(); store.change("Tranches") { let was = Waves.cuts($0.sounds[t][P.harm]), n = Waves.pieces[i]; $0.sounds[t][P.harm] = Waves.harm(n); if n == 1 || was == 1 { $0.sounds[t][P.morph] = 0 } }
+        case .grain:
+            settle(); store.change("Grain") { p in
+                if p.sounds[t][P.grain] > 0.5 { p.sounds[t][P.grain] = 0; p.sounds[t][P.harm] = Waves.harm(1); p.sounds[t][P.timbre] = 1; p.sounds[t][P.morph] = 0; return }
+                let m = Waves.cuts(p.sounds[t]) > 1 || p.sounds[t][P.morph] > 0.001 ? p.sounds[t][P.morph] : 0.25
+                p.sounds[t][P.grain] = 2; p.sounds[t][P.harm] = 0.12; p.sounds[t][P.timbre] = 0.6; p.sounds[t][P.morph] = m; p.sounds[t][P.hold] = 1; p.sounds[t][P.decay] = 0.6
+            }
+            if sound[P.grain] > 0.5 { taste(plainNote, 1.2) }
+        case .flow, .freeze: settle(); store.change("Le temps du grain") { $0.sounds[t][P.grain] = s == .flow ? 1 : 2; if s == .flow { $0.sounds[t][P.morph] = 0 } }
+        case .input: let m = inputMenu(); let r = WavPanel.box(.input), k = braid.bounds.width / BraidView.size.width; m.popUp(positioning: nil, at: CGPoint(x: r.minX * k, y: r.maxY * k), in: braid)
+        case .level: if braid.wav.intake.phase == .closed { braid.wav.intake.listen() } else { braid.wav.intake.close() }
+        case .bars: if !braid.wav.intake.busy { let c = Intake.choices; braid.wav.intake.bars = c[((c.firstIndex(of: braid.wav.intake.bars) ?? 0) + 1) % c.count] }
+        case .sooner, .later: braid.wav.intake.shift += (s == .later ? 1 : -1) * (NSApp.currentEvent?.modifierFlags.contains(.shift) == true ? 10 : 1)
+        case .record: takeTrack = t; braid.wav.intake.press()
+        case .cut(let i): settle(); store.change("Tranches") { let was = Waves.cuts($0.sounds[t]), n = Waves.pieces[i]; if $0.sounds[t][P.grain] > 0 { $0.sounds[t][P.grain] = 0; $0.sounds[t][P.timbre] = 1 }; $0.sounds[t][P.harm] = Waves.harm(n); if n == 1 || was == 1 { $0.sounds[t][P.morph] = 0 } }
         case .back: settle(); store.change("Envers") { $0.sounds[t][P.aux] = $0.sounds[t][P.aux] > 0.5 ? 0 : 1 }
         case .loop: settle(); store.change("Tenue") { $0.sounds[t][P.hold] = $0.sounds[t][P.hold] > 0.5 ? 0 : 1 }
         case .sow(let how):
             guard let w = Waves.get(store.project.waves[t]) else { return }
             let q = pattern, note = plainNote; settle()
             store.change("Poser les tranches") { p in
-                if Waves.cuts(p.sounds[t][P.harm]) == 1 { p.sounds[t][P.harm] = Waves.harm(16); p.sounds[t][P.morph] = 0 }
-                var l = Waves.sown(w, Waves.cuts(p.sounds[t][P.harm]), how, note: note, beats: Waves.beats(p.sounds[t], w)); l.motion = p.patterns[q].lanes[t].motion; l.motion[P.morph] = nil; l.motion[P.harm] = nil
+                if Waves.cuts(p.sounds[t]) == 1 { p.sounds[t][P.harm] = Waves.harm(16); p.sounds[t][P.morph] = 0 }
+                var l = Waves.sown(w, Waves.cuts(p.sounds[t]), how, note: note, beats: Waves.beats(p.sounds[t], w)); l.motion = p.patterns[q].lanes[t].motion; l.motion[P.morph] = nil; l.motion[P.harm] = nil
                 p.patterns[q].lanes[t] = l
             }
             chosen = nil; if page * 16 >= lane.length { page = 0 }
@@ -1619,7 +1674,7 @@ final class Machine: NSView {
             if engine(t) == Speech.engine, s.lock[P.morph] >= 0 {               // un pas qui parle montre son mot
                 let w = Speech.word(s.lock[P.harm] >= 0 ? s.lock[P.harm] : store.project.sounds[t][P.harm], s.lock[P.morph])
                 Ink.center(Ink.text(String(w.prefix(8)), w.count > 6 ? 7.5 : 9.5, ink, bold: true), r.midX, r.maxY - 10)
-            } else if engine(t) == Waves.engine, case let n = Waves.cuts(s.lock[P.harm] >= 0 ? s.lock[P.harm] : store.project.sounds[t][P.harm]), n > 1 {     // une tranche montre son numéro
+            } else if engine(t) == Waves.engine, case let n = Waves.cuts(store.project.sounds[t], lock: s.lock[P.harm]), n > 1 {     // une tranche montre son numéro
                 Ink.center(Ink.text("\(Waves.slice(s.lock[P.morph] >= 0 ? s.lock[P.morph] : store.project.sounds[t][P.morph], of: n) + 1)", 11, ink, bold: true), r.midX, r.maxY - 10)
             } else { Ink.center(Ink.text(Say.note(max(0, store.project.heard(t, s.note))), 9.5, ink, bold: true), r.midX, r.maxY - 10) }
             ink.setFill()
@@ -1654,6 +1709,7 @@ final class Machine: NSView {
     /// Le nom d'un bouton : sur un WAV, ceux qui changent de rôle le disent.
     private func title(_ d: Dial) -> String {
         guard case .param(let p) = d, engine(track) == Waves.engine else { return spec(d).name }
+        if sound[P.grain] > 0.5 { return [P.harm: "DISPERSION", P.timbre: "TAILLE", P.morph: "ENDROIT", P.aux: "ENVERS"][p] ?? spec(d).name }
         return [P.harm: "DÉCOUPE", P.timbre: "LONGUEUR", P.morph: Waves.cuts(value(.param(P.harm))) > 1 ? "TRANCHE" : "DÉPART", P.aux: "ENVERS"][p] ?? spec(d).name
     }
     private func drawDial(_ d: Dial, _ r: CGRect) {

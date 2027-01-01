@@ -25,6 +25,10 @@ enum Waves {
     static let pieces = withUnsafeBytes(of: tr_wav_cuts) { $0.bindMemory(to: Int32.self).map(Int.init) }
     /// HARMONICS dit en combien de tranches.
     static func cuts(_ h: Float) -> Int { pieces[max(0, min(pieces.count - 1, Int(h * Float(pieces.count))))] }
+    /// Les tranches d'un son, ou d'un pas qui a son propre verrou ; un nuage de grains n'en a pas.
+    static func cuts(_ s: [Float], lock: Float = -1) -> Int { s[P.grain] > 0.5 ? 1 : cuts(lock >= 0 ? lock : s[P.harm]) }
+    /// La taille d'un grain, en millisecondes.
+    static func grain(_ t: Float) -> Int { Int((10 * pow(60, t)).rounded()) }
     static func harm(_ n: Int) -> Float { (Float(pieces.firstIndex(of: n) ?? 0) + 0.5) / Float(pieces.count) }
     /// La tranche que choisit MORPH, à partir de 0 ; et le MORPH qui la choisit.
     static func slice(_ m: Float, of n: Int) -> Int { max(0, min(n - 1, Int(m * Float(n)))) }
@@ -32,7 +36,7 @@ enum Waves {
     /// Un WAV en tranches n'est pas une note : la gamme n'y touche pas.
     /// Les temps d'un WAV sur sa piste : ceux qu'on lui a donnés, sinon les siens.
     static func beats(_ s: [Float], _ w: Wave) -> Int { s[P.beats] > 0.5 ? Int(s[P.beats]) : w.count }
-    static func cut(_ s: [Float]) -> Bool { Int(s[P.engine]) == engine && cuts(s[P.harm]) > 1 }
+    static func cut(_ s: [Float]) -> Bool { Int(s[P.engine]) == engine && cuts(s) > 1 }
 
     static var folder: URL { Store.folder.appendingPathComponent("WAV", isDirectory: true) }
     static func isOurs(_ id: String) -> Bool { id.hasPrefix(ours) }
@@ -98,6 +102,20 @@ enum Waves {
         }
         if out.count > want { out.removeLast(out.count - want) }
         return out
+    }
+    /// Un son ramené à 48 kHz et à cette longueur exacte.
+    static func at48(_ v: [Float], _ rate: Double, _ n: Int) throws -> [Float] {
+        var o = rate == Double(TR_RATE) ? v : try resampled(v, rate)
+        if o.count > n { o.removeLast(o.count - n) } else { o += [Float](repeating: 0, count: n - o.count) }
+        return o
+    }
+    /// Range un son fait ici.
+    static func keep(_ name: String, _ v: [Float], _ beats: Int) throws -> Wave {
+        let top = v.reduce(0) { max($0, abs($1)) }, g = top > 0.97 || top < 0.5 ? 0.97 / max(1e-6, top) : 1, d = filed(v.map { $0 * g }, beats)
+        let id = name + "~" + SHA256.hash(data: d).prefix(5).map { String(format: "%02x", $0) }.joined()
+        try shelve(id, d)
+        guard let w = get(id) else { throw Unreadable() }
+        return w
     }
     private static func make(_ id: String, _ v: [Float], _ beats: Int) -> Wave {
         let n = 1376; var shape = [(low: Float, high: Float)](); shape.reserveCapacity(n)
