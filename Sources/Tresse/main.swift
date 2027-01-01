@@ -6,10 +6,12 @@ if args.contains("--selftest") { exit(SelfTest.run()) }
 if args.contains("--selftest-gestes") { exit(SelfTest.gestures()) }
 if let f = after("--calibrer") { exit(SelfTest.calibrate(f)) }
 if args.contains("--selftest-presets") { exit(SelfTest.presets()) }
+if args.contains("--selftest-arpege") { exit(SelfTest.arps()) }
 if args.contains("--selftest-motifs") { exit(SelfTest.motifs()) }
 if args.contains("--selftest-sorties") { exit(SelfTest.outputs()) }
+if args.contains("--prises-exemple") { SelfTest.someTakes(); exit(0) }
 if let f = after("--demo") { SelfTest.demo(to: f); exit(0) }
-if let f = after("--snapshot") { exit(SelfTest.snapshot(f, args.contains("--sons"), args.contains("--motifs"))) }
+if let f = after("--snapshot") { exit(SelfTest.snapshot(f, args.contains("--sons"), args.contains("--motifs"), shelf: args.contains("--etagere"))) }
 // une vérification inconnue ne doit jamais ouvrir l'app sur la vraie musique
 if let a = args.dropFirst().first(where: { $0.hasPrefix("--") }) { print("option inconnue : \(a)"); exit(2) }
 let delegate = AppDelegate()

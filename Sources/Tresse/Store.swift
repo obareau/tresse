@@ -68,6 +68,17 @@ final class Store {
             let m = silent(t)
             if fresh || m != sentMute[t] { guard tr_set(Int32(t), Int32(P.mute), m ? 1 : 0) else { return }; sentMute[t] = m }
         }
+        // l'arpégiateur : le motif d'abord, la marche en dernier
+        for t in 0..<trackCount where fresh || sent.arps[t] != project.arps[t] {
+            let to = project.arps[t], was = sent.arps[t]
+            if fresh || to.motif != was.motif {
+                let r = ArpMotif.find(to.motif).read
+                for i in 0..<Int(TR_ARP_STEPMAX) { guard tr_arp_step(Int32(t), Int32(i), r.steps[i]) else { return } }
+                for (k, n) in ([r.length] + r.lanes).enumerated() { guard tr_arp(Int32(t), Int32(Int(TR_ARP_LENGTH) + k), Float(n)) else { return } }
+                sent.arps[t].motif = to.motif
+            }
+            for k in A.all.indices.reversed() where fresh || was.v[k] != to.v[k] { guard tr_arp(Int32(t), Int32(k), to.v[k]) else { return }; sent.arps[t].v[k] = to.v[k] }
+        }
         fresh = false                   // les pas du moteur partent du même vide que Project()
         for q in 0..<patternCount where sent.patterns[q] != project.patterns[q] {
             for t in 0..<trackCount where sent.patterns[q].lanes[t] != project.patterns[q].lanes[t] {

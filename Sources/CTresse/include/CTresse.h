@@ -43,6 +43,23 @@ bool tr_rec(bool on);
 /// Joue ce motif : tout de suite à l'arrêt, à la mesure suivante en lecture. La chaîne va de `pattern` à `last`.
 bool tr_pattern(int pattern, int last);
 bool tr_note(int track, int note, int vel);                 // vel 0 : relâcher
+bool tr_taste(int track, int note, int vel);                // pareil, sans passer par l'arpégiateur
+
+/// L'arpégiateur d'une piste.
+enum {
+    TR_ARP_ON, TR_ARP_MODE,                                 // mode 0 : égrène l'accord, le motif donne le rythme ; 1 : transpose le motif
+    TR_ARP_ORDER, TR_ARP_RATE, TR_ARP_OCTAVES, TR_ARP_LATCH,
+    TR_ARP_CHORD,                                           // 0 : les notes tenues ; sinon, l'accord bâti sur chacune
+    TR_ARP_STEPS,                                           // les pas du séquenceur s'égrènent aussi, tant qu'ils durent
+    TR_ARP_GATE,                                            // 0 à 1 ; 0,5 : les durées du motif
+    TR_ARP_DIR,                                             // avant, arrière, aller-retour, hasard
+    TR_ARP_LENGTH, TR_ARP_LANE_VEL, TR_ARP_LANE_GATE, TR_ARP_LANE_PROB, TR_ARP_LANE_RATCHET,    // le motif, et la longueur propre de ses bandes (0 : la même)
+    TR_ARP_PARAMS
+};
+enum { TR_ARP_ORDERS = 22, TR_ARP_RATES = 6, TR_ARP_CHORDS = 15, TR_ARP_STEPMAX = 32 };
+bool tr_arp(int track, int param, float v);
+/// Un pas du motif. note : 64 + l'écart en demi-tons ; len : sa durée en % ; slide : lié au suivant ; spare : 16 × période + tour (0 : toujours).
+bool tr_arp_step(int track, int i, tr_step s);
 /// Pareil, depuis le fil MIDI.
 bool tr_midi_note(int track, int note, int vel);
 
@@ -56,6 +73,7 @@ typedef struct {
     double pos;                                             // en pas, depuis le début du motif
     int32_t step[TR_TRACKS];
     uint32_t hits[TR_TRACKS];
+    int32_t arp[TR_TRACKS], note[TR_TRACKS];                // le pas de l'arpège et sa note ; -1 s'il se tait
     float duck;                                             // le gain de la pompe
 } tr_state_t;
 tr_state_t tr_state(void);
@@ -64,8 +82,19 @@ void tr_peaks(float *out10);
 /// L'onde d'une piste : les `n` derniers points (24 kHz).
 void tr_scope(int track, float *out, int n);
 
-// La prise : stéréo entrelacée.
-void tr_record(bool on);
+// La prise, calée sur la lecture : elle part sur un début de mesure (16 pas) et dure un nombre entier de mesures.
+/// bars : 0 = jusqu'à tr_take_end. halt : la lecture s'arrête avec la prise. Fil principal.
+bool tr_take(int bars, bool halt);
+/// Termine à la fin de la mesure en cours, ou tout de suite. Une prise qui attend encore est annulée.
+bool tr_take_end(bool now);
+typedef struct {
+    int32_t phase;                                          // 0 : rien ; 1 : attend la mesure ; 2 : enregistre
+    int32_t bars;                                           // mesures prévues, 0 si libre ; une fois finie, mesures prises
+    double at;                                              // mesures écoulées
+    bool cut;                                               // arrêtée en pleine mesure
+} tr_take_info;
+tr_take_info tr_take_state(void);
+/// Ce qui a été pris, en stéréo entrelacée.
 uint32_t tr_record_read(float *out, uint32_t frames);
 bool tr_record_lost(void);
 

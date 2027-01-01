@@ -3,12 +3,14 @@ import Foundation
 /// Ce que joue une piste. `drum` : les notes sont des écarts autour de 60, posés sur la note propre à la piste.
 /// `ours` : écrit pour le catalogue, donc ses verrous ne partent que vers les moteurs qui les comprennent.
 struct Part: Equatable {
-    var name = "", lane = Lane(), drum = false, ours = true
+    var name = "", lane = Lane(), drum = false, ours = true, spoken = false
     func fitted(engine: Int, root: Int) -> Lane {
         var l = lane
         for i in l.steps.indices where l.steps[i].on {
             if drum { l.steps[i].note = max(0, min(127, root + l.steps[i].note - 60)) }
-            if ours {
+            if spoken {                                                                 // des mots : seule VOIX les dit, les autres jouent les notes
+                if engine != Speech.engine { l.steps[i].lock[P.harm] = -1; l.steps[i].lock[P.morph] = -1 }
+            } else if ours {
                 if ![6, 7, 14].contains(engine) { l.steps[i].lock[P.harm] = -1 }        // l'accord
                 if engine != 23 { l.steps[i].lock[P.morph] = -1 }                        // le charleston ouvert
             }
@@ -16,10 +18,10 @@ struct Part: Equatable {
         return l
     }
 }
-/// Un motif prêt à jouer : une partie pour la piste choisie, ou les huit avec leurs sons et leur tempo.
+/// Un motif prêt à jouer : une partie pour la piste choisie, avec le son de son style, ou les huit avec leurs sons et leur tempo.
 struct Motif {
     var name: String, parts: [Part?], kit: [Preset]? = nil, tempo: Float = 120, swing: Float = 0
-    var whole: Bool { kit != nil }
+    var whole: Bool { parts.count > 1 }
 }
 struct Shelf { let name: String, motifs: [Motif] }
 
@@ -51,6 +53,7 @@ enum Motifs {
     private static let chords = ["oct": 0, "5": 1, "sus4": 2, "m": 3, "m7": 4, "m9": 5, "m11": 6, "69": 7, "M9": 8, "M7": 9, "M": 10]
     /// Des notes, un mot par pas : « . » silence, « - » tient la précédente, « A2 » une note (A4 = 440 Hz).
     /// Après la note : ! forte, , douce, ~ liée, ? une fois sur deux, * répétée, :m7 l'accord.
+    /// `LA2=mot` : le pas dit ce mot.
     private static func notes(_ name: String, _ s: String) -> Part {
         let w = s.split(separator: " ").map(String.init)
         var l = Lane(), last: Int?, held = 1
@@ -59,7 +62,7 @@ enum Motifs {
         for (i, x) in w.prefix(stepCount).enumerated() {
             if x == "." { last = nil; continue }
             if x == "-" { if let j = last { held += 1; l.steps[j].len = held * 8 - 2 } else { faults.append("\(name) : tenue sans note") }; continue }
-            let sides = x.split(separator: ":").map(String.init)
+            let said = x.split(separator: "=").map(String.init), sides = said[0].split(separator: ":").map(String.init)
             var c = Array(sides[0]), t = Step(on: true, note: 48, vel: 92)
             while let e = c.last, "!,~?*".contains(e) {
                 switch e { case "!": t.vel = 118; case ",": t.vel = 66; case "~": t.slide = true; case "?": t.prob = 50; default: t.ratchet = 2 }
@@ -69,9 +72,10 @@ enum Motifs {
             guard c.count == (sharp ? 3 : 2), let n = letters[c[0]], let o = c.last?.wholeNumberValue else { faults.append("\(name) : \(x)"); continue }
             t.note = 12 * (o + 1) + n + (sharp ? 1 : 0); t.len = 5
             if sides.count > 1 { if let k = chords[sides[1]] { t.lock[P.harm] = (Float(k) + 0.5) / 11 } else { faults.append("\(name) : \(x)") } }
+            if said.count > 1 { if let w = Speech.find(said[1]) { t.lock[P.harm] = w.harm; t.lock[P.morph] = w.morph } else { faults.append("\(name) : \(x)") } }
             l.steps[i] = t; last = i; held = 1
         }
-        return Part(name: name, lane: l)
+        return Part(name: name, lane: l, spoken: s.contains("="))
     }
     private static func x(_ n: Int, _ s: String) -> String { Array(repeating: s, count: n).joined(separator: " ") }
     /// k coups répartis au plus égal sur n pas.
@@ -85,24 +89,67 @@ enum Motifs {
         hits("ÉLECTRO", "X..x..x...X....."), hits("BREAK", "X.x.......xx...."), hits("DRUM AND BASS", "X.........X....."), hits("DEUX TEMPS", "X......o..X....."),
         hits("DUBSTEP", "X.....o......... X..o..........o."), hits("TROIS-TROIS-DEUX", "X..x..x.X..x..x."), hits("SUR LE TROIS", "........X......."), hits("MARTEAU", "X...X...X...X.22"),
         hits("VALSE", "X...o...o..."), hits("PRESQUE RIEN", "X..............."),
+        hits("DISCO LOURD", "X...X...X...X.x."),
+        hits("AFRO", "X..x..x...x.X..."),
+        hits("FOOTWORK", "X..X..X..X..X.X."),
+        hits("PHONK", "X..x..X...x.X..."),
+        hits("INDUSTRIEL", "X.xX..X.X.xX..X."),
+        hits("DRILL", "X.....X...X..... ..X...X...X....."),
+        hits("BOSSA", "X..xX..xX..xX..x"),
+        hits("MOTORIK", "X...X.X.X...X.X."),
+        hits("ROCK", "X.....x.X.x....."),
+        hits("MARCHE LENTE", "X.......X......."),
+        hits("CŒUR", "X.x............."),
+        hits("CINQ TEMPS", "X...x...X.x.x......."),
     ]
     private static let snares = [
         hits("DEUX ET QUATRE", "....X.......X..."), hits("FANTÔMES", "....X.o....oX.o."), hits("BREAK", "....X..o.o..X..o"), hits("DEMI-TEMPS", "........X......."),
         hits("TRAP ROULÉE", "........X....... ........X...2.34"), hits("TROIS-TROIS-DEUX", "...x..X....x..X."), hits("ÉLECTRO", "....X.......X.x."), hits("GARAGE", "....X..?....X?.o"),
         hits("DÉCALÉE", "....X.....X....."), hits("MARCHE", "x.oox.oox.ooxoxo"), hits("ROULEMENT", "x.o.x.o.xoxo2222"), hits("RIM DUB", "......x......x.."),
         hits("FIN DE PHRASE", "....X.......X... ....X.......X.XX"), hits("CONTRETEMPS", "..x...x...x...x."), hits("AU HASARD", "....X..?.?..X.??"),
+        hits("DRILL", "........X.....X. ........X...X..."),
+        hits("BALAIS", "o.ooX.ooo.ooX.oo"),
+        hits("FOOTWORK", "....X.......X.22"),
+        hits("AFRO", "......x..x....x."),
+        hits("CLAP DOUBLE", "....X.......XX.."),
+        hits("SAMBA", "x..xx.x.x..xx.x."),
+        hits("UN SUR TROIS", "..x"),
+        hits("EN FIN DE TOUR", "............X.XX"),
+        hits("UN SEUL", "............X..."),
+        hits("CINQ TEMPS", "........X.......X..."),
     ]
     private static let hats = [
         hits("CONTRETEMPS", "..O...O...O...O."), hits("CROCHES", "x.o.x.o.x.o.x.o."), hits("DOUBLES", "XoxoXoxoXoxoXoxo"), hits("HOUSE", "o.Ooo.Ooo.Ooo.Oo"), hits("DISCO", "xoOoxoOoxoOoxoOo"),
         hits("NOIRES", "x...x...x...x..."), hits("BOOM BAP", "x.x.x.xox.x.x.O."), hits("TRAP", "x.x.x.x.x.2.x.3."), hits("TRAP FOLLE", "x.x.2.x.x.x.3.4. x.x.x.2.x.4.x.x."),
         hits("GARAGE", "..x...x...x..ox."), hits("ÉLECTRO", "x.xxx.xxx.xxx.xO"), hits("BREAK", "x.x.x.x.x.O.x.x."), hits("GALOP", "X.ooX.ooX.ooX.oo"), hits("VAPEUR", "XOooXOooXOooXOoo"),
         hits("DUB", "..o...o...o..?o."), hits("SEPT PAS", "x.x.xo."), hits("CINQ PAS", "x.ox."), hits("AU HASARD", "x?x?x?x?x?x?x?x?"),
+        hits("DRILL", "x..x..x.x..x.3.."),
+        hits("JAZZ", "X...x..xX...x..x"),
+        hits("AFRO", "x.xox.xox.xox.xo"),
+        hits("FOOTWORK", "..x...x...x.x.x."),
+        hits("PHONK", "x.x.x.x.x.x.x222"),
+        hits("OUVERT SUR QUATRE", "x.x.x.O.x.x.x.O."),
+        hits("MITRAILLE", "2o2o2o2o2o2o2o2o"),
+        hits("SOUFFLE", "O.......O......."),
+        hits("NEUF PAS", "x.xo.x.o."),
+        hits("CINQ TEMPS", "x.o.x.o.x.o.x.o.x.O."),
     ]
     private static let percs = [
         hits("CLAVE SON", "x..x..x...x.x..."), hits("CLAVE RUMBA", "x..x...x..x.x..."), hits("CLAVE BOSSA", "x..x..x...x..x.."), hits("CINQUILLO", "x.xx.xx.x.xx.xx."),
         hits("CLOCHE EN DOUZE", "x.x.xx.x.x.x"), hits("CONGAS", "o.x.o.XXo.x.o.XX", [0, 0, 0, 5, 5]), hits("BOIS EN DOUZE", "..x..x..x.2.", [0, 5, 12, 7]), hits("TOMS QUI TOMBENT", "..........xxxxXX", [12, 12, 7, 7, 0, 0]),
         hits("GOUTTES", "?..?.?..?..?..?.", [0, 7, 3, 12, 10]), hits("CLOCHE À VACHE", "x.xx.x.xx.x.x.x."), hits("SYNCOPE", "...x..x....x..x."), hits("RÉPONSE", "................ ..x..x.x..x.2.x.", [0, 5, 0, 7]),
         hits("UN SUR TROIS", "x.."), hits("CINQ PAS", "x..o.", [0, 7]), hits("SEPT PAS", "x..x.o.", [0, 5, 3]), hits("ONZE PAS", "x...x..x.o.", [0, 3, 7, 12]),
+        hits("AGOGO", "x.x.x.xx.x.x.xx.", [0, 0, 5]),
+        hits("TABLA", "X.ooX.oox.oXo.o.", [0, 7, 5, 0, 3]),
+        hits("SHEKERE", "xoxxoxoxxoxo"),
+        hits("CLOCHES PHONK", "x.x.x..x.x.x.xx.", [0, 3, 5, 0, 7]),
+        hits("TOMS AFRO", "x..x..xx..x.x...", [0, 5, 0, 7]),
+        hits("TÉLÉGRAPHE", "x.xx...x.x....x."),
+        hits("TIC TAC", "x...o...x...o...", [0, 5]),
+        hits("GAMELAN", "x.x.xxx.x.x.xxx.", [0, 3, 7, 12, 10]),
+        hits("HUIT CONTRE CINQ", "x.xx."),
+        hits("QUESTION", "x..x..x......... ................", [0, 7, 5]),
+        hits("PLUIE DE CLICS", "?o?.?oo?.?o?o.??"),
     ]
     private static let basses = [
         notes("OCTAVES", "A1! . A2 . A1! . A2 . A1! . A2 . G1! . G2 ."), notes("CONTRETEMPS", x(4, ". . A1! -")), notes("ROULANTE", x(4, ". A1 A1, A1")), notes("TENUE", "A1! " + x(15, "-")),
@@ -113,6 +160,19 @@ enum Motifs {
         notes("PROMENADE", "A1! - - . C2 - - . D2 - - . E2 - G2 ."), notes("SEPT PAS", "A1! . A1, C2 . G1 ."),
         notes("LA FA DO SOL", x(4, "A1! . A1 A1,") + " " + x(4, "F1! . F1 F1,") + " " + x(4, "C2! . C2 C2,") + " " + x(4, "G1! . G1 G1,")),
         notes("LA SOL FA MI", "A1! - - . . . A1 . . . A2 . A1 . . . G1! - - . . . G1 . . . G2 . G1 . . . F1! - - . . . F1 . . . F2 . F1 . . . E1! - - . . . E1 . . . E2 . G1 . . ."),
+        notes("PHONK", "A1! - - . A1 - . . C2! - . D2 - . A1 ."),
+        notes("DRILL", "A1! - - - - - . . A1 - E2~ - - - . . F1! - - - - - . . G1 - A1~ - - - G1~ -"),
+        notes("AFRO", "A1! . . C2 . . E1 . . A1 . . G1! . E1 ."),
+        notes("MOTORIK", x(8, "A1! A1,")),
+        notes("ITALO", x(2, "A1! A2 A1 A2") + " " + x(1, "G1! G2 G1 G2") + " " + x(1, "E1! E2 G1 G2")),
+        notes("REGGAE", ". . . . A1! - C2 . E1 - . . G1 . A1 ."),
+        notes("BOSSA", "A1! - - E1 - . E1 - A1! - - E1 - . G1 -"),
+        notes("SYNTHWAVE", x(8, "A1! A2,")),
+        notes("FOOTWORK", "A1! - - - - - . . . . . . C2 - G1 -"),
+        notes("INDUSTRIELLE", "A1! A1 . A1 . A1 A1! . A1 . A1 A1 . A#1! A1 ."),
+        notes("PULSATION", "A1! - . . A1, - . . A1 - . . A1, - . ."),
+        notes("CINQ TEMPS", "A1! - - . C2 - . . E1! - . G1 - . A1 - . . E1 ."),
+        notes("FA SOL LA MI", ["F1", "G1", "A1", "E1"].map { "\($0)! . . \($0) . . \($0) ." }.joined(separator: " ")),
     ]
     private static let arps = [
         notes("MONTÉE", x(4, "A3! C4 E4 A4")), notes("DESCENTE", x(4, "A4! E4 C4 A3")), notes("ALLER-RETOUR", x(2, "A3! C4 E4 A4 C5! A4 E4 C4")), notes("DEUX OCTAVES", x(2, "A3! C4 E4 A4 C5 E5 A5 E5")),
@@ -121,6 +181,15 @@ enum Motifs {
         notes("TRANSE", ". A4! A4, E5 . A4! C5, A4 . A4! A4, D5 . A4! C5, B4"), notes("TREMBLÉ", "A4!* . E4 . C4* . E4 . A4!* . G4 . E4* . C4 ."), notes("AU HASARD", "A3! C4? E4 G4? A4! C5? E4? A4 A3! E4? D4 C4? E5!? C5? B4 A4?"),
         notes("LA FA DO SOL", x(4, "A3! C4 E4 C4") + " " + x(4, "F3! A3 C4 A3") + " " + x(4, "G3! C4 E4 C4") + " " + x(4, "G3! B3 D4 B3")),
         notes("LA SOL FA MI", x(4, "A4! E4 C4 E4") + " " + x(4, "G4! D4 B3 D4") + " " + x(4, "F4! C4 A3 C4") + " " + x(4, "E4! B3 G3 B3")),
+        notes("ITALO", x(2, "A3! E4 A4 E4") + " " + x(1, "G3! D4 G4 D4") + " " + x(1, "E3! B3 E4 B3")),
+        notes("KORA", "A3! . E4 C4 . A4 G4 . E4! . D4 C4 . E4 A3 ."),
+        notes("ÉTOILES", "A5! . . E5 . . C5 . . B4 . . E5! . . ."),
+        notes("MINIMAL", "A3! . . A3 . . C4 . . A3 . . G3! . . ."),
+        notes("HARPE", "A3! C4 E4 G4 B4 C5 E5 G5 A5! . . . . . . ."),
+        notes("BALLET", "A4! C5, E5, C5, B4! D5, E5, D5, A4! C5, E5, C5, G4! B4, E5, B4,"),
+        notes("SEPT PAS", "A3! C4 E4 A4 G4 E4 C4"),
+        notes("CINQ TEMPS", x(5, "A3! C4 E4 C4")),
+        notes("FA SOL LA MI", x(2, "F3! A3 C4 A3") + " " + x(2, "G3! B3 D4 B3") + " " + x(2, "A3! C4 E4 C4") + " " + x(2, "E3! G3 B3 G3")),
     ]
     private static let tunes = [
         notes("APPEL", "A4! - . C5 - . E5! - . . . D5 . . G4 ."), notes("RÉPONSE", ". . . . . . . . E5! - D5 C5 - A4 - ."), notes("LANCINANT", "E5! . . D5 . . C5 . . E5! . . D5 . B4 ."), notes("BERCEUSE", "E4! - - - G4 - A4 - C5! - B4 - G4 - - ."),
@@ -128,6 +197,17 @@ enum Motifs {
         notes("LENTE", "A4! - - - - - - - C5 - - - B4 - - - E5! - - - - - - - D5 - - - G4 - - -"), notes("SIRÈNE", "A4! - - - E5~ - - - A4~ - - - E5~ - - -"), notes("CINQ PAS", "A4! . E4 G4 ."), notes("SEPT PAS", "A4! . C5 . E5 D5 ."),
         notes("BLUES", "A4! . C5 D5 D#5~ D5 C5 . A4! . G4 A4 . . E4 ."), notes("MACHINE À ÉCRIRE", "A4! A4, . A4 . A4 A4, . C5! . A4 . G4 G4, . ."),
         notes("LA FA DO SOL", "E5! - - . C5 - A4 . . . C5 - E5 - . . F5! - - . C5 - A4 . . . C5 - F5 - . . E5! - - . G5 - E5 . . . D5 - C5 - . . D5! - - . B4 - G4 . . . B4 - D5 - . ."),
+        notes("PHONK", "A4! . C5 A4 . . G4 A4! . . E5 . D5 C5 . ."),
+        notes("DRILL", "E5! - . . C5 - . . A4 - . . B4 - . . C5! - . . A4 - . . E4 - - - . . . ."),
+        notes("FLÛTE", "E5! - - - D5~ - C5~ - - - A4~ - - - . ."),
+        notes("KALIMBA", "A4! . E5 . C5 . . G4 . A4 . . D5! . C5 ."),
+        notes("HYMNE", "A4! - - . A4 . C5 - - . D5! - - - C5~ - E5! - - - - - - - D5 - - - B4 - - -"),
+        notes("BALAFON", "A4! C5 . A4 G4 . A4 . E4! G4 . A4 . C5 A4 ."),
+        notes("AU LOIN", "E5! - - - . . . . . . . . . . . . D5 - - - C5~ - - - . . . . . . . ."),
+        notes("CUIVRES", "A4! . . A4 . . C5 . . . . . D5! - C5 ."),
+        notes("JAZZ", "E5! - . C5 D5 . A4 . . C5 . G4 A4 - . ."),
+        notes("CINQ TEMPS", "A4! - - . C5 - . . E5 - D5 - . . C5 - B4 - . ."),
+        notes("FA SOL LA MI", "A4! - - . C5 . A4 . B4! - - . D5 . B4 . C5! - - . E5 . C5 . B4! - - . G4 . E4 ."),
     ]
     private static let harmony = [
         notes("CONTRETEMPS", x(4, ". . A3:m7 .")), notes("DUB", ". . . A3!:m9 . . . . . . . . . . . ."), notes("DUB À DEUX", ". . A3!:m9 . . . . . . A3,:m9 . . . . . ."), notes("HOUSE", "A3!:m7 . . A3:m7 . . A3:m7 . . . G3!:sus4 . . G3:sus4 . ."),
@@ -135,42 +215,103 @@ enum Motifs {
         notes("REGGAE", ". . . . A3!:m . . . . . . . A3!:m . . ."), notes("SKANK", x(4, ". . A3!:m A3,:m")), notes("PIANO HOUSE", "A3!:m7 . . A3:m7 . . F3!:M7 . . F3:M7 . . G3!:M . G3:M ."), notes("POULS", x(4, "A3!:m7 . A3,:m7 .")),
         notes("LA FA DO SOL", ["A3!:m", "F3!:M", "C4!:M", "G3!:M"].map { $0 + " " + x(13, "-") + " . ." }.joined(separator: " ")),
         notes("LA SOL FA MI", ["A3!:m7", "G3!:M", "F3!:M7", "E3!:m7"].map { ". . " + $0 + " - . . . . . . " + $0.replacingOccurrences(of: "!", with: ",") + " - . . . ." }.joined(separator: " ")),
+        notes("AFRO", "A3!:m9 . . . . . A3:m9 . . . G3!:sus4 . . . . ."),
+        notes("BOSSA", "A3!:m9 - . A3:m9 - . . A3:m9 - . D3!:69 - . D3:69 - ."),
+        notes("JAZZ", "D3!:m9 - - . . . D3,:m9 . G3!:69 - - . . . . . C4!:M9 - - . . . C4,:M9 . A3!:m11 - - . . . . ."),
+        notes("TRANSE", x(4, ". A3:m A3!:m .")),
+        notes("GARAGE", ". . A3!:m9 . . A3:m9 . . . . G3!:69 . . G3:69 . ."),
+        notes("NOIRES", x(4, "A3!:m7 - . .")),
+        notes("SOUPIRS", ". . . . . . . . . . . . A3!:m9 - . ."),
+        notes("SYNTHWAVE", "A3!:m - - - - - - - - - - - - - - . F3!:M - - - - - - . G3!:M - - - - - - ."),
+        notes("CINQ TEMPS", "A3!:m7 - - . . . . . A3:m7 - . . D3!:69 - - . . . . ."),
+        notes("FA SOL LA MI", ["F3!:M7", "G3!:69", "A3!:m7", "E3!:m7"].map { "\($0) - - - - . . ." }.joined(separator: " ")),
+    ]
+    /// Des paroles : VOIX les dit, un autre oscillateur n'en garde que les notes.
+    private static let spoken = [
+        notes("COMPTE", "A2!=one . . . A2!=two . . . A2!=three . . . A2!=four . . ."),
+        notes("COMPTE À REBOURS", "A2!=ten . . . A2!=nine . . . A2!=eight . . . A2!=seven . . . A2!=six . . . A2!=five . . . A2!=four . . . A2!=three . . . A2!=two . . . A2!=one . . . A2!=zero . . . . . . . . . . . . . . . . . . . . . . ."),
+        notes("UN DEUX", "A2!=one . A2!=two . A2!=one . A2!=two . A2!=one . A2!=two . C3!=three . E3!=four ."),
+        notes("VALSE", "A2!=one . . . A2!=two . . . A2!=three . . ."),
+        notes("CINQ TEMPS", "A2!=one . . . A2!=two . . . A2!=three . . . A2!=four . . . A2!=five . . ."),
+        notes("TÉLÉPHONE", "A2!=zero . C3!=six . E2!=one . G2!=two . C3!=eight . A2!=zero . D3!=four . E3!=seven . . . . . . . . . . . . . . . . ."),
+        notes("ALPHABET", "A2!=a . A2!=b . A2!=c . A2!=d . A2!=e . A2!=f . A2!=g . A2!=h . A2!=i . A2!=j . A2!=k . A2!=l . A2!=m . A2!=n . A2!=o . A2!=p . A2!=q . A2!=r . A2!=s . A2!=t . A2!=u . A2!=v . A2!=w . A2!=x . A2!=y . A2!=z . . . . . . . . . . . . ."),
+        notes("A B C", "A2!=a . C3!=b . E3!=c . A2!=a . C3!=b . D3!=c . . . . ."),
+        notes("V C A", "A2!=v . . C3!=c . . E3!=a . . . . . . . . ."),
+        notes("MÉLODIE DE LETTRES", "A2!=a . C3!=e . E3!=g . D3!=d . C3!=c . E2!=e . G2!=g . B2!=b ."),
+        notes("RADIO", "A2!=alpha . . . . . . . A2!=bravo . . . . . . . A2!=charlie . . . . . . . A2!=delta . . . . . . ."),
+        notes("TANGO", "A2!=tango . . . A2!=tango . . . E3!=echo . . . C3!=tango . . ."),
+        notes("WHISKEY", "A2!=whiskey . . . . . . . C3!=tango . . . . . . . A2!=foxtrot . . . . . . . . . . . . . . ."),
+        notes("COULEURS", "A2!=red . . . A2!=orange . . . A2!=yellow . . . A2!=green . . . A2!=blue . . . A2!=indigo . . . A2!=violet . . . . . . ."),
+        notes("FEUX", "A2!=red . . . A2!=red . . . C3!=green . . . . . . ."),
+        notes("MACHINE", "A2!=machine . . . . . . . A2!=control . . . . . . ."),
+        notes("ÉLECTRONIQUE", "A2!=electronic . . . . . . . C3!=digital . . . . . . ."),
+        notes("SYNTHÉTISEUR", "A2!=synthesizer . . . . . . . . . . . . . . . G2!=sequencer . . . . . . . . . . . . . . . A2!=oscillator . . . . . . . . . . . . . . . E2!=generator . . . . . . . . . . . . . . ."),
+        notes("MODULAIRE", "A2!=modular . . . . . . . C3!=filter . . . . . . . A2!=patch . . . . . . . G2!=voltage . . . . . . ."),
+        notes("FRÉQUENCE", "A2!=frequency . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . ."),
+        notes("BÉGAIEMENT", "A2!=patch . A2=patch A2=patch . . A2!=clock . A2*=patch . . A2=patch C3!=knob . . ."),
+        notes("TIC TAC", "A2!=clock . . . . . . . E2!=clock . . . . . . ."),
+        notes("AU HASARD", "A2?=x C3?=q A2?=z E3?=k G2?=j A2?=b D3?=t C3?=p A2?=w E2?=h G2?=r C3?=d A2?=f E3?=m D3?=s C3?=v"),
+        notes("SIRÈNE PARLÉE", "A2!=echo . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . ."),
+        notes("VOYELLES", "A2!=A . A2=E . A2=I . A2=O . A2!=U . A2=O . A2=I . A2=E ."),
+        notes("YAOURT", "A2!=A . C3=E A2=O . E3!=I . D3=A C3!=O . A2=U . G2=E . A2=A ."),
+        notes("SCAT", "A3!=A A3=U . C4=A . D4=I . E4!=A . D4=U C4=A . A3=O G3=U . ."),
+        notes("CHŒUR", "A3!=A - - - - - - - - - - - - - - - G3=O - - - - - - - - - - - - - - - F3=U - - - - - - - - - - - - - - - E3=A - - - - - - - - - - - - - - -"),
+        notes("MANTRA", "A2!=O - - - - - - - A2=U - - - - - - -"),
+        notes("APPEL", "E3!=E - - . C3=O - . . A2=A - - - - - . ."),
+        notes("HOQUET", "A3!=A . . C4=O . . A3=A . . E4!=I . . D4=O . C4=A ."),
     ]
     private static let evens = [(2, 5), (3, 7), (3, 8), (5, 8), (4, 9), (5, 9), (3, 10), (4, 11), (5, 12), (7, 12), (5, 13), (3, 16), (5, 16), (7, 16), (9, 16), (11, 16)].map { even($0, $1) }
 
-    private static let shelves: [(String, [Part])] = [("KICKS", kicks), ("CAISSES", snares), ("HATS", hats), ("PERCUS", percs), ("BASSES", basses), ("ARPÈGES", arps), ("MÉLODIES", tunes), ("ACCORDS", harmony), ("EUCLIDE", evens)]
+    /// Le son qui va au style de chaque partie ; le premier cité sert à celles qui ne sont pas nommées.
+    private static let voices: [String: String] = [
+        "KICKS": "CLUB: QUATRE TEMPS, ROULANT; 909: QUATRE ET RELANCE, DEUX TEMPS; HANGAR: TECHNO CASSÉ; ROND: BOOM BAP; POUSSIÈRE: HIP-HOP LENT; LONG 808: TRAP, DRILL; PROFOND: DEMI-TEMPS, MARCHE LENTE; SEC: ÉLECTRO, BREAK, DRUM AND BASS; BÉTON: DUBSTEP; CHAUD: TROIS-TROIS-DEUX, DISCO LOURD; SOURD: SUR LE TROIS, PRESQUE RIEN, CŒUR; GABBER: MARTEAU; CUIR: VALSE, AFRO, CINQ TEMPS; BOUM: FOOTWORK; DISTO LONGUE: PHONK, INDUSTRIEL; BOIS CREUX: BOSSA; POP: MOTORIK, ROCK",
+        "CAISSES": "CLAP: DEUX ET QUATRE, CONTRETEMPS, CLAP DOUBLE; GRENIER: FANTÔMES; CLAIRE: BREAK, FIN DE PHRASE; GRASSE: DEMI-TEMPS, ROCK; 808: TRAP ROULÉE, DRILL; RIM: TROIS-TROIS-DEUX, RIM DUB, AFRO, UN SUR TROIS; SÈCHE: ÉLECTRO, ROULEMENT; CLAP SEC: GARAGE, FOOTWORK; CASSÉE: DÉCALÉE; PEAU SEULE: MARCHE; PAPIER: AU HASARD, BALAIS; BÂTONS: SAMBA; HALL: EN FIN DE TOUR, UN SEUL; FEUTRÉE: CINQ TEMPS",
+        "HATS": "FERMÉ: CONTRETEMPS, CROCHES, HOUSE, OUVERT SUR QUATRE; FIN: DOUBLES, DUB, CINQ PAS; SOIE: DISCO; RIDE: NOIRES, JAZZ, CINQ TEMPS; VINYLE: BOOM BAP; 808 FERMÉ: TRAP, TRAP FOLLE, DRILL, PHONK; BRUIT COURT: GARAGE, BREAK; MÉTAL: ÉLECTRO, SEPT PAS; SHAKER: GALOP, AFRO; ACIDE: VAPEUR, MITRAILLE; SABLE: AU HASARD, NEUF PAS; BOÎTE: FOOTWORK; CYMBALE: SOUFFLE",
+        "PERCUS": "WOODBLOCK: CLAVE SON, CLAVE RUMBA, CLAVE BOSSA, BOIS EN DOUZE, CINQUILLO; AGOGO: CLOCHE EN DOUZE, AGOGO; CONGA: CONGAS, SYNCOPE; TOM GRAVE: TOMS QUI TOMBENT; GOUTTE: GOUTTES, UN SUR TROIS; CLOCHE À VACHE: CLOCHE À VACHE, CLOCHES PHONK; BONGO: RÉPONSE, QUESTION; TÔLE: CINQ PAS, HUIT CONTRE CINQ; VERRE: SEPT PAS; BOUTEILLE: ONZE PAS; TABLA: TABLA; LATINE: SHEKERE; DJEMBÉ: TOMS AFRO; CLIC: TÉLÉGRAPHE, TIC TAC, PLUIE DE CLICS; KETTLE: GAMELAN",
+        "BASSES": "RONDE: HOUSE PROFONDE, CONTRETEMPS, CROCHES, LA FA DO SOL; FUNK: OCTAVES, FUNK; FM SÈCHE: ROULANTE, PULSATION; SUB: TENUE, DUB, REGGAE; ACIDE: ACIDE 1, SEPT PAS; ACIDE CARRÉE: ACIDE 2; CAOUTCHOUC: ACIDE 3; FRANCHE: GARAGE; FM GRONDANTE: TECHNO; 808 CHANTANTE: LONGUE 808, DRILL, PHONK, FOOTWORK; REESE: DRUM AND BASS; CONTREBASSE: PROMENADE, BOSSA; SYNTHÉ DX: LA SOL FA MI, SYNTHWAVE; ÉLECTRIQUE: AFRO, CINQ TEMPS; MOOGUE: MOTORIK, FA SOL LA MI; TB FM: ITALO; RÂPE: INDUSTRIELLE",
+        "ARPÈGES": "SÉQUENCE: MONTÉE, SÉQUENCE, MINEUR SEPT; PINCÉ: DESCENTE, ALLER-RETOUR, DEUX OCTAVES; CARRÉ DOUX: EN CROCHES, PÉDALE; LASER: TROIS CONTRE QUATRE, SEPT PAS; ANALOGUE 6: SUSPENDU, LA SOL FA MI; CRISTAL: CASCADE, ÉTOILES; TRANSE: TRANSE; 8 BITS: TREMBLÉ, LA FA DO SOL; FM PURE: AU HASARD; ANALOGUE 4: ITALO, FA SOL LA MI; LUTH: KORA; REBOND: MINIMAL; HARPE: HARPE; BOÎTE À MUSIQUE: BALLET; MARIMBA: CINQ TEMPS",
+        "MÉLODIES": "CARRÉ DOUX: APPEL, RÉPONSE, SAUTS; CS 80: LANCINANT, LENTE, LA FA DO SOL, HYMNE; BOÎTE À MUSIQUE: BERCEUSE; SCIE: GLISSADE; GLOCKEN: TROIS NOTES, DRILL; CRISTAL: PLUIE FINE, AU LOIN; THÉRÉMINE: SIRÈNE; MARIMBA: CINQ PAS, BALAFON; KOTO: SEPT PAS; VIBRAPHONE: BLUES, JAZZ, CINQ TEMPS; 8 BITS: MACHINE À ÉCRIRE; AGOGO: PHONK; FLÛTE: FLÛTE; KALIMBA: KALIMBA; CUIVRE: CUIVRES; CHROME: FA SOL LA MI",
+        "VOIX": "SPEAKER: COMPTE, VALSE, SYNTHÉTISEUR, CINQ TEMPS; HAUT-PARLEUR: COMPTE À REBOURS, FEUX; SPEAKERINE: UN DEUX, COULEURS, A B C; TÉLÉPHONE: TÉLÉPHONE; SOURIS: ALPHABET, MÉLODIE DE LETTRES; PRESSÉ: V C A, AU HASARD, MODULAIRE, BÉGAIEMENT; BAVARD: RADIO; DUB PARLÉ: TANGO, SIRÈNE PARLÉE; TALKIE-WALKIE: WHISKEY; OGRE: MACHINE; ORDINATEUR: ÉLECTRONIQUE, TIC TAC; RADIO LOINTAINE: FRÉQUENCE; VOYELLES: VOYELLES; SAM: YAOURT; SCAT: SCAT; TÉNOR: CHŒUR, APPEL; MOINES: MANTRA; HOQUET: HOQUET",
+        "ACCORDS": "HOUSE: CONTRETEMPS, HOUSE, PIANO HOUSE; DUB MINEUR: DUB; DUB NEUF: DUB À DEUX; STAB RAVE: RAVE, TROIS-TROIS-DEUX; CORDES LONGUES: TENU, DEUX ACCORDS, LA FA DO SOL, SYNTHWAVE; SKA: REGGAE, SKANK; DEEP: POULS, AFRO; SOLINA: LA SOL FA MI; JAZZ: BOSSA, JAZZ, CINQ TEMPS; CORDES COURTES: TRANSE, NOIRES; GARAGE: GARAGE; DUB PROFOND: SOUPIRS; MAJ7 DOUX: FA SOL LA MI",
+    ]
+    /// Où chercher un son cité sans sa famille, selon la piste ou l'étagère.
+    private static let cupboards: [[String]] = [["KICKS"], ["CAISSES"], ["HATS"], ["PERCUS"], ["BASSES"], ["LEADS", "CLOCHES", "PERCUS"], ["ACCORDS", "NAPPES"], ["VOIX", "TEXTURES", "CLOCHES", "LEADS", "NAPPES"]]
+    private static func sound(_ n: String, _ places: [String]) -> Preset? {
+        for f in places + Presets.families.map(\.name) { if let p = Presets.families.first(where: { $0.name == f })?.presets.first(where: { $0.name == n }) { return p } }
+        faults.append("son \(n)")
+        return nil
+    }
+    private static func voice(_ family: String, _ part: String) -> Preset? {
+        guard let all = voices[family], let k = ["KICKS", "CAISSES", "HATS", "PERCUS", "BASSES", "ARPÈGES", "ACCORDS", "MÉLODIES", "VOIX"].firstIndex(of: family) else { return nil }
+        for x in all.split(separator: ";") {
+            let w = x.split(separator: ":").map { $0.trimmingCharacters(in: .whitespaces) }
+            if w[1].split(separator: ",").contains(where: { $0.trimmingCharacters(in: .whitespaces) == part }) { return sound(w[0], cupboards[k == 7 ? 5 : min(7, k)]) }
+        }
+        faults.append("\(family)/\(part) : pas de son")
+        return nil
+    }
+
+    private static let shelves: [(String, [Part])] = [("KICKS", kicks), ("CAISSES", snares), ("HATS", hats), ("PERCUS", percs), ("BASSES", basses), ("ARPÈGES", arps), ("MÉLODIES", tunes), ("ACCORDS", harmony), ("VOIX", spoken), ("EUCLIDE", evens)]
 
     // MARK: les ensembles
 
     private static let balance: [(Float, Float)] = [(0.56, 0), (0.46, 0), (0.42, 0.15), (0.4, -0.25), (0.5, 0), (0.43, 0.22), (0.43, -0.12), (0.4, 0.1)]
-    private static func kit(_ s: String, _ loud: Float = 1) -> [Preset] {
+    /// Les huit sons d'un ensemble. La grosse caisse et les percussions sont accordées sur la, do ou mi, comme les notes.
+    private static func kit(_ s: String, _ loud: Float) -> [Preset] {
         let w = s.split(separator: "|").map { $0.trimmingCharacters(in: .whitespaces) }
-        let k = w.compactMap { x -> Preset? in
-            let p = x.split(separator: "/").map(String.init)
-            let r = p.count == 2 ? Presets.families.first { $0.name == p[0] }?.presets.first { $0.name == p[1] } : nil
-            if r == nil { faults.append("son \(x)") }
-            return r
+        let k = w.enumerated().compactMap { t, n in t < trackCount ? sound(n, cupboards[t]) : nil }
+        if k.count != trackCount { faults.append("kit de \(k.count) sons : \(s)") }
+        return zip(k.indices, zip(k, balance)).map { t, x in
+            var p = x.0
+            p.sound[P.level] = x.1.0 * loud; p.sound[P.pan] = x.1.1
+            if t == 0 || t == 3 { p.root = [0, 1, -1, 2, -2].map { p.root + $0 }.first { [9, 0, 4].contains(($0 + 12) % 12) } ?? p.root }
+            return p
         }
-        if k.count != trackCount { faults.append("kit de \(k.count) sons") }
-        // l'équilibre de départ : la grosse caisse et la basse devant, le reste réparti dans la stéréo
-        return zip(k, balance).map { p, b in var p = p; p.sound[P.level] = b.0 * loud; p.sound[P.pan] = b.1; return p }
     }
-    private static let kits: [String: [Preset]] = [
-        "club": kit("KICKS/CLUB | CAISSES/CLAP | HATS/FERMÉ | PERCUS/CONGA | BASSES/RONDE | LEADS/SÉQUENCE | ACCORDS/HOUSE | VOIX/VOYELLES"),
-        "hangar": kit("KICKS/HANGAR | CAISSES/909 | HATS/SOMBRE | PERCUS/TÔLE | BASSES/ACIDE | LEADS/LASER | ACCORDS/STAB RAVE | TEXTURES/RADAR"),
-        "dub": kit("KICKS/SOURD | CAISSES/RIM | HATS/FIN | PERCUS/GOUTTE | BASSES/SUB | CLOCHES/FM PURE | ACCORDS/DUB MINEUR | TEXTURES/SONAR"),
-        "rue": kit("KICKS/LONG 808 | CAISSES/808 | HATS/808 FERMÉ | PERCUS/CLOCHE À VACHE | BASSES/SUB | CLOCHES/GLOCKEN | ACCORDS/CORDES COURTES | VOIX/LUTIN"),
-        "grenier": kit("KICKS/ROND | CAISSES/GRENIER | HATS/SABLE | PERCUS/WOODBLOCK | BASSES/CONTREBASSE | CLOCHES/VIBRAPHONE | ACCORDS/MAJ7 DOUX | VOIX/RADIO LOINTAINE"),
-        "robot": kit("KICKS/909 | CAISSES/SÈCHE | HATS/MÉTAL | PERCUS/ZAP | BASSES/FM SÈCHE | LEADS/8 BITS | ACCORDS/CORDES COURTES | VOIX/ROBOT"),
-        "nuit": kit("KICKS/PROFOND | CAISSES/GRASSE | HATS/FERMÉ | PERCUS/TOM GRAVE | BASSES/SYNTHÉ DX | LEADS/CS 80 | NAPPES/SOLINA | CLOCHES/TUBULAIRE"),
-        "soleil": kit("KICKS/BOIS CREUX | CAISSES/RIM | HATS/SHAKER | PERCUS/LATINE | BASSES/ÉLECTRIQUE | CLOCHES/MARIMBA | ACCORDS/HOUSE | CLOCHES/KALIMBA"),
-        "rupture": kit("KICKS/SEC | CAISSES/CLAIRE | HATS/BRUIT COURT | PERCUS/VERRE | BASSES/REESE | LEADS/TABLE QUI TOURNE | NAPPES/SOLINA SOMBRE | VOIX/SAM"),
-        "usine": kit("KICKS/GABBER | CAISSES/CASSÉE | HATS/ACIDE | PERCUS/RESSORT | BASSES/FM GRONDANTE | LEADS/HURLEUR | ACCORDS/QUINTE | TEXTURES/PARASITE", 0.78),
-    ]
     /// Huit parties : « KICKS/QUATRE TEMPS », ou « . » pour une piste qui se tait. Sans famille, c'est celle qui va d'habitude à la piste.
-    private static func set(_ name: String, _ tempo: Float, _ swing: Float, _ k: String, _ s: String) -> Motif {
+    private static func set(_ name: String, _ tempo: Float, _ swing: Float, _ k: String, _ s: String, _ loud: Float = 1) -> Motif {
         let w = s.split(separator: "|").map { $0.trimmingCharacters(in: .whitespaces) }
-        if w.count != trackCount || kits[k] == nil { faults.append("ensemble \(name)") }
+        if w.count != trackCount { faults.append("ensemble \(name)") }
         let parts = w.enumerated().map { t, x -> Part? in
             if x == "." { return nil }
             let p = x.split(separator: "/").map(String.init), f = p.count == 2 ? p[0] : ["KICKS", "CAISSES", "HATS", "PERCUS", "BASSES", "ARPÈGES", "ACCORDS", "MÉLODIES"][t]
@@ -178,60 +319,167 @@ enum Motifs {
             if r == nil { faults.append("\(name) : \(x)") }
             return r
         }
-        return Motif(name: name, parts: parts, kit: kits[k] ?? [], tempo: tempo, swing: swing)
+        return Motif(name: name, parts: parts, kit: kit(k, loud), tempo: tempo, swing: swing)
     }
     private static let sets: [Motif] = [
-        set("HOUSE", 122, 0.2, "club", "QUATRE TEMPS | DEUX ET QUATRE | HOUSE | CONGAS | HOUSE PROFONDE | . | HOUSE | ."),
-        set("HOUSE AU PIANO", 124, 0.15, "club", "ROULANT | DEUX ET QUATRE | DISCO | CLOCHE À VACHE | CONTRETEMPS | . | CONTRETEMPS | RÉPONSE"),
-        set("DISCO", 118, 0.05, "club", "QUATRE TEMPS | DEUX ET QUATRE | DISCO | CONGAS | OCTAVES | EN CROCHES | POULS | ."),
-        set("GARAGE", 132, 0.45, "club", "DEUX TEMPS | GARAGE | GARAGE | SYNCOPE | GARAGE | . | DUB À DEUX | RÉPONSE"),
-        set("TECHNO", 134, 0, "hangar", "QUATRE TEMPS | . | CONTRETEMPS | SEPT PAS | TECHNO | TROIS CONTRE QUATRE | . | ."),
-        set("ACIDE", 128, 0.08, "hangar", "QUATRE ET RELANCE | DEUX ET QUATRE | VAPEUR | . | ACIDE 1 | . | . | ."),
-        set("ACIDE SOMBRE", 136, 0, "hangar", "TECHNO CASSÉ | CONTRETEMPS | DOUBLES | EUCLIDE/5 SUR 13 | ACIDE 3 | . | DUB | ."),
-        set("RAVE", 142, 0, "hangar", "QUATRE TEMPS | DEUX ET QUATRE | DOUBLES | . | CONTRETEMPS | TRANSE | RAVE | ."),
-        set("DUB TECHNO", 120, 0.1, "dub", "QUATRE TEMPS | RIM DUB | DUB | GOUTTES | DUB | . | DUB | TROIS NOTES"),
-        set("DUB LENT", 72, 0.3, "dub", "SUR LE TROIS | RIM DUB | CROCHES | GOUTTES | DUB | . | REGGAE | PLUIE FINE"),
-        set("BRUME", 88, 0, "dub", "PRESQUE RIEN | . | CINQ PAS | ONZE PAS | TENUE | AU HASARD | DUB | PLUIE FINE"),
-        set("TRAP", 140, 0, "rue", "TRAP | TRAP ROULÉE | TRAP | . | LONGUE 808 | . | . | TROIS NOTES"),
-        set("TRAP FOLLE", 146, 0, "rue", "TRAP | DEMI-TEMPS | TRAP FOLLE | RÉPONSE | LONGUE 808 | ALLER-RETOUR | . | ."),
-        set("ÉLECTRO", 126, 0, "robot", "ÉLECTRO | ÉLECTRO | ÉLECTRO | CLOCHE À VACHE | FUNK | . | TROIS-TROIS-DEUX | ."),
-        set("PUCES", 150, 0, "robot", "QUATRE TEMPS | DEUX ET QUATRE | CROCHES | . | LA FA DO SOL | LA FA DO SOL | . | ."),
-        set("ROBOTS EN PANNE", 108, 0.1, "robot", "BREAK | AU HASARD | AU HASARD | CINQ PAS | SEPT PAS | TREMBLÉ | . | CINQ PAS"),
-        set("BOOM BAP", 88, 0.5, "grenier", "BOOM BAP | FANTÔMES | BOOM BAP | . | PROMENADE | . | DUB À DEUX | ."),
-        set("GRENIER", 76, 0.6, "grenier", "HIP-HOP LENT | DEUX ET QUATRE | CROCHES | BOIS EN DOUZE | HOUSE PROFONDE | MÉLODIES/BLUES | DEUX ACCORDS | ."),
-        set("ROUTE DE NUIT", 100, 0, "nuit", "QUATRE TEMPS | DEUX ET QUATRE | CROCHES | . | LA FA DO SOL | MÉLODIES/LA FA DO SOL | LA FA DO SOL | ."),
-        set("GÉNÉRIQUE", 84, 0, "nuit", "DEMI-TEMPS | DEMI-TEMPS | NOIRES | TOMS QUI TOMBENT | LA SOL FA MI | LA SOL FA MI | LA SOL FA MI | ."),
-        set("PLAGE", 104, 0.2, "soleil", "TROIS-TROIS-DEUX | CONTRETEMPS | DOUBLES | CLAVE BOSSA | DUB | PÉDALE | REGGAE | ."),
-        set("CARNAVAL", 98, 0.1, "soleil", "QUATRE TEMPS | TROIS-TROIS-DEUX | GALOP | CLAVE SON | FUNK | . | SKANK | SAUTS"),
-        set("DRUM AND BASS", 174, 0, "rupture", "DRUM AND BASS | FANTÔMES | CROCHES | . | DRUM AND BASS | . | TENU | ."),
-        set("JUNGLE", 164, 0.12, "rupture", "BREAK | BREAK | BREAK | ONZE PAS | DRUM AND BASS | . | . | RÉPONSE"),
-        set("DUBSTEP", 140, 0.1, "rupture", "DUBSTEP | DEMI-TEMPS | GARAGE | GOUTTES | LONGUE 808 | . | TENU | ."),
-        set("USINE", 150, 0, "usine", "MARTEAU | CONTRETEMPS | GALOP | SEPT PAS | ROULANTE | . | . | EUCLIDE/3 SUR 16"),
-        set("CHAÎNE DE MONTAGE", 126, 0, "usine", "TECHNO CASSÉ | DÉCALÉE | SEPT PAS | EUCLIDE/5 SUR 9 | CROCHES | MÉLODIES/SIRÈNE | . | ."),
-        set("POLYRYTHMES", 112, 0, "soleil", "EUCLIDE/3 SUR 8 | EUCLIDE/2 SUR 5 | EUCLIDE/7 SUR 12 | CLOCHE EN DOUZE | SEPT PAS | SUSPENDU | . | CINQ PAS"),
+        set("HOUSE", 122, 0.2, "CLUB | CLAP | FERMÉ | CONGA | RONDE | SÉQUENCE | HOUSE | VOYELLES",
+            "QUATRE TEMPS | DEUX ET QUATRE | HOUSE | CONGAS | HOUSE PROFONDE | . | HOUSE | VOIX/VOYELLES"),
+        set("HOUSE AU PIANO", 124, 0.15, "909 | CLAP LARGE | OUVERT | CLOCHE À VACHE | FRANCHE | PINCÉ | RETRO | AAH",
+            "ROULANT | DEUX ET QUATRE | DISCO | CLOCHE À VACHE | CONTRETEMPS | . | CONTRETEMPS | RÉPONSE"),
+        set("DEEP HOUSE", 120, 0.25, "CHAUD | CLAP SEC | SOIE | BONGO | SOUS-MARIN | FM PURE | DEEP | OOH",
+            "QUATRE TEMPS | DEUX ET QUATRE | CONTRETEMPS | SYNCOPE | HOUSE PROFONDE | . | AFRO | AU LOIN"),
+        set("DISCO", 118, 0.05, "POP | DISCO | SOIE | CONGA | FUNK | CARRÉ DOUX | CORDES COURTES | CUIVRE",
+            "DISCO LOURD | DEUX ET QUATRE | DISCO | CONGAS | OCTAVES | EN CROCHES | POULS | CUIVRES"),
+        set("ITALO", 122, 0, "909 | CLAP LARGE | FERMÉ | TOM FM | TB FM | ANALOGUE 4 | CORDES LONGUES | CS 80",
+            "QUATRE TEMPS | DEUX ET QUATRE | CONTRETEMPS | TOMS QUI TOMBENT | ITALO | ITALO | . | ."),
+        set("GARAGE", 132, 0.45, "SEC | CLAP SEC | BRUIT COURT | CLIC | FRANCHE | REBOND | GARAGE | HOQUET",
+            "DEUX TEMPS | GARAGE | GARAGE | SYNCOPE | GARAGE | . | GARAGE | RÉPONSE"),
+        set("GARAGE DE NUIT", 134, 0.5, "SOURD | RIM | FIN | BOUTEILLE | SUB | CRISTAL | GELÉS | AAH",
+            "DEUX TEMPS | GARAGE | CROCHES | RÉPONSE | TENUE | ÉTOILES | DUB À DEUX | AU LOIN"),
+        set("TECHNO", 134, 0, "HANGAR | 909 | SOMBRE | TÔLE | FM GRONDANTE | LASER | STAB SOMBRE | TALKIE-WALKIE",
+            "QUATRE TEMPS | . | CONTRETEMPS | SEPT PAS | TECHNO | TROIS CONTRE QUATRE | . | VOIX/WHISKEY"),
+        set("TECHNO MINIMALE", 126, 0.1, "MINIMAL | CLAP SEC | FIN | CLIC | FM SÈCHE | REBOND | DUB NEUF | TÉLÉGRAPHE",
+            "QUATRE TEMPS | UN SEUL | DUB | PLUIE DE CLICS | PULSATION | MINIMAL | . | CINQ PAS"),
+        set("TECHNO CASSÉE", 138, 0, "TUNNEL | CASSÉE | LAITON | ÉCLAT | RÂPE | TABLE QUI TOURNE | STAB SOMBRE | PARASITE",
+            "TECHNO CASSÉ | DÉCALÉE | VAPEUR | HUIT CONTRE CINQ | TECHNO | . | DUB | TROIS NOTES"),
+        set("ACIDE", 128, 0.08, "909 | 909 | FERMÉ | CLOCHE À VACHE | ACIDE | GOUTTE D'ACIDE | STAB RAVE | ORDINATEUR",
+            "QUATRE ET RELANCE | DEUX ET QUATRE | VAPEUR | . | ACIDE 1 | . | . | VOIX/MACHINE"),
+        set("ACIDE CARRÉE", 124, 0.12, "CLUB | CLAP | 808 FERMÉ | AGOGO | ACIDE CARRÉE | GOUTTE D'ACIDE | RETRO | SAM",
+            "QUATRE TEMPS | DEUX ET QUATRE | HOUSE | AGOGO | ACIDE 2 | . | SOUPIRS | VOIX/YAOURT"),
+        set("ACIDE SOMBRE", 136, 0, "BÉTON | CLAP SALE | ACIDE | TÔLE | CAOUTCHOUC | RÉSO | STAB SOMBRE | ALIEN",
+            "TECHNO CASSÉ | CONTRETEMPS | DOUBLES | EUCLIDE/5 SUR 13 | ACIDE 3 | . | DUB | ."),
+        set("RAVE", 142, 0, "909 | CRAQUANTE | FERMÉ | ZAP | HOOVER | TRANSE | STAB RAVE | SPEAKERINE",
+            "QUATRE TEMPS | DEUX ET QUATRE | DOUBLES | . | CONTRETEMPS | TRANSE | RAVE | VOIX/COMPTE"),
+        set("TRANSE", 138, 0, "CLUB | CLAP LARGE | OUVERT | ÉCLAT | SCIE SALE | TRANSE | SOLINA | SUPERSCIE",
+            "QUATRE TEMPS | DEUX ET QUATRE | CONTRETEMPS | . | LA FA DO SOL | LA FA DO SOL | LA FA DO SOL | LA FA DO SOL"),
+        set("DUB TECHNO", 120, 0.1, "SOURD | RIM | FIN | GOUTTE | SUB | FM PURE | DUB MINEUR | SONAR",
+            "QUATRE TEMPS | RIM DUB | DUB | GOUTTES | DUB | . | DUB | TROIS NOTES"),
+        set("DUB LENT", 72, 0.3, "CAVE | RIM | FERMÉ | GOUTTE | SUB | KALIMBA | SKA | DUB PARLÉ",
+            "SUR LE TROIS | RIM DUB | CROCHES | GOUTTES | DUB | . | REGGAE | VOIX/TANGO"),
+        set("REGGAE", 76, 0.25, "ROND | PEAU SEULE | FERMÉ | BONGO | RONDE | KALIMBA | SKA | CUIVRE",
+            "SUR LE TROIS | RIM DUB | CROCHES | . | REGGAE | . | SKANK | CUIVRES"),
+        set("BRUME", 88, 0, "SOURD | FEUTRÉE | GRÉSIL | VERRE | SOUS-MARIN | CRISTAL | GELÉS | ÉTHÉRÉ",
+            "PRESQUE RIEN | . | CINQ PAS | ONZE PAS | TENUE | AU HASARD | DUB | PLUIE FINE"),
+        set("GLACIER", 70, 0, "CAVE | HALL | LONG | TRIANGLE | SUB | GLOCKEN | SOLINA | ANGES",
+            "CŒUR | EN FIN DE TOUR | SOUFFLE | GOUTTES | TENUE | ÉTOILES | DEUX ACCORDS | VOIX/CHŒUR"),
+        set("TRAP", 140, 0, "LONG 808 | 808 | 808 FERMÉ | CLOCHE À VACHE | 808 CHANTANTE | GLOCKEN | CORDES GRAVES | TUBULAIRE",
+            "TRAP | TRAP ROULÉE | TRAP | . | LONGUE 808 | . | . | TROIS NOTES"),
+        set("TRAP FOLLE", 146, 0, "BOUM | CLAP SEC | BOÎTE | BIP | 808 CHANTANTE | FLÛTE | PUCE MINEURE | HOQUET",
+            "TRAP | DEMI-TEMPS | TRAP FOLLE | RÉPONSE | LONGUE 808 | ALLER-RETOUR | . | VOIX/HOQUET"),
+        set("DRILL", 142, 0.1, "LONG 808 | SÈCHE | 808 FERMÉ | CLIC | 808 CHANTANTE | VERRE À PIED | CORDES GRAVES | CHŒUR GRAVE",
+            "DRILL | DRILL | DRILL | TÉLÉGRAPHE | DRILL | MÉLODIES/DRILL | . | VOIX/MANTRA"),
+        set("PHONK", 130, 0, "DISTO LONGUE | CLAP SALE | 808 FERMÉ | CLOCHE À VACHE | 808 CHANTANTE | AGOGO | STAB SOMBRE | MÉGAPHONE",
+            "PHONK | DEUX ET QUATRE | PHONK | CLOCHES PHONK | PHONK | . | . | VOIX/UN DEUX", 0.8),
+        set("FOOTWORK", 160, 0, "BOUM | CLAP SEC | BOÎTE | TOM FM | 808 CHANTANTE | PINCÉ | JAZZ | PRESSÉ",
+            "FOOTWORK | FOOTWORK | FOOTWORK | TOMS AFRO | FOOTWORK | . | DUB À DEUX | VOIX/V C A", 0.68),
+        set("ÉLECTRO", 126, 0, "909 | SÈCHE | MÉTAL | CLOCHE À VACHE | FM SÈCHE | 8 BITS | CORDES COURTES | ORDINATEUR",
+            "ÉLECTRO | ÉLECTRO | ÉLECTRO | CLOCHE À VACHE | FUNK | . | TROIS-TROIS-DEUX | VOIX/ÉLECTRONIQUE"),
+        set("PUCES", 150, 0, "SEC | TIMBRE SEUL | BRUIT COURT | BIP | PUCE | ARPÈGE PUCE | PUCE VIVE | PETIT ROBOT",
+            "QUATRE TEMPS | DEUX ET QUATRE | CROCHES | . | LA FA DO SOL | . | LA FA DO SOL | VOIX/SCAT"),
+        set("ROBOTS EN PANNE", 108, 0.1, "CARTON | CASSÉE | MÉTAL | ZAP | TABLE BASSE | LASER | PUCE VIVE | ROBOT",
+            "BREAK | AU HASARD | AU HASARD | CINQ PAS | SEPT PAS | TREMBLÉ | . | VOIX/AU HASARD"),
+        set("BOOM BAP", 88, 0.5, "ROND | GRENIER | VINYLE | WOODBLOCK | CONTREBASSE | VIBRAPHONE | LO-FI | RADIO LOINTAINE",
+            "BOOM BAP | FANTÔMES | BOOM BAP | . | PROMENADE | . | DUB À DEUX | VOIX/FRÉQUENCE"),
+        set("GRENIER", 76, 0.6, "POUSSIÈRE | FEUTRÉE | SABLE | BOIS DX | DOIGTS | GUITARE SÈCHE | LO-FI | OOH",
+            "HIP-HOP LENT | DEUX ET QUATRE | CROCHES | BOIS EN DOUZE | HOUSE PROFONDE | MÉLODIES/BLUES | DEUX ACCORDS | ."),
+        set("CLUB DE JAZZ", 112, 0.6, "CUIR | PAPIER | RIDE | BÂTONS | CONTREBASSE | VIBRAPHONE | JAZZ | FLÛTE",
+            "MARCHE LENTE | BALAIS | JAZZ | . | PROMENADE | MÉLODIES/JAZZ | SOUPIRS | ."),
+        set("ROUTE DE NUIT", 100, 0, "PROFOND | GRASSE | FERMÉ | TOM FM | SYNTHÉ DX | CS 80 | CORDES LONGUES | TUBULAIRE",
+            "QUATRE TEMPS | DEUX ET QUATRE | CROCHES | . | LA FA DO SOL | MÉLODIES/LA FA DO SOL | LA FA DO SOL | ."),
+        set("NÉONS", 108, 0, "909 | HALL | FERMÉ | TOM AIGU | MOOGUE | ANALOGUE 6 | SOLINA | SCIE",
+            "MOTORIK | DEUX ET QUATRE | DOUBLES | TOMS QUI TOMBENT | FA SOL LA MI | FA SOL LA MI | FA SOL LA MI | FA SOL LA MI"),
+        set("GÉNÉRIQUE", 84, 0, "CAVE | HALL | CYMBALE | KETTLE | GRAVE DX | LARMES | CORDES LONGUES | TÉNOR",
+            "DEMI-TEMPS | DEMI-TEMPS | NOIRES | TOMS QUI TOMBENT | LA SOL FA MI | LA SOL FA MI | LA SOL FA MI | VOIX/CHŒUR"),
+        set("AUTOROUTE", 132, 0, "POP | CLAIRE | FIN | TAMBOUR DX | MOOGUE | PLI CHAUD | QUINTE | CARLOS",
+            "MOTORIK | DEUX ET QUATRE | CROCHES | . | MOTORIK | SÉQUENCE | . | LENTE"),
+        set("PLAGE", 104, 0.2, "CHAUD | BÂTONS | SHAKER | LATINE | ÉLECTRIQUE | STEELPAN | MAJ7 DOUX | KALIMBA",
+            "TROIS-TROIS-DEUX | CONTRETEMPS | DOUBLES | CLAVE BOSSA | DUB | PÉDALE | REGGAE | ."),
+        set("BOSSA", 126, 0.1, "BOIS CREUX | BÂTONS | SHAKER | WOODBLOCK | CONTREBASSE | GUITARE | JAZZ | FLÛTE",
+            "BOSSA | . | GALOP | CLAVE BOSSA | BOSSA | . | BOSSA | FLÛTE"),
+        set("CARNAVAL", 98, 0.1, "CHAUD | CRAQUANTE | TAMBOURIN | CLOCHE À VACHE | FUNK | STEELPAN | HOUSE | CUIVRE",
+            "QUATRE TEMPS | TROIS-TROIS-DEUX | GALOP | CLAVE SON | FUNK | . | SKANK | SAUTS"),
+        set("AFRO", 118, 0.15, "CUIR | RIM | CABASA | DJEMBÉ | ÉLECTRIQUE | MARIMBA | DEEP | KALIMBA",
+            "AFRO | AFRO | AFRO | TOMS AFRO | AFRO | KORA | . | KALIMBA"),
+        set("BALAFON", 110, 0.1, "CUIR | BÂTONS | CABASA | AGOGO | DOIGTS | MARIMBA | DEEP | XYLOPHONE",
+            "QUATRE TEMPS | AFRO | AFRO | SHEKERE | AFRO | . | . | BALAFON"),
+        set("DRUM AND BASS", 174, 0, "SEC | CLAIRE | BRUIT COURT | VERRE | REESE | TABLE QUI TOURNE | SOLINA SOMBRE | PRESSÉ",
+            "DRUM AND BASS | FANTÔMES | CROCHES | . | DRUM AND BASS | . | TENU | VOIX/BÉGAIEMENT"),
+        set("LIQUIDE", 172, 0.05, "CHAUD | AIGUË | SOIE | TRIANGLE | SOUS-MARIN | HARPE | CORDES LONGUES | AAH",
+            "DRUM AND BASS | DEUX ET QUATRE | BREAK | . | LA FA DO SOL | LA FA DO SOL | LA FA DO SOL | ."),
+        set("JUNGLE", 164, 0.12, "CARTON | CRAQUANTE | RIDE | BOUTEILLE | SUB | RÉSO | DUB PROFOND | LUTIN",
+            "BREAK | BREAK | BREAK | ONZE PAS | DRUM AND BASS | . | SOUPIRS | RÉPONSE"),
+        set("DUBSTEP", 140, 0.1, "BÉTON | HALL | BRUIT COURT | GOUTTE | WOBBLE | LASER | SOLINA SOMBRE | OGRE",
+            "DUBSTEP | DEMI-TEMPS | GARAGE | GOUTTES | LONGUE 808 | . | TENU | VOIX/MODULAIRE"),
+        set("DUBSTEP HARGNEUX", 144, 0, "DISTO LONGUE | GRASSE | ACIDE | ZAP | GROGNEMENT | HURLEUR | STAB SOMBRE | ALIEN",
+            "DEMI-TEMPS | DEMI-TEMPS | TRAP | . | PHONK | . | RAVE | .", 0.8),
+        set("USINE", 150, 0, "GABBER | CASSÉE | ACIDE | RESSORT | FM GRONDANTE | HURLEUR | QUINTE | PARASITE",
+            "MARTEAU | CONTRETEMPS | GALOP | SEPT PAS | ROULANTE | . | . | EUCLIDE/3 SUR 16", 0.78),
+        set("CHAÎNE DE MONTAGE", 126, 0, "BÉTON | CLAQUE DX | LAITON | TÔLE | RÂPE | THÉRÉMINE | STAB SOMBRE | ORDINATEUR",
+            "INDUSTRIEL | DÉCALÉE | SEPT PAS | EUCLIDE/5 SUR 9 | INDUSTRIELLE | MÉLODIES/SIRÈNE | . | VOIX/TIC TAC", 0.8),
+        set("GABBER", 180, 0, "GABBER | CLAP SALE | ACIDE | TÔLE | HOOVER | HURLEUR | STAB RAVE | HAUT-PARLEUR",
+            "QUATRE TEMPS | CONTRETEMPS | CONTRETEMPS | . | CONTRETEMPS | . | RAVE | VOIX/COMPTE À REBOURS", 0.78),
+        set("ROCK MÉCANIQUE", 136, 0, "POP | GRASSE | BOÎTE | TAMBOUR 25 | FRANCHE | PLI CHAUD | QUINTE | ORCHESTRE",
+            "ROCK | DEUX ET QUATRE | CROCHES | . | CROCHES | . | CONTRETEMPS | ."),
+        set("POLYRYTHMES", 112, 0, "BOIS CREUX | BÂTONS | CABASA | AGOGO | FM BOISÉE | KOTO | JAZZ | MARIMBA",
+            "EUCLIDE/3 SUR 8 | EUCLIDE/2 SUR 5 | EUCLIDE/7 SUR 12 | CLOCHE EN DOUZE | SEPT PAS | SUSPENDU | . | CINQ PAS"),
+        set("CINQ TEMPS", 124, 0.15, "CUIR | FEUTRÉE | RIDE | BONGO | DOIGTS | VIBRAPHONE | JAZZ | SCAT",
+            "CINQ TEMPS | CINQ TEMPS | CINQ TEMPS | . | CINQ TEMPS | . | CINQ TEMPS | VOIX/CINQ TEMPS"),
+        set("GAMELAN", 96, 0, "CUIR | PEAU SEULE | TAMBOURIN | KETTLE | FM BOISÉE | CIMBALUM | GELÉS | GONG",
+            "MARCHE LENTE | . | NOIRES | GAMELAN | PULSATION | BALLET | . | TROIS NOTES"),
+        set("VALSE MÉCANIQUE", 150, 0, "SOURD | BÂTONS | TAMBOURIN | CLIC | CONTREBASSE | BOÎTE À MUSIQUE | CORDES COURTES | SPEAKER",
+            "VALSE | UN SUR TROIS | . | . | . | TROIS CONTRE QUATRE | . | VOIX/VALSE"),
+        set("BOÎTE À MUSIQUE", 80, 0, "SOURD | FEUTRÉE | SOIE | TRIANGLE | SUB | BOÎTE À MUSIQUE | GELÉS | GLOCKEN",
+            "PRESQUE RIEN | . | . | TIC TAC | TENUE | BALLET | SOUPIRS | BERCEUSE"),
+        set("KRAUT COSMIQUE", 118, 0, "CHAUD | PEAU SEULE | TAMBOURIN | BULLE | TB FM | LARMES | SOLINA | THÉRÉMINE",
+            "MOTORIK | DEUX ET QUATRE | CROCHES | GOUTTES | SYNTHWAVE | CASCADE | SYNTHWAVE | ."),
+        set("PANNE DE COURANT", 62, 0, "CAVE | PAPIER | GRÉSIL | ÉCLAT | SUB | CRISTAL | DUB PROFOND | VENT",
+            "CŒUR | AU HASARD | NEUF PAS | PLUIE DE CLICS | TENUE | . | DUB | AU LOIN"),
+        set("CENTRAL TÉLÉPHONIQUE", 116, 0, "MINIMAL | CLAP SEC | FIN | CLIC | FM SÈCHE | 8 BITS | PUCE MINEURE | TÉLÉPHONE",
+            "QUATRE TEMPS | DEUX ET QUATRE | CROCHES | TÉLÉGRAPHE | PULSATION | MINIMAL | . | VOIX/TÉLÉPHONE"),
+        set("DICTÉE", 92, 0.3, "ROND | RIM | VINYLE | WOODBLOCK | RONDE | BOÎTE À MUSIQUE | LO-FI | SOURIS",
+            "BOOM BAP | DEUX ET QUATRE | CROCHES | . | HOUSE PROFONDE | . | SOUPIRS | VOIX/ALPHABET"),
+        set("PAROLE DE MACHINE", 128, 0, "909 | SÈCHE | MÉTAL | ZAP | TABLE BASSE | ANALOGUE 6 | CORDES COURTES | ORDINATEUR",
+            "ÉLECTRO | ÉLECTRO | ÉLECTRO | . | MOTORIK | . | TROIS-TROIS-DEUX | VOIX/SYNTHÉTISEUR"),
+        set("TOUR DE CONTRÔLE", 124, 0.05, "TUNNEL | RIM | SOIE | GOUTTE | SUB | FM PURE | DUB PROFOND | BAVARD",
+            "QUATRE TEMPS | RIM DUB | DUB | . | DUB | . | DUB | VOIX/RADIO"),
+        set("MONASTÈRE", 66, 0, "CAVE | HALL | LONG | TUBULAIRE | SOUS-MARIN | CRISTAL | CORDES GRAVES | MOINES",
+            "CŒUR | EN FIN DE TOUR | SOUFFLE | . | TENUE | . | DEUX ACCORDS | VOIX/MANTRA"),
     ]
-    static let families: [Shelf] = [Shelf(name: "ENSEMBLES", motifs: sets)] + shelves.map { n, p in Shelf(name: n, motifs: p.map { Motif(name: $0.name, parts: [$0]) }) }
+    static let families: [Shelf] = [Shelf(name: "ENSEMBLES", motifs: sets)] + shelves.map { n, p in Shelf(name: n, motifs: p.map { x in Motif(name: x.name, parts: [x], kit: voice(n, x.name).map { [$0] }) }) }
     static var all: [Shelf] { families + [Shelf(name: "LES TIENS", motifs: mine)] }
 
     // MARK: les tiens — un fichier .tresse par motif, avec ses sons et son tempo
 
     static var folder: URL { Store.folder.appendingPathComponent("Motifs", isDirectory: true) }
     private(set) static var mine: [Motif] = []
-    private static func file(_ n: String) -> URL { folder.appendingPathComponent(Recorder.clean(n) + ".tresse") }
+    private static let single = "Pistes seules"
+    private static func file(_ n: String, single s: Bool = false) -> URL { (s ? folder.appendingPathComponent(single, isDirectory: true) : folder).appendingPathComponent(Recorder.clean(n) + ".tresse") }
     static func load() {
-        let f = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
-        mine = f.filter { $0.pathExtension == "tresse" }.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }.compactMap { u in
+        // les motifs entiers d'abord, puis les pistes seules
+        let f = [folder, folder.appendingPathComponent(single, isDirectory: true)].flatMap { d in
+            ((try? FileManager.default.contentsOfDirectory(at: d, includingPropertiesForKeys: nil)) ?? []).sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+        }
+        mine = f.filter { $0.pathExtension == "tresse" }.compactMap { u in
             guard let p = try? Project(data: Data(contentsOf: u)) else { return nil }           // illisible : laissé où il est
+            if u.pathComponents.contains(Self.single), let l = p.patterns[0].lanes.first { return Motif(name: u.deletingPathExtension().lastPathComponent, parts: [Part(lane: l, ours: false)],
+                                                                                                                              kit: p.sounds[0] == Project().sounds[0] ? nil : [Preset(name: p.labels[0], root: 48, sound: p.sounds[0])]) }   // avant la 0.3, le son n'y était pas
             return Motif(name: u.deletingPathExtension().lastPathComponent, parts: p.patterns[0].lanes.map { Part(lane: $0, ours: false) },
                          kit: (0..<trackCount).map { Preset(name: p.labels[$0], root: 48, sound: p.sounds[$0]) }, tempo: p.global[G.tempo], swing: p.global[G.swing])
         }
     }
-    static func keep(_ name: String, _ p: Project, _ pattern: Int) throws {
-        var one = p
+    static func keep(_ name: String, _ p: Project, _ pattern: Int, track: Int? = nil) throws {
+        var one = track == nil ? p : Project()
         one.name = name; one.patterns = [Pattern](repeating: Pattern(), count: patternCount); one.patterns[0] = p.patterns[pattern]
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        try one.encoded().write(to: file(name), options: .atomic)
+        if let t = track { one.patterns[0] = Pattern(); one.patterns[0].lanes[0] = p.patterns[pattern].lanes[t]; one.sounds[0] = p.sounds[t]; one.labels[0] = p.labels[t] }
+        // le même nom remplace, qu'il ait été un motif entier ou une piste seule
+        let to = file(name, single: track != nil), other = file(name, single: track == nil)
+        try FileManager.default.createDirectory(at: to.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try one.encoded().write(to: to, options: .atomic)
+        try? FileManager.default.removeItem(at: other)
         load()
     }
-    static func drop(_ name: String) throws { try FileManager.default.removeItem(at: file(name)); load() }
+    static func drop(_ name: String) throws {
+        let one = mine.first { $0.name == name }.map { !$0.whole } ?? false
+        try FileManager.default.removeItem(at: file(name, single: one)); load()
+    }
 }

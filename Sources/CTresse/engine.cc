@@ -3,6 +3,7 @@
 #include <xmmintrin.h>
 #endif
 #include "CTresse.h"
+#include "arp.h"
 
 #include <algorithm>
 #include <atomic>
@@ -21,6 +22,7 @@ const int B = int(plaits::kBlockSize);
 const float SR = 48000.f;
 // Plaits compte sur l'horloge réelle du module, 47 872 Hz : à 48 kHz il jouerait 4,6 centièmes trop haut.
 const float kTuning = -12.f * std::log2(48000.f / plaits::kCorrectedSampleRate);
+const int kTakeLead = 60;               // échantillons entre l'ordre et le premier son : la prise commence sur l'attaque
 const int kLead = 6;                    // blocs entre l'ordre et l'attaque : Plaits retarde son TRIG d'autant
 
 template <typename T, uint32_t N> struct Ring {     // un seul qui écrit, un seul qui lit
@@ -43,7 +45,7 @@ template <typename T, uint32_t N> struct Ring {     // un seul qui écrit, un se
     void clear() { w = 0; r = 0; }
 };
 
-enum Kind : uint8_t { SET, GLOBAL, STEP, LENGTH, PLAY, REC, PATTERN, NOTE };
+enum Kind : uint8_t { SET, GLOBAL, STEP, LENGTH, PLAY, REC, PATTERN, NOTE, TAKE, TAKE_END, TASTE, ARP, ARPSTEP };
 struct Cmd { Kind kind; int16_t a, b, c; float f; tr_step s; };
 
 struct Svf {                            // filtre à état variable, forme topologique
@@ -55,6 +57,28 @@ struct Svf {                            // filtre à état variable, forme topol
         float bp = g * hp + s1; s1 = g * hp + bp;
         lp = g * bp + s2; s2 = g * bp + lp;
     }
+};
+
+const double kArpRate[TR_ARP_RATES] = {4, 2, 4 / 3.0, 1, 2 / 3.0, 0.5};     // la durée d'un pas d'arpège, en pas
+const int8_t kArpChord[TR_ARP_CHORDS][6] = {
+    {0, -1}, {0, 12, -1}, {0, 7, -1}, {0, 4, 7, -1}, {0, 3, 7, -1}, {0, 5, 7, -1}, {0, 4, 7, 10, -1}, {0, 4, 7, 11, -1}, {0, 3, 7, 10, -1},
+    {0, 4, 7, 9, 14, -1}, {0, 4, 7, 11, 14, -1}, {0, 3, 7, 10, 14, -1}, {0, 3, 7, 10, 14, 17}, {0, 3, 6, 9, -1}, {0, 4, 8, -1},
+};
+
+struct Arp {
+    float p[TR_ARP_PARAMS]; tr_step s[TR_ARP_STEPMAX];
+    bool down[128]; int fingers;        // les touches enfoncées
+    int held[16], nh, vel;              // ce qui s'égrène, dans l'ordre d'arrivée
+    bool step; double until; float lock[TR_LOCKS];      // l'arpège vient d'un pas du séquenceur, et finit avec lui
+    double origin; int64_t tick, wrote;
+    int pos, dir, oct, count, loop; bool tied;
+    ArpOrder o;
+    bool is(int k) const { return p[k] > 0.5f; }
+    int at(int k, int top) const { return std::max(0, std::min(top, int(p[k] + 0.5f))); }
+    double rate() const { return kArpRate[at(TR_ARP_RATE, TR_ARP_RATES - 1)]; }
+    bool playing() const { return nh > 0 && !step; }     // tenu par les doigts, ou par MAINTIEN
+    void clear() { nh = 0; step = false; tied = false; }
+    void restart() { dir = 1; oct = count = loop = 0; tied = false; wrote = -1; pos = at(TR_ARP_DIR, 3) == 1 ? at(TR_ARP_LENGTH, TR_ARP_STEPMAX) - 1 : 0; o.restart(); }
 };
 
 struct Track {
@@ -77,7 +101,7 @@ struct Track {
 };
 
 struct Engine {
-    Track t[TR_TRACKS];
+    Track t[TR_TRACKS]; Arp arp[TR_TRACKS]; double freePos;  // l'heure de l'arpège quand rien ne joue
     float g[TR_GLOBALS];
     tr_step steps[TR_PATTERNS][TR_TRACKS][TR_STEPS];
     uint8_t len[TR_PATTERNS][TR_TRACKS];
@@ -92,12 +116,19 @@ struct Engine {
     uint16_t room[32768]; rings::Reverb reverb;
     float duckEnv, duck, limit, vol, satur;
 
+    // la prise : des instants en échantillons, comptés depuis le démarrage
+    int takePhase, takeShown, takeBars; bool takeHalt, takeCut;
+    int64_t clock, takeFrom, takeTo, takeStep; double takePos;
+    void takeAtStep(); void takeStop(int64_t at, bool cut);
+
     float outL[plaits::kMaxBlockSize], outR[plaits::kMaxBlockSize]; int left;
 
     void boot(); void block(); void drain(); void handle(const Cmd &);
     void sequence(); void fireStep(int, int64_t); void fire(int, float note, float vel, float gateBlocks, bool slide, const float *lock);
     void voice(int, float *, float *, float *, float *);
     void live(int, int, int);
+    void arpKey(int, int, int); void arpBuild(Arp &); void arpFire(int, double at); void arps(double now);
+    double swung(double at) const;
     float rnd() { seed = seed * 1664525u + 1013904223u; return (seed >> 8) / 16777216.f; }
     double perBlock() const { return B * double(g[TR_TEMPO]) * 4 / 60 / SR; }       // pas par bloc
 };
@@ -107,10 +138,12 @@ Ring<Cmd, 65536> uiQ;
 Ring<Cmd, 1024> midiQ;
 Ring<tr_written, 1024> written;
 Ring<float, 1 << 20> take;
-std::atomic<bool> taking{false}, lost{false};
+std::atomic<bool> lost{false}, sTakeCut{false};
+std::atomic<int> sTake{0}, sTakeBars{0};
+std::atomic<double> sTakeAt{0};
 std::atomic<float> peaks[10], scope[TR_TRACKS][TR_SCOPE];
 std::atomic<uint32_t> scopeAt{0}, hits[TR_TRACKS];
-std::atomic<int> sPattern, sQueued, sStep[TR_TRACKS];
+std::atomic<int> sPattern, sQueued, sStep[TR_TRACKS], sArp[TR_TRACKS], sNote[TR_TRACKS];
 std::atomic<bool> sPlaying, sRec;
 std::atomic<double> sPos;
 std::atomic<float> sDuck;
@@ -139,6 +172,13 @@ void Engine::boot() {
         }
     }
     g[TR_TEMPO] = 120; g[TR_VOLUME] = 0.8f; g[TR_DLY_TIME] = 7; g[TR_DLY_FEED] = 0.4f; g[TR_ROOM] = 0.5f;
+    for (Arp &a : arp) {
+        std::memset(static_cast<void *>(&a), 0, sizeof a);
+        a.p[TR_ARP_OCTAVES] = 1; a.p[TR_ARP_RATE] = 3; a.p[TR_ARP_GATE] = 0.5f; a.p[TR_ARP_LENGTH] = 1;
+        for (auto &s : a.s) s = tr_step{1, 64, 100, 100, 1, 0, 50, 0, {-1, -1, -1, -1}};
+        a.restart();
+    }
+    freePos = 0;
     playing = rec = false; pattern = 0; queued = -1; chainFrom = chainTo = queuedTo = 0;
     pos = 0; next = start = 0; seed = 1;
     std::memset(dly, 0, sizeof dly); dw = 0; dtime = 12000; dlp[0] = dlp[1] = dhp[0] = dhp[1] = 0;
@@ -146,6 +186,7 @@ void Engine::boot() {
     reverb.Init(room);
     reverb.set_amount(1); reverb.set_input_gain(0.2f); reverb.set_lp(0.7f); reverb.set_time(0.7f);
     duckEnv = 0; duck = 1; limit = 0; vol = 0; satur = 0; left = 0;
+    takePhase = takeShown = takeBars = 0; takeHalt = takeCut = false; clock = 0; takeFrom = takeTo = -1; takeStep = 0; takePos = 0;
 }
 
 /// Prépare une attaque ; elle sonnera dans kLead blocs. gateBlocks < 0 : jusqu'au relâchement.
@@ -167,7 +208,15 @@ void Engine::fireStep(int k, int64_t n) {
     const tr_step &s = steps[pattern][k][i];
     if (!s.on) return;
     if (s.prob < 100 && rnd() * 100 >= s.prob) return;
-    if (x.held >= 0) return;            // les doigts passent avant la machine
+    if (x.held >= 0 || arp[k].playing()) return;            // les doigts passent avant la machine
+    Arp &a = arp[k];
+    if (a.is(TR_ARP_ON) && a.is(TR_ARP_STEPS)) {
+        a.held[0] = s.note; a.nh = 1; a.vel = s.vel; a.step = true; a.until = double(n) + s.len / 8.0;
+        std::copy(s.lock, s.lock + TR_LOCKS, a.lock);
+        a.origin = double(n); a.tick = 0; x.again = 0;
+        a.restart(); arpBuild(a);
+        return;
+    }
     const tr_step &after = steps[pattern][k][(i + 1) % l];
     int r = std::max(1, int(s.ratchet));
     double gate = s.len / 8.0;
@@ -177,8 +226,21 @@ void Engine::fireStep(int k, int64_t n) {
     fire(k, s.note, s.vel / 127.f, float(gate / perBlock()), s.slide, s.lock);
 }
 
+/// Le pas `next` va partir : la prise commence-t-elle ici, ou finit-elle ?
+void Engine::takeAtStep() {
+    if (takePhase == 1 && (next - start) % 16 == 0) {
+        takePhase = 2; takeStep = next; takePos = pos; takeTo = -1;
+        takeFrom = clock + kTakeLead;
+    } else if (takePhase == 2 && takeTo < 0 && takeBars > 0 && next == takeStep + 16 * int64_t(takeBars)) {
+        // la durée exacte, à l'échantillon, et non au bloc
+        takeStop(clock + int64_t(std::llround((takePos + 16.0 * takeBars - pos) / perBlock() * B)) + kTakeLead, false);
+        if (takeHalt) handle({PLAY, 0, 0, 0, 0, {}});
+    }
+}
+void Engine::takeStop(int64_t at, bool cut) { takeTo = at; takeCut = cut; }
+
 void Engine::sequence() {
-    if (!playing) return;
+    if (!playing) { arps(freePos); freePos += perBlock(); return; }
     for (;;) {
         double at = double(next) + ((next - start) & 1 ? g[TR_SWING] * 0.5 : 0);
         if (pos < at) break;
@@ -192,6 +254,8 @@ void Engine::sequence() {
                 pattern = pattern >= chainTo || pattern < chainFrom ? chainFrom : pattern + 1; start = next;
             }
         }
+        takeAtStep();
+        if (!playing) return;
         for (int k = 0; k < TR_TRACKS; k++) fireStep(k, next);
         next++;
     }
@@ -202,12 +266,127 @@ void Engine::sequence() {
             fire(k, x.againStep.note, x.againStep.vel / 127.f, float(0.5 * x.againEvery / perBlock()), false, x.againStep.lock);
         }
     }
+    arps(pos);
     pos += perBlock();
+}
+
+/// Le swing de la grille, étendu à tout instant : un pas sur deux s'étire, le suivant se resserre.
+double Engine::swung(double at) const {
+    double f = at - double(start), in = f - 2 * std::floor(f / 2);
+    return at + (in <= 1 ? in : 2 - in) * g[TR_SWING] * 0.5;
+}
+void Engine::arpBuild(Arp &a) {
+    a.o.order = a.at(TR_ARP_ORDER, TR_ARP_ORDERS - 1); a.o.octaves = std::max(1, a.at(TR_ARP_OCTAVES, 4));
+    a.o.np = 0;
+    const int8_t *c = kArpChord[a.at(TR_ARP_CHORD, TR_ARP_CHORDS - 1)];
+    for (int k = 0; k < a.nh; k++) for (int j = 0; j < 6 && c[j] >= 0; j++) a.o.add(a.held[k] + c[j]);
+    a.o.build([&] { return rnd(); });
+}
+/// Une touche, quand l'arpégiateur est en marche.
+void Engine::arpKey(int k, int note, int vel) {
+    Arp &a = arp[k];
+    if (vel > 0) {
+        if (a.down[note]) return;
+        bool first = a.fingers == 0;
+        a.down[note] = true; a.fingers++;
+        if (first || a.step) {          // un nouvel accord : il part sur la grille, ou tout de suite si rien ne joue
+            a.clear(); a.restart(); t[k].again = 0;
+            if (playing) { a.origin = 0; a.tick = int64_t(std::ceil(pos / a.rate() - 0.25)); } else { a.origin = freePos; a.tick = 0; }
+        }
+        if (a.nh < 16 && std::find(a.held, a.held + a.nh, note) == a.held + a.nh) a.held[a.nh++] = note;
+        a.vel = vel;
+    } else {
+        if (!a.down[note]) return;
+        a.down[note] = false; a.fingers--;
+        if (a.is(TR_ARP_LATCH) || a.step) return;
+        a.nh = int(std::remove(a.held, a.held + a.nh, note) - a.held);
+    }
+    arpBuild(a);
+}
+void Engine::arpFire(int k, double at) {
+    Arp &a = arp[k]; Track &x = t[k];
+    int len = std::max(1, a.at(TR_ARP_LENGTH, TR_ARP_STEPMAX)), octs = std::max(1, a.at(TR_ARP_OCTAVES, 4));
+    if (a.pos >= len) a.pos %= len;
+    if (a.oct >= octs) a.oct = 0;
+    bool chord = !a.is(TR_ARP_MODE);
+    int here = a.pos, loop = a.loop;
+    tr_step s = a.s[here];
+    auto lane = [&](int l) -> const tr_step & { int n = a.at(l, TR_ARP_STEPMAX); return n ? a.s[a.count % n] : a.s[here]; };
+    s.vel = lane(TR_ARP_LANE_VEL).vel; s.len = lane(TR_ARP_LANE_GATE).len; s.prob = lane(TR_ARP_LANE_PROB).prob; s.ratchet = lane(TR_ARP_LANE_RATCHET).ratchet;
+    int note = -1;
+    // le pas prend sa note même s'il se tait : le rythme et l'ordre restent alignés
+    if (s.on) note = chord ? a.o.next([&] { return rnd(); }) : a.held[a.nh - 1] + int(s.note) - 64 + 12 * a.oct;
+    bool sounds = note >= 0 && note < 128 && (s.spare == 0 || loop % (s.spare >> 4) == (s.spare & 15) - 1) && (s.prob >= 100 || rnd() * 100 < s.prob);
+    // avancer
+    a.count++;
+    auto wrap = [&] { a.loop++; a.oct = (a.oct + 1) % octs; };
+    switch (a.at(TR_ARP_DIR, 3)) {
+    case 0: if (++a.pos >= len) { a.pos = 0; wrap(); } break;
+    case 1: if (--a.pos < 0) { a.pos = len - 1; wrap(); } break;
+    case 2:
+        if (len == 1) { wrap(); break; }
+        a.pos += a.dir;
+        if (a.pos >= len) { a.dir = -1; a.pos = len - 2; } else if (a.pos < 0) { a.dir = 1; a.pos = 1; wrap(); }
+        break;
+    default:
+        a.pos = std::min(len - 1, int(rnd() * len));
+        if (a.count % len == 0) { a.loop++; a.oct = std::min(octs - 1, int(rnd() * octs)); }
+    }
+    sArp[k].store(here, std::memory_order_relaxed);
+    if (!sounds) { a.tied = false; return; }
+    sNote[k].store(note, std::memory_order_relaxed);
+    double rate = a.rate();
+    int r = std::max(1, std::min(4, int(s.ratchet)));
+    double gate = s.len / 100.0 * std::pow(4.0, a.p[TR_ARP_GATE] * 2 - 1);
+    gate = std::max(0.05, std::min(1.0, gate));
+    bool tie = s.slide && r == 1;
+    if (r > 1) gate = std::min(gate, 0.85) / r;
+    if (tie) gate = 1.5;                // assez long pour atteindre le suivant, même avec du swing
+    int vel = std::max(1, std::min(127, int(s.vel * a.vel / 100.f + 0.5f)));
+    bool slide = a.tied && x.gate;
+    a.tied = tie;
+    x.again = r - 1; x.againEvery = rate / r; x.againAt = (playing ? pos : freePos) + x.againEvery;
+    x.againStep = tr_step{1, uint8_t(note), uint8_t(vel), 100, 1, 0, 4, 0, {-1, -1, -1, -1}};
+    if (a.step) std::copy(a.lock, a.lock + TR_LOCKS, x.againStep.lock);
+    fire(k, float(note), vel / 127.f, float(gate * rate / perBlock()), slide, x.againStep.lock);
+    // REC : l'arpège s'écrit dans les pas, une note par pas au plus
+    if (playing && rec && !a.step) {
+        int64_t q = int64_t(std::floor(at + 0.5));
+        if (q >= start && q != a.wrote) {
+            a.wrote = q;
+            int l = this->len[pattern][k], i = int((q - start) % l);
+            tr_step w = x.againStep;
+            w.ratchet = uint8_t(r); w.slide = slide; w.len = uint8_t(std::max(1.0, std::min(128.0, std::round((r > 1 ? 0.5 : gate) * rate * 8))));
+            steps[pattern][k][i] = w;
+            written.push({pattern, k, i, w});
+        }
+    }
+}
+void Engine::arps(double now) {
+    for (int k = 0; k < TR_TRACKS; k++) {
+        Arp &a = arp[k]; Track &x = t[k];
+        if (!playing && x.again > 0 && now >= x.againAt) {
+            x.again--; x.againAt += x.againEvery;
+            fire(k, x.againStep.note, x.againStep.vel / 127.f, float(0.5 * x.againEvery / perBlock()), false, x.againStep.lock);
+        }
+        if (!a.is(TR_ARP_ON) || a.nh == 0) { if (sArp[k] >= 0) { sArp[k] = -1; sNote[k] = -1; } continue; }
+        double rate = a.rate();
+        bool even = a.at(TR_ARP_RATE, 5) != 2 && a.at(TR_ARP_RATE, 5) != 4;        // les triolets ne swinguent pas
+        for (;;) {
+            double at = a.origin + double(a.tick) * rate;
+            if (a.step && at >= a.until - 1e-6) { a.clear(); break; }
+            if (now < (playing && even ? swung(at) : at)) break;
+            a.tick++;
+            if (now - at > rate) continue;                                          // en retard d'un pas entier : on le saute
+            arpFire(k, at);
+        }
+    }
 }
 
 /// Une note jouée à la main : elle sonne tout de suite, et s'écrit au pas le plus proche si REC tourne.
 void Engine::live(int k, int note, int vel) {
     Track &x = t[k];
+    if (arp[k].is(TR_ARP_ON) && !(vel == 0 && x.held == note)) { arpKey(k, note, vel); return; }
     if (vel > 0) {
         bool legato = x.held >= 0;
         x.held = note; x.again = 0;
@@ -241,15 +420,46 @@ void Engine::handle(const Cmd &c) {
     case LENGTH: len[c.a][c.b] = uint8_t(c.c); break;
     case REC: rec = c.a; break;
     case NOTE: live(c.a, c.b, c.c); break;
+    case TASTE: if (c.c > 0) { if (!arp[c.a].playing()) fire(c.a, c.b, c.c / 127.f, -1, false, nullptr); } else if (!arp[c.a].playing() && t[c.a].held < 0) t[c.a].gate = false; break;
+    case ARP: {
+        Arp &a = arp[c.a];
+        if (c.f == a.p[c.b]) break;
+        double was = a.rate(), now = playing ? pos : freePos;
+        a.p[c.b] = c.f;
+        if (c.b == TR_ARP_ON) { a.clear(); std::fill(a.down, a.down + 128, false); a.fingers = 0; if (t[c.a].held < 0) { t[c.a].again = 0; t[c.a].gate = false; } }
+        if (c.b == TR_ARP_LATCH && !a.is(TR_ARP_LATCH) && !a.step)     // ce que plus aucun doigt ne tient s'arrête
+            a.nh = int(std::remove_if(a.held, a.held + a.nh, [&](int n) { return !a.down[n]; }) - a.held);
+        if (c.b == TR_ARP_RATE && was != a.rate()) a.tick = int64_t(std::ceil((now - a.origin) / a.rate()));
+        if (c.b == TR_ARP_ORDER) a.o.restart();
+        arpBuild(a);
+        break;
+    }
+    case ARPSTEP: arp[c.a].s[c.b] = c.s; break;
     case PLAY:
         if (bool(c.a) == playing) break;
         playing = c.a;
         if (playing) {
             pos = 0; next = start = 0;
             for (auto &x : t) { x.lfo = 0; x.again = 0; x.skip = -1; }
+            for (Arp &a : arp) { if (a.step) a.clear(); a.origin = 0; a.tick = 0; a.restart(); }
         } else {
+            if (takePhase == 1) takePhase = 0;
+            if (takePhase == 2 && takeTo < 0) takeStop(clock + kTakeLead, true);
+            for (Arp &a : arp) {        // un accord maintenu s'arrête avec la lecture ; un accord tenu continue
+                if (a.step || a.fingers == 0) a.clear();
+                a.nh = a.fingers ? int(std::remove_if(a.held, a.held + a.nh, [&](int n) { return !a.down[n]; }) - a.held) : 0;
+                a.origin = freePos; a.tick = 0; a.restart(); arpBuild(a);
+            }
             for (auto &x : t) { x.again = 0; x.heldStep = -1; if (x.held < 0) x.gate = false; }
             if (queued >= 0) { pattern = queued; chainFrom = queued; chainTo = queuedTo; queued = -1; }
+        }
+        break;
+    case TAKE: takePhase = takeShown = 1; takeBars = c.a; takeHalt = c.b; takeCut = false; takeFrom = takeTo = -1; break;
+    case TAKE_END:
+        if (takePhase == 1) takePhase = 0;
+        else if (takePhase == 2 && takeTo < 0) {
+            if (c.a || !playing) takeStop(clock, true);
+            else takeBars = int(std::max<int64_t>(1, (next - takeStep + 15) / 16));
         }
         break;
     case PATTERN:
@@ -408,8 +618,16 @@ void Engine::block() {
         ps[0] = std::max(ps[0], std::fabs(outL[i])); ps[1] = std::max(ps[1], std::fabs(outR[i]));
     }
     for (int c = 0; c < 2; c++) if (ps[c] > peaks[8 + c].load(std::memory_order_relaxed)) peaks[8 + c].store(ps[c], std::memory_order_relaxed);
-    if (taking.load(std::memory_order_relaxed))
-        for (int i = 0; i < B; i++) if (!take.push(outL[i]) || !take.push(outR[i])) { lost = true; taking = false; break; }
+    for (int i = 0; i < B && takePhase == 2; i++) {
+        int64_t at = clock + i;
+        if (takeTo >= 0 && at >= takeTo) { takePhase = 0; break; }
+        if (at >= takeFrom && (!take.push(outL[i]) || !take.push(outR[i]))) { lost = true; takePhase = 0; }
+    }
+    clock += B;
+    sTakeBars = takeBars; sTakeCut = takeCut;
+    if (takePhase == 2) sTakeAt = std::max(0.0, pos - takePos) / 16;
+    // en dernier, et seulement si ça change : 0 veut dire que tout est dans la file
+    if (takePhase != takeShown) sTake = takeShown = takePhase;
 
     sPlaying = playing; sRec = rec; sPattern = pattern; sQueued = queued; sPos = playing ? pos - double(start) : 0; sDuck = duck;
 }
@@ -420,10 +638,10 @@ extern "C" {
 
 void tr_boot(void) {
     uiQ.clear(); midiQ.clear(); written.clear(); take.clear();
-    taking = lost = false; scopeAt = 0;
+    lost = false; sTake = 0; sTakeBars = 0; sTakeCut = false; sTakeAt = 0; scopeAt = 0;
     for (auto &p : peaks) p = 0;
     for (auto &s : scope) for (auto &v : s) v = 0;
-    for (int k = 0; k < TR_TRACKS; k++) { hits[k] = 0; sStep[k] = 0; }
+    for (int k = 0; k < TR_TRACKS; k++) { hits[k] = 0; sStep[k] = 0; sArp[k] = sNote[k] = -1; }
     sPlaying = sRec = false; sPattern = 0; sQueued = -1; sPos = 0; sDuck = 1;
     e.boot();
 }
@@ -467,13 +685,16 @@ bool tr_play(bool on) { return ui(PLAY, on, 0, 0); }
 bool tr_rec(bool on) { return ui(REC, on, 0, 0); }
 bool tr_pattern(int p, int last) { return in(p, TR_PATTERNS) && in(last, TR_PATTERNS) && ui(PATTERN, p, std::max(p, last), 0); }
 bool tr_note(int t, int n, int v) { return in(t, TR_TRACKS) && in(n, 128) && in(v, 128) && ui(NOTE, t, n, v); }
+bool tr_taste(int t, int n, int v) { return in(t, TR_TRACKS) && in(n, 128) && in(v, 128) && ui(TASTE, t, n, v); }
+bool tr_arp(int t, int p, float v) { return in(t, TR_TRACKS) && in(p, TR_ARP_PARAMS) && std::isfinite(v) && ui(ARP, t, p, 0, v); }
+bool tr_arp_step(int t, int i, tr_step s) { return in(t, TR_TRACKS) && in(i, TR_ARP_STEPMAX) && uiQ.push({ARPSTEP, int16_t(t), int16_t(i), 0, 0, s}); }
 bool tr_midi_note(int t, int n, int v) { return in(t, TR_TRACKS) && in(n, 128) && in(v, 128) && midiQ.push({NOTE, int16_t(t), int16_t(n), int16_t(v), 0, {}}); }
 bool tr_take_written(tr_written *w) { return written.pop(*w); }
 
 tr_state_t tr_state(void) {
     tr_state_t s;
     s.playing = sPlaying; s.rec = sRec; s.pattern = sPattern; s.queued = sQueued; s.pos = sPos; s.duck = sDuck;
-    for (int k = 0; k < TR_TRACKS; k++) { s.step[k] = sStep[k]; s.hits[k] = hits[k]; }
+    for (int k = 0; k < TR_TRACKS; k++) { s.step[k] = sStep[k]; s.hits[k] = hits[k]; s.arp[k] = sArp[k]; s.note[k] = sNote[k]; }
     return s;
 }
 void tr_peaks(float *o) { for (int i = 0; i < 10; i++) o[i] = peaks[i].exchange(0); }
@@ -482,7 +703,16 @@ void tr_scope(int t, float *o, int n) {
     for (int i = 0; i < n; i++) o[i] = scope[t][(at - uint32_t(n) + uint32_t(i)) % TR_SCOPE].load(std::memory_order_relaxed);
 }
 
-void tr_record(bool on) { if (on) { float x; while (take.pop(x)) {} lost = false; } taking = on; }
+bool tr_take(int bars, bool halt) {
+    if (bars < 0 || bars > 999 || sTake != 0) return false;
+    float x; while (take.pop(x)) {}
+    lost = false; sTakeAt = 0; sTake = 1;
+    if (ui(TAKE, bars, halt, 0)) return true;
+    sTake = 0;
+    return false;
+}
+bool tr_take_end(bool now) { return ui(TAKE_END, now, 0, 0); }
+tr_take_info tr_take_state(void) { tr_take_info i; i.phase = sTake; i.bars = sTakeBars; i.at = sTakeAt; i.cut = sTakeCut; return i; }
 uint32_t tr_record_read(float *o, uint32_t frames) {
     uint32_t have = (take.w.load(std::memory_order_acquire) - take.r.load(std::memory_order_relaxed)) / 2, n = std::min(have, frames);
     for (uint32_t i = 0; i < 2 * n; i++) take.pop(o[i]);

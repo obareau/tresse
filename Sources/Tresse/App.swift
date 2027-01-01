@@ -14,6 +14,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         machine.onTick = { [weak self] in self?.housekeeping() }
         machine.outputMenu = { [weak self] in let m = NSMenu(title: "Sortie"); self?.menuNeedsUpdate(m); return m }
         machine.midiMenu = { [weak self] in let m = NSMenu(title: "MIDI"); self?.menuNeedsUpdate(m); return m }
+        machine.takes.output = { [weak self] in self?.audio.device?.uid }
         machine.onTrack = { [weak self] in self?.midi.selected = $0 }
         let room = NSScreen.main?.visibleFrame.size ?? CGSize(width: 1440, height: 900), d = Machine.design
         let s = min(1, room.width * 0.96 / d.width, (room.height - 40) * 0.98 / d.height)
@@ -44,7 +45,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         guard now - lastSave > 2 else { return }
         lastSave = now
         store.save()
-        if let p = store.problem ?? audio.problem ?? midi.problem { machine.problem = p } else if machine.recorder.seconds != nil { machine.problem = nil }
+        if let p = store.problem ?? audio.problem ?? midi.problem { machine.problem = p } else if machine.recorder.busy { machine.problem = nil }
         machine.ports = (midi.label, audio.label)
     }
     func windowDidResignKey(_ n: Notification) { machine.releaseAll() }
@@ -113,14 +114,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
     }
     @objc func showAttic() { try? FileManager.default.createDirectory(at: Self.attic, withIntermediateDirectories: true); NSWorkspace.shared.open(Self.attic) }
-    @objc func showTakes() { try? FileManager.default.createDirectory(at: Recorder.folder, withIntermediateDirectories: true); NSWorkspace.shared.open(Recorder.folder) }
+    @objc func showTakes() { machine.openFolder() }
+    @objc func chooseTakes() { machine.chooseFolder() }
     @objc func undoIt() { store.undo.undo(); machine.needsDisplay = true }
     @objc func redoIt() { store.undo.redo(); machine.needsDisplay = true }
+    @objc func shelf() { machine.toggleShelf() }
     @objc func take() { machine.toggleTake() }
     @objc func sounds() { machine.toggleSounds() }
     @objc func soundAfter() { machine.next(1) }
     @objc func soundBefore() { machine.next(-1) }
+    @objc func arp() { machine.toggleArpPanel() }
+    @objc func arpOn() { machine.toggleArp() }
     @objc func motifs() { machine.toggleMotifs() }
+    @objc func keepPart() { machine.keepPart() }
+    @objc func showMine() { try? FileManager.default.createDirectory(at: Motifs.folder, withIntermediateDirectories: true); NSWorkspace.shared.open(Store.folder) }
     @objc func keepMotif() { machine.keepMotif() }
     @objc func keepSound() { machine.keepSound() }
 
@@ -159,7 +166,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         case #selector(redoIt): i.title = store.undo.redoMenuItemTitle; return store.undo.canRedo
         case #selector(sounds): i.title = machine.braid.open == .sounds ? "Revenir à la tresse" : "Parcourir les sons"
         case #selector(motifs): i.title = machine.braid.open == .motifs ? "Revenir à la tresse" : "Parcourir les motifs"
-        case #selector(take): i.title = machine.recorder.seconds == nil ? "Enregistrer une prise" : "Arrêter la prise"
+        case #selector(take): i.title = !machine.recorder.busy ? "Enregistrer une prise" : "Arrêter la prise"
         default: break
         }
         return true
@@ -179,11 +186,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                        item("Quitter Tresse", #selector(NSApplication.terminate(_:)), "q", mine: false)])
         sub("Projet", [item("Nouveau", #selector(newProject), "n"), item("Ouvrir…", #selector(openProject), "o"), item("Enregistrer sous…", #selector(saveProject), "s"), .separator(),
                        item("Reprendre le projet de départ", #selector(firstProject)), item("Montrer les projets remplacés", #selector(showAttic)), .separator(),
-                       item("Enregistrer une prise", #selector(take), "r"), item("Ouvrir le dossier des prises", #selector(showTakes))])
+                       item("Enregistrer une prise", #selector(take), "r"), item("Étagère des prises", #selector(shelf), "R"), item("Ouvrir le dossier des prises", #selector(showTakes)), item("Choisir le dossier des prises…", #selector(chooseTakes))])
         sub("Édition", [item("Annuler", #selector(undoIt), "z"), item("Rétablir", #selector(redoIt), "Z")])
         let after = item("Suivant", #selector(soundAfter), String(UnicodeScalar(NSDownArrowFunctionKey)!)), before = item("Précédent", #selector(soundBefore), String(UnicodeScalar(NSUpArrowFunctionKey)!))
         sub("Son", [item("Parcourir les sons", #selector(sounds), "b"), after, before, .separator(), item("Garder le son de la piste…", #selector(keepSound), "g")])
-        sub("Motif", [item("Parcourir les motifs", #selector(motifs), "B"), .separator(), item("Garder le motif en cours…", #selector(keepMotif), "G")])
+        sub("Arpège", [item("Régler l'arpégiateur", #selector(arp), "E"), item("Marche, arrêt sur cette piste", #selector(arpOn), "e")])
+        sub("Motif", [item("Parcourir les motifs", #selector(motifs), "B"), .separator(), item("Garder le motif en cours…", #selector(keepMotif), "G"), item("Garder les notes de la piste…", #selector(keepPart)), .separator(), item("Ouvrir le dossier de mes sons et motifs", #selector(showMine))])
         sub("MIDI", []).delegate = target
         sub("Sortie", []).delegate = target
         NSApp.windowsMenu = sub("Fenêtre", [item("Réduire", #selector(NSWindow.performMiniaturize(_:)), "m", mine: false), item("Fermer", #selector(NSWindow.performClose(_:)), "w", mine: false)])

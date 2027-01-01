@@ -90,6 +90,7 @@ struct Project: Equatable {
     var sounds = [[Float]](repeating: P.all.map(\.start), count: trackCount)
     var global = G.all.map(\.start)
     var patterns = [Pattern](repeating: Pattern(), count: patternCount)
+    var arps = [Arp](repeating: Arp(), count: trackCount)
 }
 
 // MARK: le fichier .tresse : du JSON, où chaque réglage porte son nom et où seuls les pas utiles sont écrits.
@@ -99,8 +100,9 @@ private struct FileStep: Codable {
 }
 private struct FileLane: Codable { var piste: Int, longueur: Int, pas: [FileStep] }
 private struct FilePattern: Codable { var motif: Int, pistes: [FileLane] }
+private struct FileArp: Codable { var piste: Int, motif: String, reglages: [String: Float] }
 private struct FileProject: Codable {
-    var format = "tresse", version = 1, nom: String, sons: [String]?, general: [String: Float], pistes: [[String: Float]], motifs: [FilePattern]
+    var format = "tresse", version = 1, nom: String, sons: [String]?, general: [String: Float], pistes: [[String: Float]], motifs: [FilePattern], arpeges: [FileArp]?
 }
 
 extension Project {
@@ -121,9 +123,10 @@ extension Project {
             }
             return lanes.isEmpty ? nil : FilePattern(motif: q + 1, pistes: lanes)
         }
+        let arpeges = arps.enumerated().filter { $0.1 != Arp() }.map { FileArp(piste: $0 + 1, motif: $1.motif, reglages: named($1.v, A.all)) }
         let e = JSONEncoder()
         e.outputFormatting = [.prettyPrinted, .sortedKeys]
-        return try e.encode(FileProject(nom: name, sons: labels, general: named(global, G.all), pistes: sounds.map { named($0, P.all) }, motifs: motifs))
+        return try e.encode(FileProject(nom: name, sons: labels, general: named(global, G.all), pistes: sounds.map { named($0, P.all) }, motifs: motifs, arpeges: arpeges.isEmpty ? nil : arpeges))
     }
 
     init(data: Data) throws {
@@ -135,6 +138,7 @@ extension Project {
         for (t, n) in (f.sons ?? []).prefix(trackCount).enumerated() { labels[t] = n }
         global = read(f.general, G.all)
         for (t, d) in f.pistes.prefix(trackCount).enumerated() { sounds[t] = read(d, P.all) }
+        for a in f.arpeges ?? [] where (1...trackCount).contains(a.piste) { arps[a.piste - 1].v = read(a.reglages, A.all); arps[a.piste - 1].motif = ArpMotif.named[a.motif] == nil ? "" : a.motif }
         func fit(_ v: Int?, _ or: Int, _ r: ClosedRange<Int>) -> Int { min(r.upperBound, max(r.lowerBound, v ?? or)) }
         for p in f.motifs where patterns.indices.contains(p.motif - 1) {
             for l in p.pistes where (1...trackCount).contains(l.piste) {
@@ -204,7 +208,7 @@ enum Say {
     static func percent(_ v: Float) -> String { "\(Int((v * 100).rounded()))" }
     static func param(_ p: Int, _ v: Float, engine: Int) -> String {
         switch p {
-        case P.harm: return EngineInfo.choice(engine, v) ?? percent(v)
+        case P.harm: return engine == Speech.engine ? Speech.place(v) : EngineInfo.choice(engine, v) ?? percent(v)
         case P.tune: return String(format: "%+d", Int(v))
         case P.lfoRate: return lfoRates[Int(v)]
         case P.lfoDest: return dests[Int(v)]

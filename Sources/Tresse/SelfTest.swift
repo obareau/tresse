@@ -150,12 +150,28 @@ enum SelfTest {
         let store = Store()
         store.absorb(got[1]); check(store.project.patterns[0].lanes[4].steps[4].on, "le projet la reçoit")
         // la prise
-        tr_boot(); _ = tr_note(0, 57, 110); tr_record(true)
-        let a = render(1), n = 48_000
-        var b = [Float](repeating: 0, count: 2 * n + 100), g = 0
-        while case let k = Int(b.withUnsafeMutableBufferPointer { tr_record_read($0.baseAddress! + 2 * g, 512) }), k > 0 { g += k; if g + 512 > n { break } }
-        check(g > 47_000 && (0..<g).allSatisfy { b[2 * $0] == a.0[$0] && b[2 * $0 + 1] == a.1[$0] }, "la prise est identique à ce qui sort (\(g) échantillons)")
-        tr_record(false)
+        func took() -> [Float] {
+            var b = [Float](repeating: 0, count: 2048), o: [Float] = []
+            while case let k = Int(tr_record_read(&b, 1024)), k > 0 { o += b[0..<(2 * k)] }
+            return o
+        }
+        func exact(_ bars: Double, _ bpm: Double) -> Int { Int((bars * 240 * 48_000 / bpm).rounded()) }
+        for (bpm, bars) in [(120.0, 2), (116, 3), (133.7, 5)] {
+            tr_boot(); set(0, [P.engine: 21]); for k in 0..<4 { var s = tr_step(on: 1, note: 36, vel: 120, prob: 100, ratchet: 1, slide: 0, len: 4, spare: 0, lock: (-1, -1, -1, -1)); s.note = 36; _ = tr_set_step(0, 0, Int32(4 * k), s) }
+            _ = tr_set_global(Int32(G.tempo), Float(bpm)); _ = render(0.1)
+            _ = tr_take(Int32(bars), true); _ = tr_play(true)
+            let out = render(Double(bars) * 240 / bpm + 1).0, t = took(), n = t.count / 2, at = (0..<(out.count - n)).first { k in (0..<400).allSatisfy { out[k + $0] == t[2 * $0] } && out[k + 200] != 0 } ?? -1
+            check(n == exact(Double(bars), bpm), "\(bars) mesures à \(bpm) BPM : \(n) échantillons, au compte près")
+            check(at >= 0 && (0..<n).allSatisfy { out[at + $0] == t[2 * $0] } && !tr_state().playing && tr_take_state().phase == 0, "identique à ce qui sort ; la lecture s'arrête avec elle")
+            check((t.firstIndex { abs($0) > 0.001 } ?? 9999) < 200, "elle commence sur l'attaque")
+        }
+        tr_boot(); _ = tr_play(true); _ = render(1.3); _ = tr_take(1, false); _ = render(0.3)
+        check(tr_take_state().phase == 1 && took().isEmpty, "en lecture : elle attend la mesure"); _ = render(2.6)
+        check(took().count / 2 == 96_000 && tr_state().playing && !tr_take_state().cut, "puis prend une mesure pile, et la lecture continue")
+        _ = tr_take(0, false); _ = render(0.1); _ = render(5); _ = tr_take_end(false); _ = render(2.2)
+        let free = took().count / 2; check(free % 96_000 == 0 && free > 0 && tr_take_state().bars == free / 96_000, "libre : le second clic finit la mesure (\(free / 96_000) mesures)")
+        _ = tr_take(4, false); _ = render(0.1); _ = tr_take_end(false); _ = render(0.1); check(tr_take_state().phase == 0 && took().isEmpty, "annulée avant de partir : rien")
+        _ = tr_take(4, false); _ = render(3); _ = tr_play(false); _ = render(0.1); check(tr_take_state().cut && tr_take_state().phase == 0 && !took().isEmpty, "lecture arrêtée en route : ce qui est pris reste")
     }
 
     private static func files() {
@@ -172,6 +188,21 @@ enum SelfTest {
         s.undo.undo(); s.undo.undo(); check(s.project == p, "annuler deux fois rend le projet de départ")
         s.undo.redo(); check(s.project.sounds[0][0] == 0.9, "rétablir")
         s.undo.removeAllActions()
+    }
+
+    /// Quelques prises dans le dossier d'essai, pour l'image de l'étagère.
+    static func someTakes() {
+        guard ProcessInfo.processInfo.environment["TRESSE_SUPPORT"] != nil else { return print("à lancer avec TRESSE_SUPPORT") }
+        try? FileManager.default.createDirectory(at: Recorder.folder, withIntermediateDirectories: true)
+        for (i, bars) in [4, 8, 2, 4, 1].enumerated() {
+            let s = Motifs.families[0].motifs[[0, 8, 11, 18, 22][i]]
+            tr_boot(); let store = Store(), m = Machine(store: store); _ = render(0.05); m.tick(); m.toggleMotifs(); m.loadMotif(s); m.tick()
+            _ = tr_take(Int32(bars), true); _ = tr_play(true)
+            guard let f = try? WavFile(Recorder.free("\(s.name.capitalized) - \(bars) mes \(Int(s.tempo)) BPM", in: Recorder.folder)) else { continue }
+            var b = [Float](repeating: 0, count: 8192)
+            repeat { _ = render(0.1); while case let k = Int(tr_record_read(&b, 4096)), k > 0 { b.withUnsafeBufferPointer { try? f.write(UnsafeBufferPointer(rebasing: $0[0..<(2 * k)])) } } } while tr_take_state().phase != 0
+            try? f.close(beats: bars * 4)
+        }
     }
 
     static func demo(to path: String? = nil) {
@@ -199,13 +230,21 @@ enum SelfTest {
     }
 
     /// La façade en image, en pleine lecture, sans ouvrir de fenêtre ni jouer de son.
-    static func snapshot(_ path: String, _ sounds: Bool = false, _ motifs: Bool = false) -> Int32 {
+    static func snapshot(_ path: String, _ sounds: Bool = false, _ motifs: Bool = false, shelf: Bool = false) -> Int32 {
         tr_boot()
+        let arp = CommandLine.arguments.contains("--arp")
         let store = Store(); store.replace(Factory.project)
         _ = render(0.1); _ = tr_pattern(2, 3); _ = tr_play(true); _ = render(2.9)
         let m = Machine(store: store)
-        if motifs { m.tick(); m.toggleMotifs(); if CommandLine.arguments.contains("--partie") { m.track(5); m.braid.family = 6 }; m.nextMotif(1) }
+        if motifs { m.tick(); m.toggleMotifs(); if CommandLine.arguments.contains("--tiens") { try? Motifs.keep("MON MOTIF 1", store.project, 2); try? Motifs.keep("MA PISTE 1", store.project, 2, track: 4); m.track(4); m.braid.family = Motifs.families.count }; if CommandLine.arguments.contains("--partie") { m.track(5); m.braid.family = 6 }; if CommandLine.arguments.contains("--voix") { m.track(7); m.braid.family = Motifs.families.firstIndex { $0.name == "VOIX" }! }; if m.track == 7 { for _ in 0..<19 { m.nextMotif(1) } } else { m.nextMotif(1) } }
         if sounds { m.track(4); m.toggleSounds(); m.nextSound(1) }
+        if arp { m.track(5); m.toggleArpPanel(); store.edit { $0.arps[5][A.on] = 1; $0.arps[5][A.order] = 2; $0.arps[5][A.chord] = 8; if CommandLine.arguments.contains("--transpose") { $0.arps[5][A.mode] = 1; $0.arps[5].load("École de Berlin/" + arpLibrary[3].motifs[1].name) } }; _ = tr_note(5, 57, 100); _ = render(0.4) }
+        if shelf {
+            var done = false
+            m.toggleShelf(); m.takes.reload(except: nil) { done = true }
+            while !done { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02)) }
+            m.braid.freshTake = m.takes.all.first?.url
+        }
         m.layoutSubtreeIfNeeded(); m.tick(); m.tick()
         guard let b = m.bitmapImageRepForCachingDisplay(in: m.bounds) else { return 1 }
         m.cacheDisplay(in: m.bounds, to: b)
@@ -276,9 +315,56 @@ enum SelfTest {
             check((try? Presets.drop("ESSAI")) != nil && Presets.mine.count == mineBefore, "et s'efface")
         }
         click(.sounds); check(!m.braid.browsing, "SONS de nouveau : la tresse revient")
+        // les prises
+        drag(.bars, 24); check(m.bars == 8, "glisser sur MESURES : \(m.bars)"); m.bars = 2
+        func settle(_ s: Double = 0.25) { RunLoop.main.run(until: Date(timeIntervalSinceNow: s)); m.tick() }
+        func shelf() { var done = false; m.takes.reload(except: m.recorder.writing) { done = true }; while !done { settle(0.02) } }
+        if ProcessInfo.processInfo.environment["TRESSE_SUPPORT"] != nil {
+            store.edit { $0.global[G.tempo] = 120; $0.name = "Essai" }
+            click(.take); settle(); _ = render(1); m.tick(); check(tr_take_state().phase == 2 && tr_state().playing, "PRISE à l'arrêt : lance la lecture et enregistre")
+            _ = render(4); settle(0.4); check(!m.recorder.busy && !tr_state().playing, "deux mesures plus tard, tout s'arrête")
+            click(.shelf); shelf()
+            check(m.takes.all.count == 1 && m.takes.all[0].name == "Essai - 2 mes 120 BPM" && m.takes.all[0].seconds == 4 && m.takes.all[0].bars == 2, "sur l'étagère : \(m.takes.all.first?.name ?? "rien"), \(m.takes.all.first?.label ?? "")")
+            click(.take); settle(); _ = render(2.5); m.tick(); click(.take); _ = render(0.05); click(.take); _ = render(0.2); settle(0.4); shelf()
+            check(m.takes.all.count == 2 && m.takes.all.contains { $0.bars == nil && $0.name.contains("coupée") }, "deux clics pendant la prise : coupée net, et c'est écrit dessus")
+            if tr_state().playing { click(.play); go() }
+            let k = m.takes.all.firstIndex { $0.bars == 2 }!, c = m.braid.cassette(k), box = CGPoint(x: c.midX, y: c.midY)
+            func tape(_ t: NSEvent.EventType) -> NSEvent { ev(t, m.braid.convert(CGPoint(x: box.x * m.braid.bounds.width / BraidView.size.width, y: box.y * m.braid.bounds.width / BraidView.size.width), to: nil)) }
+            m.braid.mouseDown(with: tape(.leftMouseDown)); m.braid.mouseUp(with: tape(.leftMouseUp)); settle(0.5)
+            check(m.takes.playing == m.takes.all[k].url && m.takes.progress > 0.02, "clic sur la cassette : elle s'écoute")
+            m.braid.mouseDown(with: tape(.leftMouseDown)); m.braid.mouseUp(with: tape(.leftMouseUp)); check(m.takes.playing == nil, "re-clic : elle s'arrête")
+            let to = try? m.takes.rename(m.takes.all[k], "Essai - coupée à 0m02"); shelf()
+            check(to != nil && m.takes.all.count == 2, "renommer ne remplace jamais une autre prise : \(to?.lastPathComponent ?? "échec")")
+            let away = Recorder.home.deletingLastPathComponent().appendingPathComponent("Ailleurs", isDirectory: true)
+            try? FileManager.default.createDirectory(at: away, withIntermediateDirectories: true)
+            m.settle(away); shelf(); check(Recorder.folder == away && m.takes.all.isEmpty, "autre dossier : l'étagère le montre, vide")
+            click(.take); settle(); _ = render(2); m.settle(nil); _ = render(3); settle(0.4)
+            let there = (try? FileManager.default.contentsOfDirectory(atPath: away.path)) ?? []
+            check(there.count == 1 && there[0].hasPrefix("Essai - 2 mes 120 BPM"), "la prise va dans le dossier choisi à son départ : \(there)")
+            m.settle(away); try? FileManager.default.removeItem(at: away); click(.take); settle(0.3); _ = render(0.3); settle(0.2)
+            check(!m.recorder.busy && !FileManager.default.fileExists(atPath: away.path), "dossier disparu : la prise s'annule et le dit, sans le recréer")
+            if tr_state().playing { click(.play); go() }
+            m.settle(nil); shelf(); check(m.takes.all.count == 2, "retour au dossier d'origine : les prises y sont toujours")
+            click(.shelf); check(!m.braid.browsing, "ÉTAGÈRE de nouveau : la tresse revient")
+            store.edit { $0.global[G.tempo] = 130 }; click(.pattern(4)); go()
+        }
+        // l'arpégiateur
+        do {
+            let was = store.project
+            m.track(5); click(.arp); check(m.braid.open == .arp, "ARP : ses réglages s'ouvrent")
+            func at(_ s: ArpPanel.Spot) { let b = (ArpPanel.fixed + ArpPanel.orders + ArpPanel.chords + ArpPanel.dirs).first { $0.0 == s }!.1; m.braid.tap(CGRect(x: b.midX, y: b.midY, width: 0, height: 0)) }
+            at(.on); at(.order(2)); at(.chord(8)); at(.rate(5)); at(.octave(3)); at(.latch)
+            let a = store.project.arps[5]; check(a.on && a[A.order] == 2 && a[A.chord] == 8 && a[A.rate] == 5 && a[A.octaves] == 3 && a[A.latch] == 1 && (0..<8).allSatisfy { $0 == 5 || store.project.arps[$0] == Arp() }, "chaque touche règle la piste choisie, et elle seule")
+            at(.after); check(store.project.arps[5].name == "Montée", "› : le premier motif d'Arpège"); at(.before); check(store.project.arps[5].motif.isEmpty, "‹ : retour à TOUT DROIT")
+            at(.mode(1)); at(.dir(2)); check(store.project.arps[5][A.dir] == 2, "TRANSPOSÉ : le sens"); at(.mode(0))
+            go(); click(.key(9)); go(); _ = render(1); go(); check(withUnsafeBytes(of: tr_state().note) { $0.bindMemory(to: Int32.self)[5] } >= 0, "une touche, et l'arpège tourne")
+            click(.arp); for _ in 0..<40 where store.project.arps != was.arps { store.undo.undo() }
+            check(store.project.arps == was.arps, "annuler rend tout"); go(); store.edit { $0 = was }; go()
+        }
         // les motifs
         let before = store.project
-        click(.motifs); go(); check(m.braid.open == .motifs && !m.braid.withKit, "MOTIFS : le catalogue s'ouvre, notes seules sur un projet déjà commencé")
+        click(.motifs); go(); check(m.braid.open == .motifs && m.braid.withKit, "MOTIFS : le catalogue s'ouvre, avec les sons")
+        m.braid.tap(CGRect(x: 480, y: 14, width: 0, height: 0)); check(!m.braid.withKit, "le bouton : NOTES SEULES")
         m.braid.family = 0; m.braid.tap(m.braid.cell(0)); go()
         let house = Motifs.families[0].motifs[0]
         check(store.project.patterns[4].lanes[0].steps[0].on && !store.project.patterns[4].lanes[4].isEmpty && store.project.sounds == before.sounds && store.project.global == before.global, "un ensemble écrit les huit pistes sans toucher aux sons")
@@ -289,8 +375,9 @@ enum SelfTest {
         check((0..<trackCount).allSatisfy { store.project.sounds[$0][P.level] == house.kit![$0].sound[P.level] && store.project.sounds[$0][P.mute] == before.sounds[$0][P.mute] }, "et l'équilibre aussi, sans toucher aux muets")
         m.track(4); m.braid.family = 5; let others = store.project.patterns[4].lanes; m.braid.tap(m.braid.cell(0))
         check(lane(4, 4) == Motifs.families[5].motifs[0].parts[0]!.fitted(engine: Int(store.project.sounds[4][P.engine]), root: 0) && (0..<8).allSatisfy { $0 == 4 || lane($0, 4) == others[$0] }, "une partie ne change que sa piste")
+        check(store.project.labels[4] == Motifs.families[5].motifs[0].kit![0].name && (0..<8).allSatisfy { $0 == 4 || store.project.sounds[$0] == house.kit![$0].mixed(to: store.project.sounds[$0]) }, "avec le son de son style, \(store.project.labels[4]), sans toucher aux sept autres")
         m.next(1); check(lane(4, 4).steps[1].note == Motifs.families[5].motifs[1].parts[0]!.lane.steps[1].note, "⌘↓ : la partie suivante")
-        m.track(3); m.braid.family = 4; let percs = Motifs.families[4].motifs.count, root = Presets.families[3].presets.first { $0.name == store.project.labels[3] }!.root
+        m.track(3); m.braid.family = 4; let percs = Motifs.families[4].motifs.count; m.braid.tap(m.braid.cell(0)); let root = Presets.families[3].presets.first { $0.name == store.project.labels[3] }!.root
         for _ in 0..<(percs * 3) { m.next(1) }
         m.braid.tap(m.braid.cell(0)); check(lane(3, 4).steps[0].note == root, "trois tours de percussions : la hauteur ne dérive pas")
         if ProcessInfo.processInfo.environment["TRESSE_SUPPORT"] != nil {
@@ -299,6 +386,36 @@ enum SelfTest {
             store.change("vide") { $0.patterns[4] = Pattern() }; m.braid.tap(m.braid.cell(0))
             check(store.project.patterns[4] == was.patterns[4] && store.project.sounds == was.sounds, "il revient à l'identique, sons compris")
             check((try? Motifs.drop(Motifs.mine[0].name)) != nil && Motifs.mine.isEmpty, "et s'efface")
+        }
+        if ProcessInfo.processInfo.environment["TRESSE_SUPPORT"] != nil {
+            // la vraie fenêtre de nom : on y tape, puis on clique
+            func dialog(_ typed: String?, _ clicks: [String], _ f: () -> Void) -> Int {
+                var left = clicks, seen = 0
+                let t = Timer(timeInterval: 0.05, repeats: true) { _ in
+                    guard let w = NSApp.modalWindow, let c = w.contentView, let title = left.first else { return }
+                    func all(_ v: NSView) -> [NSView] { [v] + v.subviews.flatMap(all) }
+                    if seen == 0, let x = typed, let field = all(c).compactMap({ $0 as? NSTextField }).first(where: \.isEditable) { field.stringValue = x }
+                    guard let b = all(c).compactMap({ $0 as? NSButton }).first(where: { $0.title == title }) else { return }
+                    left.removeFirst(); seen += 1; b.performClick(nil)
+                }
+                RunLoop.main.add(t, forMode: .common); f(); t.invalidate()
+                return seen
+            }
+            m.track(2); store.change("libre") { $0.labels[2] = ""; $0.sounds[2][P.timbre] = 0.77 }
+            check(dialog("", ["Garder"]) { m.keepSound() } == 1 && Presets.mine.map(\.name) == ["MON SON 1"] && store.project.labels[2] == "MON SON 1", "garder un son libre sans rien taper : il s'appelle MON SON 1")
+            _ = dialog("basse à moi", ["Garder"]) { m.keepSound() }; check(Presets.mine.map(\.name) == ["MON SON 1", "BASSE À MOI"], "avec un nom : BASSE À MOI")
+            store.change("t") { $0.sounds[2][P.timbre] = 0.11 }
+            _ = dialog("BASSE À MOI", ["Garder", "Annuler"]) { m.keepSound() }; check(Presets.mine[1].sound[P.timbre] == 0.77, "nom déjà pris, Annuler : l'ancien reste")
+            _ = dialog("BASSE À MOI", ["Garder", "Remplacer"]) { m.keepSound() }; check(Presets.mine.count == 2 && Presets.mine[1].sound[P.timbre] == 0.11, "Remplacer : il change")
+            _ = dialog(nil, ["Annuler"]) { m.keepMotif() }; check(Motifs.mine.isEmpty, "Annuler ne garde rien")
+            _ = dialog(nil, ["Garder"]) { m.keepMotif() }; check(Motifs.mine.map(\.name) == ["MON MOTIF 1"] && Motifs.mine[0].whole, "garder le motif : MON MOTIF 1")
+            m.track(4); let tune = lane(4, 4)
+            m.braid.family = 5; _ = dialog("", ["Garder"]) { m.braid.tap(CGRect(x: 630, y: 14, width: 0, height: 0)) }
+            check(Motifs.mine.map(\.name) == ["MON MOTIF 1", "MA PISTE 1"] && !Motifs.mine[1].whole && m.braid.family == Motifs.families.count, "le bouton GARDER LA PISTE : MA PISTE 1, et le catalogue montre LES TIENS")
+            Presets.load(); Motifs.load(); check(Presets.mine.count == 2 && Motifs.mine.count == 2, "tout se relit du disque")
+            m.track(6); m.braid.tap(m.braid.cell(1)); check(lane(6, 4) == tune, "la piste gardée se pose sur une autre")
+            for n in Motifs.mine.map(\.name) { try? Motifs.drop(n) }; for n in Presets.mine.map(\.name) { try? Presets.drop(n) }
+            check(Motifs.mine.isEmpty && Presets.mine.isEmpty, "et tout s'efface")
         }
         key(53); check(!m.braid.browsing, "Échap : la tresse revient")
         m.track(1); click(.play); go()
@@ -365,6 +482,26 @@ enum SelfTest {
         for f in all { check(Set(f.motifs.map(\.name)).count == f.motifs.count && !f.motifs.isEmpty, "\(f.name) : \(f.motifs.count), aucun nom en double") }
         check(parts.allSatisfy { !$0.parts[0]!.lane.isEmpty && ![15, 17, 31, 33].contains($0.parts[0]!.lane.length) }, "\(parts.count) parties, aucune vide, aucune mesure d'un pas de trop ou de moins")
         let scale: Set<Int> = [9, 11, 0, 2, 4, 5, 7]
+        // chaque mot sonne, et le même qu'on vienne d'une banque plus basse ou plus haute
+        var dumb: [String] = [], words = 0
+        func speak(_ w: String, after: String) -> [Float] {
+            tr_boot(); _ = tr_set(0, Int32(P.engine), 15); _ = render(0.05)
+            for x in [after, w] {
+                let a = Speech.find(x)!; _ = tr_set(0, Int32(P.harm), a.harm); _ = tr_set(0, Int32(P.morph), a.morph); _ = render(0.1)
+                if x == w { _ = tr_note(0, 45, 110); let o = render(1.2).0; _ = tr_note(0, 45, 0); return o }
+                _ = tr_note(0, 45, 110); _ = render(0.3); _ = tr_note(0, 45, 0); _ = render(1)
+            }
+            return []
+        }
+        func length(_ v: [Float]) -> Int { stride(from: 0, to: v.count - 480, by: 480).filter { rms(v[$0..<($0 + 480)]) > 0.004 }.count }
+        for (b, bank) in Speech.banks.enumerated() {
+            for w in bank.words {
+                words += 1
+                let a = speak(w, after: "red"), z = speak(w, after: "waveform"), f = Speech.find(w)!
+                if length(a) < 8 || abs(length(a) - length(z)) > 2 || Speech.word(f.harm, f.morph) != w.uppercased() || Speech.place(f.harm) != Speech.banks[b].name { dumb.append("\(w) \(length(a))/\(length(z))") }
+            }
+        }
+        check(dumb.isEmpty, "\(words) mots, tous dits \(dumb.joined(separator: ", "))")
         for (i, s) in all[0].motifs.enumerated() {
             tr_boot(); let fresh = Store(), f = Machine(store: fresh)
             _ = render(0.05); f.tick(); f.toggleMotifs(); f.loadMotif(s); f.tick(); _ = tr_play(true)
@@ -376,6 +513,77 @@ enum SelfTest {
             let mute = (0..<8).filter { s.parts[$0] != nil && hits($0) == 0 }
             check(v.allSatisfy(\.isFinite) && peak(v[...]) <= 0.96 && rms(v[...]) > 0.03 && over < 5 && mute.isEmpty, String(format: "%2d %@ : %.0f BPM, corps %.3f, limiteur %.1f dB", i + 1, s.name, s.tempo, rms(v[...]), max(0, over)) + (odd.isEmpty ? "" : ", \(odd.count) notes de passage") + (mute.isEmpty ? "" : ", muettes : \(mute)"))
         }
+        print(bad == 0 ? "\nTOUT EST BON" : "\n\(bad) ÉCHEC(S)")
+        return bad == 0 ? 0 : 1
+    }
+    /// L'arpégiateur : ce qui part, et quand, bloc par bloc.
+    static func arps() -> Int32 {
+        var l = [Float](repeating: 0, count: 12), r = l
+        func hit() -> (UInt32, Int) { let s = tr_state(); return (s.hits.0, Int(s.note.0)) }
+        /// (l'instant en doubles croches à 120 BPM, la note)
+        func events(_ steps: Double) -> [(Double, Int)] {
+            var out: [(Double, Int)] = [], was = hit().0
+            for b in 0..<Int(steps * 500) { tr_render(&l, &r, 12); let h = hit(); if h.0 != was { out.append((Double(b) / 500, h.1)); was = h.0 } }
+            return out
+        }
+        func notes(_ e: [(Double, Int)]) -> [Int] { e.map(\.1) }
+        func near(_ e: [(Double, Int)], _ t: [Double]) -> Bool { e.count == t.count && zip(e, t).allSatisfy { abs($0.0 - $1) < 0.01 } }
+        func fresh(_ f: (inout Arp) -> Void, motif: String = "") {
+            tr_boot(); var a = Arp(); a.load(motif); a[A.on] = 1; f(&a)
+            let m = ArpMotif.find(a.motif).read
+            for i in 0..<32 { _ = tr_arp_step(0, Int32(i), m.steps[i]) }
+            for (k, n) in ([m.length] + m.lanes).enumerated() { _ = tr_arp(0, Int32(Int(TR_ARP_LENGTH) + k), Float(n)) }
+            for k in a.v.indices { _ = tr_arp(0, Int32(k), a.v[k]) }
+        }
+        func chord(_ n: [Int], _ v: Int32 = 100) { for x in n { _ = tr_note(0, Int32(x), v) } }
+
+        fresh { _ in }; chord([57, 60, 64]); var e = events(6)
+        check(notes(e) == [57, 60, 64, 57, 60, 64] && near(e, (0..<6).map(Double.init)), "à l'arrêt : part tout de suite, une note par double croche")
+        chord([57, 60, 64], 0); check(events(4).isEmpty, "touches lâchées : il se tait")
+        for (k, d) in [4, 2, 4 / 3.0, 1, 2 / 3.0, 0.5].enumerated() {
+            fresh { $0[A.rate] = k }; chord([57, 60]); e = events(7.99)
+            check(near(e, Array(stride(from: 0, to: 7.99, by: d))), "débit \(A.rates[k]) : \(e.count) notes, à leur place")
+        }
+        fresh { _ in }; _ = tr_play(true); _ = events(2.5); chord([57, 60]); e = events(3)
+        check(near(e, [0.5, 1.5, 2.5]), "en lecture : il se cale sur la grille")
+        fresh { _ in }; _ = tr_set_global(Int32(G.swing), 0.5); _ = tr_play(true); chord([57, 60]); e = events(4)
+        check(near(e, [0, 1.25, 2, 3.25]), "et il suit le swing")
+        fresh { $0[A.octaves] = 2; $0[A.order] = 2 }; chord([57, 60]); check(notes(events(7)) == [57, 60, 69, 72, 69, 60, 57], "aller-retour sur deux octaves")
+        fresh { $0[A.chord] = 8 }; chord([57]); check(notes(events(5)) == [57, 60, 64, 67, 57], "une touche, accord MIN7")
+        fresh { $0[A.latch] = 1 }; chord([57, 60]); _ = events(1); chord([57, 60], 0); check(notes(events(4)).count == 4, "MAINTIEN : il continue sans les doigts")
+        chord([62, 65]); check(Set(notes(events(4))) == [62, 65], "un nouvel accord remplace l'ancien")
+        chord([62, 65], 0); _ = tr_arp(0, Int32(A.latch), 0); check(events(4).isEmpty, "MAINTIEN ôté : silence")
+        fresh { $0[A.latch] = 1 }; _ = tr_play(true); chord([57]); _ = events(2); chord([57], 0); _ = events(2); _ = tr_play(false); check(events(4).isEmpty, "l'arrêt de la lecture arrête aussi un accord maintenu")
+        fresh { $0[A.latch] = 1 }; chord([57]); _ = events(1); _ = tr_arp(0, 0, 0); chord([57], 0); check(events(4).isEmpty, "arpégiateur coupé touche enfoncée : rien ne reste")
+        chord([50]); _ = tr_arp(0, 0, 1); chord([50], 0); _ = events(2); _ = render(3); check(rms(render(0.5).0[...]) < 1e-4, "mis en marche touche enfoncée : la note se relâche")
+
+        // les pas du séquenceur
+        fresh { $0[A.chord] = 4; $0[A.steps] = 1 }; var st = Step(on: true, note: 57); st.len = 30; st.lock[P.timbre] = 0.9
+        _ = tr_set_step(0, 0, 4, st.c); _ = tr_play(true); e = events(16)
+        check(notes(e) == [57, 60, 64, 57] && near(e, [4, 5, 6, 7]), "un pas long de quatre s'égrène en quatre notes")
+        fresh { $0[A.chord] = 4 }; _ = tr_set_step(0, 0, 4, st.c); _ = tr_play(true); e = events(16); check(near(e, [4]), "PAS TELS QUELS : une seule")
+
+        // REC
+        fresh { _ in }; _ = tr_play(true); _ = tr_rec(true); _ = events(0.5); chord([57, 60, 64]); _ = events(15); chord([57, 60, 64], 0)
+        var w = tr_written(), got: [Int: Int] = [:]; while tr_take_written(&w) { got[Int(w.step)] = Int(w.s.note) }
+        check((1...15).allSatisfy { got[$0] == [57, 60, 64][($0 - 1) % 3] }, "REC écrit l'arpège dans les pas")
+        _ = tr_rec(false); _ = tr_arp(0, 0, 0); _ = events(0.5); let again = events(16).count; check(again == got.count, "et le motif le rejoue seul (\(again) notes)")
+
+        // la bibliothèque
+        var odd: [String] = [], silent: [String] = []
+        for (id, m) in ArpMotif.named {
+            if m.read.length != m.text.split(separator: " ").count || !m.read.steps.contains(where: { $0.on == 1 }) { odd.append(id) }
+            fresh({ $0[A.mode] = 1 }, motif: id); chord([57]); let n = notes(events(64)), ok = Set(-12...48)
+            if n.isEmpty || !n.allSatisfy({ ok.contains($0 - 57) }) { silent.append(id) }
+        }
+        check(ArpMotif.named.count == 304 && odd.isEmpty && silent.isEmpty, "les 304 motifs se lisent et jouent \((odd + silent).joined(separator: ", "))")
+        fresh({ $0[A.mode] = 1 }, motif: "Classiques/Mineur"); chord([57]); check(notes(events(8)) == [0, 3, 7, 10, 12, 10, 7, 3].map { $0 + 57 }, "TRANSPOSÉ joue le motif tel qu'écrit")
+        for n in ["Classiques/Mineur", "Trance/" + arpLibrary[5].motifs[2].name] { var a = Arp(); a.load(n); check(!a.motif.isEmpty && a.name == n.split(separator: "/")[1], "\(a.name) : chargé") }
+
+        // le fichier
+        var p = Project(); p.arps[3].load("Classiques/Mineur"); p.arps[3][A.on] = 1; p.arps[3][A.chord] = 5; p.arps[3].v[A.gate] = 0.3
+        check((try? Project(data: p.encoded())) == p, "le projet garde l'arpégiateur")
+        check((try? Project(data: Project().encoded())) == Project(), "et un projet sans arpège se relit pareil")
         print(bad == 0 ? "\nTOUT EST BON" : "\n\(bad) ÉCHEC(S)")
         return bad == 0 ? 0 : 1
     }

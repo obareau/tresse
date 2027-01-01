@@ -12,16 +12,29 @@ final class BraidView: NSView {
     var scene = Scene()
     var pick: ((Int) -> Void)?
     /// Un catalogue à la place de la tresse : les sons, ou les motifs.
-    enum Catalog { case sounds, motifs }
+    enum Catalog { case sounds, motifs, takes, arp }
+    let arp = ArpPanel()
     var open: Catalog? { didSet { if open != oldValue { first = 0 }; hovered = nil; needsDisplay = true } }
     var browsing: Bool { open != nil }
     private var families: [Catalog: Int] = [:]
     var family: Int { get { families[open ?? .sounds] ?? 0 } set { families[open ?? .sounds] = newValue; first = 0; hovered = nil; needsDisplay = true } }
-    var chooseMotif: ((Motif) -> Void)?, keepMotif: (() -> Void)?, dropMotif: ((String) -> Void)?
+    var chooseMotif: ((Motif) -> Void)?, keepMotif: (() -> Void)?, keepPart: (() -> Void)?, dropMotif: ((String) -> Void)?
     /// Un ensemble amène aussi ses sons et son tempo.
-    var withKit = false { didSet { needsDisplay = true } }
+    var withKit = true { didSet { needsDisplay = true; if withKit != oldValue { onKit?(withKit) } } }
+    var onKit: ((Bool) -> Void)?
+    /// L'étagère des prises.
+    var takes: Takes?, playTake: ((Take) -> Void)?, takeMenu: ((Take) -> NSMenu)?, openFolder: (() -> Void)?           // le menu du dossier
+    var freshTake: URL?                 // celle qui vient d'arriver
+    private var pressed: (Take, CGPoint)?
+    private let loopBox = CGRect(x: 404, y: 5, width: 150, height: 18)
+    func cassette(_ i: Int) -> CGRect { CGRect(x: 14 + CGFloat(i % 4) * 173, y: 30 + CGFloat(i / 4) * 105, width: 165, height: 90) }
+    var folderCorner: CGPoint { let s = bounds.width / Self.size.width; return CGPoint(x: keepBox.minX * s, y: (keepBox.maxY + 4) * s) }
     private let kitBox = CGRect(x: 404, y: 5, width: 150, height: 18)
-    private var offersKit: Bool { open == .motifs && (family == 0 || family == names.count - 1) }
+    private let partBox = CGRect(x: 250, y: 5, width: 146, height: 18)
+    private var mineOpen: Bool { family == names.count - 1 }
+    /// Partout sauf chez EUCLIDE, qui va à tous les sons.
+    private var offersKit: Bool { open == .motifs && names[family] != "EUCLIDE" }
+    private var wholeShelf: Bool { open == .motifs && (family == 0 || family == names.count - 1) }
     var choose: ((Preset) -> Void)?, keep: (() -> Void)?, step: ((Int) -> Void)?, dropMine: ((String) -> Void)?
     private var first = 0 { didSet { needsDisplay = true } }
     private var hovered: Int? { didSet { if hovered != oldValue { needsDisplay = true } } }
@@ -32,6 +45,7 @@ final class BraidView: NSView {
     private let keepBox = CGRect(x: 562, y: 5, width: 142, height: 18), arrows = [CGRect(x: 676, y: 202, width: 28, height: 22), CGRect(x: 470, y: 202, width: 28, height: 22)]
     private func tab(_ i: Int) -> CGRect { CGRect(x: 12 + CGFloat(i) * 57.8, y: 30, width: 55, height: 20) }
     func cell(_ i: Int) -> CGRect { CGRect(x: 12 + CGFloat(i % 4) * 173.5, y: 58 + CGFloat(i / 4) * 28, width: 169, height: 24) }
+    func revealTake(_ i: Int) { let r = i / 4; if r < first { first = r } else if r > first + 1 { first = r - 1 } }
     /// Montre la page où se trouve ce son.
     func reveal(_ i: Int) { let r = i / Self.columns; if r < first { first = r } else if r >= first + Self.rows { first = r - Self.rows + 1 } }
     private var waves = [[Float]](repeating: [Float](repeating: 0, count: 360), count: trackCount), glow = [CGFloat](repeating: 0, count: trackCount)
@@ -53,11 +67,12 @@ final class BraidView: NSView {
         hits = h
         if scene.state.playing { turn = scene.state.pos / 64 }
         // un catalogue ne bouge pas avec la musique : il ne se redessine que s'il change
-        let now = "\(scene.track) \(scene.pattern) \(scene.preset) \(scene.engines) \(scene.motif)"
-        if !browsing || now != seen { needsDisplay = true }
+        arpStep = withUnsafeBytes(of: scene.state.arp) { Int($0.bindMemory(to: Int32.self)[scene.track]) }
+        let now = "\(open == .arp ? arpStep : 0) \(scene.track) \(scene.pattern) \(scene.preset) \(scene.engines) \(scene.motif)"
+        if !browsing || now != seen || (open == .takes && takes?.playing != nil) { needsDisplay = true }
         seen = now
     }
-    private var seen = ""
+    private var seen = "", arpStep = -1
 
     private let area = CGRect(x: 14, y: 30, width: 688, height: 166)
     private func angle(_ k: Int, _ x: CGFloat) -> Double { 2 * .pi * (Double((x - area.minX) / area.width) * 1.25 + Double(k) / 8 + turn) }
@@ -66,18 +81,40 @@ final class BraidView: NSView {
     override func mouseDown(with e: NSEvent) {
         window?.makeFirstResponder(superview)
         if e.modifierFlags.contains(.control) { return rightMouseDown(with: e) }
+        if open == .arp { arp.down(spot(e)); needsDisplay = true; return }
+        if open == .takes, let i = takeAt(spot(e)), let t = takes?.all[i] { pressed = (t, spot(e)); return }
         tap(CGRect(origin: spot(e), size: .zero))
     }
+    override func mouseUp(with e: NSEvent) { arp.up(); if let (t, _) = pressed { pressed = nil; playTake?(t) } }
+    /// Une cassette se tire de l'étagère vers le Finder ou un autre logiciel.
+    override func mouseDragged(with e: NSEvent) {
+        if open == .arp { arp.drag(spot(e)); needsDisplay = true; return }
+        guard let (t, from) = pressed, hypot(spot(e).x - from.x, spot(e).y - from.y) > 5, let k = takes?.all.firstIndex(of: t) else { return }
+        pressed = nil
+        let s = bounds.width / Self.size.width, r = cassette(k - first * 4), it = NSDraggingItem(pasteboardWriter: t.url as NSURL)
+        let pic = NSImage(size: r.size, flipped: true) { _ in
+            NSGraphicsContext.current?.cgContext.translateBy(x: -r.minX, y: -r.minY); self.drawCassette(t, r, false); return true
+        }
+        it.setDraggingFrame(CGRect(x: r.minX * s, y: r.minY * s, width: r.width * s, height: r.height * s), contents: pic)
+        beginDraggingSession(with: [it], event: e, source: self)
+    }
     private func spot(_ e: NSEvent) -> CGPoint { let p = convert(e.locationInWindow, from: nil), s = bounds.width / Self.size.width; return CGPoint(x: p.x / s, y: p.y / s) }
+    private func takeAt(_ q: CGPoint) -> Int? { (0..<8).first { cassette($0).contains(q) }.map { $0 + first * 4 }.flatMap { $0 < (takes?.all.count ?? 0) ? $0 : nil } }
     private func index(_ q: CGPoint) -> Int? {
+        if open == .takes { return takeAt(q) }
         let n = count
         return (0..<(Self.columns * Self.rows)).first { cell($0).contains(q) }.map { $0 + first * Self.columns }.flatMap { $0 < n ? $0 : nil }
     }
     func tap(_ r: CGRect) {
         let q = CGPoint(x: r.midX, y: r.midY)
         if let i = arrows.firstIndex(where: { $0.contains(q) }), !browsing { step?(i == 0 ? 1 : -1); return }
+        if open == .arp { arp.down(q); arp.up(); needsDisplay = true; return }
+        if open == .takes {
+            if keepBox.contains(q) { openFolder?() } else if loopBox.contains(q) { takes?.loop.toggle(); needsDisplay = true } else if let i = takeAt(q), let t = takes?.all[i] { playTake?(t) }
+            return
+        }
         if browsing {
-            if keepBox.contains(q) { open == .motifs ? keepMotif?() : keep?() } else if offersKit, kitBox.contains(q) { withKit.toggle() }
+            if keepBox.contains(q) { open != .motifs ? keep?() : wholeShelf ? keepMotif?() : keepPart?() } else if open == .motifs, mineOpen, partBox.contains(q) { keepPart?() } else if offersKit, kitBox.contains(q) { withKit.toggle() }
             else if let f = names.indices.first(where: { tab($0).contains(q) }) { family = f }
             else if let i = index(q) { if open == .motifs { chooseMotif?(Motifs.all[family].motifs[i]) } else { choose?(catalog[family].presets[i]) } }
             return
@@ -86,7 +123,11 @@ final class BraidView: NSView {
         pick?((0..<trackCount).min { abs(height($0, q.x) - q.y) < abs(height($1, q.x) - q.y) }!)
     }
     override func rightMouseDown(with e: NSEvent) {
-        guard browsing, family == names.count - 1, let i = index(spot(e)) else { return }
+        if open == .takes {
+            if let i = takeAt(spot(e)), let t = takes?.all[i], let m = takeMenu?(t) { NSMenu.popUpContextMenu(m, with: e, for: self) }
+            return
+        }
+        guard open != .arp, browsing, family == names.count - 1, let i = index(spot(e)) else { return }
         let n = open == .motifs ? Motifs.mine[i].name : catalog[family].presets[i].name
         let m = NSMenu(), it = NSMenuItem(title: "Effacer « \(n) »", action: #selector(erase), keyEquivalent: "")
         it.target = self; it.representedObject = n; m.addItem(it)
@@ -94,29 +135,36 @@ final class BraidView: NSView {
     }
     @objc private func erase(_ i: NSMenuItem) { if let n = i.representedObject as? String { open == .motifs ? dropMotif?(n) : dropMine?(n) }; hovered = nil; needsDisplay = true }
     override func scrollWheel(with e: NSEvent) {
-        guard browsing else { return }
-        let lines = (count + Self.columns - 1) / Self.columns
+        guard browsing, open != .arp else { return }
+        let lines = ((open == .takes ? takes?.all.count ?? 0 : count) + Self.columns - 1) / Self.columns, rows = open == .takes ? 2 : Self.rows
         rest += e.scrollingDeltaY / (e.hasPreciseScrollingDeltas ? 28 : 1)
         let n = Int(rest); rest -= CGFloat(n)
-        first = max(0, min(max(0, lines - Self.rows), first - n))
+        first = max(0, min(max(0, lines - rows), first - n))
     }
     private var rest: CGFloat = 0
     override func updateTrackingAreas() {
         super.updateTrackingAreas(); trackingAreas.forEach(removeTrackingArea)
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self))
     }
-    override func mouseMoved(with e: NSEvent) { hovered = browsing ? index(spot(e)) : nil }
-    override func mouseExited(with e: NSEvent) { hovered = nil }
+    override func mouseMoved(with e: NSEvent) {
+        if open == .arp { let s = arp.at(spot(e)); if s != arp.hovered { arp.hovered = s; needsDisplay = true }; return }
+        hovered = browsing ? index(spot(e)) : nil
+    }
+    override func mouseExited(with e: NSEvent) { hovered = nil; if arp.hovered != nil { arp.hovered = nil; needsDisplay = true } }
 
     private func drawCatalog() {
         let motifs = open == .motifs
-        Ink.text(!motifs ? "SONS · PISTE \(scene.track + 1)" : "MOTIF \(scene.pattern + 1) · " + (offersKit ? "LES HUIT PISTES" : "PISTE \(scene.track + 1)"), 11, Ink.orange, bold: true, kern: 1).draw(at: CGPoint(x: 14, y: 7))
+        Ink.text(!motifs ? "SONS · PISTE \(scene.track + 1)" : "MOTIF \(scene.pattern + 1) · " + (mineOpen ? "LES TIENS" : wholeShelf ? "LES HUIT PISTES" : "PISTE \(scene.track + 1)"), 11, Ink.orange, bold: true, kern: 1).draw(at: CGPoint(x: 14, y: 7))
         if offersKit {
             (withKit ? Ink.orange : Ink.c(0x2E2E2E)).setFill(); Ink.round(kitBox, 4).fill()
-            Ink.center(Ink.text(withKit ? "AVEC SONS ET TEMPO" : "NOTES SEULES", 10, withKit ? Ink.black : Ink.c(0xF2F2F2), bold: true, kern: 0.5), kitBox.midX, kitBox.midY)
+            Ink.center(Ink.text(withKit ? (wholeShelf ? "AVEC SONS ET TEMPO" : "AVEC LE SON") : "NOTES SEULES", 10, withKit ? Ink.black : Ink.c(0xF2F2F2), bold: true, kern: 0.5), kitBox.midX, kitBox.midY)
+        }
+        if motifs, mineOpen {
+            Ink.c(0x2E2E2E).setFill(); Ink.round(partBox, 4).fill()
+            Ink.center(Ink.text("GARDER LA PISTE \(scene.track + 1)…", 10, Ink.c(0xF2F2F2), bold: true, kern: 0.5), partBox.midX, partBox.midY)
         }
         Ink.c(0x2E2E2E).setFill(); Ink.round(keepBox, 4).fill()
-        Ink.center(Ink.text(motifs ? "GARDER CE MOTIF…" : "GARDER CE SON…", 10, Ink.c(0xF2F2F2), bold: true, kern: 0.5), keepBox.midX, keepBox.midY)
+        Ink.center(Ink.text(!motifs ? "GARDER CE SON…" : wholeShelf ? "GARDER CE MOTIF…" : "GARDER LA PISTE…", 10, Ink.c(0xF2F2F2), bold: true, kern: 0.5), keepBox.midX, keepBox.midY)
         for (i, f) in names.enumerated() {
             let on = i == family, r = tab(i)
             (on ? Ink.orange : Ink.c(0x1A1A1A)).setFill(); Ink.round(r, 4).fill()
@@ -145,9 +193,73 @@ final class BraidView: NSView {
         Ink.text("Clic : charger et écouter · ⌘↓ ⌘↑ : suivant, précédent · les pas, le niveau et le pan ne bougent pas", 9.5, Ink.c(0xF2F2F2, 0.5)).draw(at: CGPoint(x: 14, y: 244))
     }
 
+    /// Deux planches, et une cassette par prise.
+    private func drawShelf() {
+        let list = takes?.all ?? [], lines = (list.count + 3) / 4
+        first = max(0, min(first, lines - 2))
+        Ink.text(list.isEmpty ? "ÉTAGÈRE" : "ÉTAGÈRE · \(list.count) PRISE\(list.count > 1 ? "S" : "")", 11, Ink.orange, bold: true, kern: 1).draw(at: CGPoint(x: 14, y: 7))
+        let loop = takes?.loop == true
+        for (r, t, on) in [(loopBox, loop ? "ÉCOUTE EN BOUCLE" : "ÉCOUTE UNE FOIS", loop), (keepBox, "DOSSIER DES PRISES…", false)] {
+            (on ? Ink.orange : Ink.c(0x2E2E2E)).setFill(); Ink.round(r, 4).fill()
+            Ink.center(Ink.text(t, 10, on ? Ink.black : Ink.c(0xF2F2F2), bold: true, kern: 0.5), r.midX, r.midY)
+        }
+        for row in 0..<2 {
+            let y = 121 + CGFloat(row) * 105                // la planche, son chant, et l'ombre tramée dessous
+            Ink.c(0xCFC8BB).setFill(); CGRect(x: 6, y: y, width: 704, height: 4).fill()
+            Ink.c(0x8C857A).setFill(); CGRect(x: 6, y: y + 4, width: 704, height: 3).fill()
+            Ink.c(0x3A3632).setFill()
+            for x in stride(from: CGFloat(8), to: 708, by: 4) { CGRect(x: x, y: y + 8, width: 1.5, height: 1.5).fill(); CGRect(x: x + 2, y: y + 10.5, width: 1.5, height: 1.5).fill() }
+        }
+        for k in 0..<8 where k + first * 4 < list.count { let i = k + first * 4; drawCassette(list[i], cassette(k), hovered == i) }
+        if list.isEmpty { Ink.center(Ink.text("Rien encore. Choisis un nombre de mesures, puis PRISE.", 11.5, Ink.c(0xF2F2F2, 0.6)), Self.size.width / 2, 80) }
+        if lines > 2 {
+            let r = CGRect(x: 709, y: 32, width: 3, height: 195)
+            Ink.c(0x1F1F1F).setFill(); Ink.round(r, 1.5).fill()
+            Ink.orange.setFill(); Ink.round(CGRect(x: r.minX, y: r.minY + r.height * CGFloat(first) / CGFloat(lines), width: 3, height: r.height * 2 / CGFloat(lines)), 1.5).fill()
+        }
+        do {                                    // où l'on est : la fin du chemin compte plus que son début
+            var p = Recorder.folder == Recorder.home ? "Musique/Tresse" : (Recorder.folder.path as NSString).abbreviatingWithTildeInPath
+            while p.count > 2, Ink.text(p, 9.5, Ink.orange).size().width > 230 { p = "…" + p.dropFirst(p.hasPrefix("…") ? 2 : 1) }
+            Ink.text(p, 9.5, Ink.orange).draw(at: CGPoint(x: 166, y: 8))
+        }
+        Ink.text("Clic : écouter, arrêter · tirer : vers le Finder ou un autre logiciel · clic droit : renommer, corbeille", 9.5, Ink.c(0xF2F2F2, 0.5)).draw(at: CGPoint(x: 14, y: 248))
+    }
+    private func drawCassette(_ t: Take, _ r: CGRect, _ hover: Bool) {
+        let on = takes?.playing == t.url, new = freshTake == t.url, at = on ? CGFloat(takes?.progress ?? 0) : 0
+        (hover ? Ink.c(0x4A4540) : Ink.c(0x33302C)).setFill(); Ink.round(r, 6).fill()
+        (on || new ? Ink.orange : Ink.c(0x5E5851)).setStroke(); let edge = Ink.round(r.insetBy(dx: 0.75, dy: 0.75), 6); edge.lineWidth = on || new ? 1.5 : 1; edge.stroke()
+        Ink.c(0x12100F).setFill()
+        for p in [CGPoint(x: r.minX + 5, y: r.minY + 5), CGPoint(x: r.maxX - 5, y: r.minY + 5), CGPoint(x: r.minX + 5, y: r.maxY - 5), CGPoint(x: r.maxX - 5, y: r.maxY - 5)] { NSBezierPath(ovalIn: CGRect(x: p.x - 1.5, y: p.y - 1.5, width: 3, height: 3)).fill() }
+        // l'étiquette : le nom, l'onde, une bande tramée
+        let l = CGRect(x: r.minX + 10, y: r.minY + 7, width: r.width - 20, height: 63)
+        Ink.paper.setFill(); Ink.round(l, 3).fill()
+        var n = t.title
+        while n.count > 1, Ink.text(n, 8.5, Ink.black, bold: true).size().width > l.width - 10 { n = String(n.dropLast(n.hasSuffix("…") ? 2 : 1)) + "…" }
+        Ink.text(n, 8.5, Ink.black, bold: true).draw(at: CGPoint(x: l.minX + 5, y: l.minY + 3))
+        Ink.c(0x0A0A0A, 0.35).setFill(); CGRect(x: l.minX + 5, y: l.minY + 15, width: l.width - 10, height: 0.7).fill()
+        for (i, v) in t.wave.enumerated() {
+            let h = max(1, CGFloat(v) * 15), x = l.minX + 5 + CGFloat(i) * (l.width - 10) / 64
+            (on && CGFloat(i) / 64 <= at ? Ink.c(0xD9540B) : Ink.black).setFill(); CGRect(x: x, y: l.minY + 25 - h / 2, width: 1.4, height: h).fill()
+        }
+        // la fenêtre et ses deux bobines : la bande passe de l'une à l'autre
+        let w = CGRect(x: l.midX - 42, y: l.minY + 36, width: 84, height: 23)
+        Ink.orange.setFill(); CGRect(x: l.minX, y: w.minY + 3, width: l.width, height: 17).fill()
+        Ink.black.setFill(); Ink.round(w, 11.5).fill()
+        for (x, full) in [(w.minX + 15, 1 - at), (w.maxX - 15, at)] {
+            let c = CGPoint(x: x, y: w.midY), tape = 6 + 4.5 * full
+            Ink.c(0x5A3A22).setFill(); NSBezierPath(ovalIn: CGRect(x: c.x - tape, y: c.y - tape, width: 2 * tape, height: 2 * tape)).fill()
+            Ink.paper.setFill(); NSBezierPath(ovalIn: CGRect(x: c.x - 5.5, y: c.y - 5.5, width: 11, height: 11)).fill()
+            for k in 0..<3 {
+                let a = Double(k) * .pi / 3 + (on ? CACurrentMediaTime() * 3 : 0), u = CGPoint(x: cos(a) * 5, y: sin(a) * 5)
+                Ink.line(CGPoint(x: c.x - u.x, y: c.y - u.y), CGPoint(x: c.x + u.x, y: c.y + u.y), 1.6, Ink.black)
+            }
+        }
+        Ink.center(Ink.text(t.label, 8.5, on ? Ink.orange : Ink.paper, bold: true), r.midX, r.maxY - 10)
+    }
+
     private func drawMotifs() {
         let list = Motifs.all[family].motifs, soft = Ink.c(0xF2F2F2, 0.5)
-        if list.isEmpty { Ink.center(Ink.text("Compose un motif, puis GARDER CE MOTIF : il t'attendra ici, avec ses sons.", 11.5, Ink.c(0xF2F2F2, 0.6)), Self.size.width / 2, 140) }
+        if list.isEmpty { Ink.center(Ink.text("GARDER CE MOTIF : les huit pistes et leurs sons. GARDER LA PISTE : ses notes seules.", 11.5, Ink.c(0xF2F2F2, 0.6)), Self.size.width / 2, 140) }
         for k in 0..<(Self.columns * Self.rows) {
             let i = k + first * Self.columns
             guard i < list.count else { break }
@@ -172,7 +284,7 @@ final class BraidView: NSView {
                 }
             }
         }
-        let what = offersKit ? (withKit ? "Clic : remplace le motif \(scene.pattern + 1), les sons, leur mélange et le tempo" : "Clic : remplace les notes du motif \(scene.pattern + 1) ; tes sons restent") : "Clic : remplace les notes de la piste \(scene.track + 1) dans le motif \(scene.pattern + 1)"
+        let what = mineOpen ? "Clic : charger dans le motif \(scene.pattern + 1) · clic droit : effacer" : wholeShelf ? (withKit ? "Clic : remplace le motif \(scene.pattern + 1), les sons, leur mélange et le tempo" : "Clic : remplace les notes du motif \(scene.pattern + 1) ; tes sons restent") : "Clic : les notes" + (offersKit && withKit ? " et le son" : "") + " de la piste \(scene.track + 1), dans le motif \(scene.pattern + 1)"
         Ink.text(what + " · ⌘Z : revenir · ⌘↓ ⌘↑ : suivant, précédent", 9.5, soft).draw(at: CGPoint(x: 14, y: 244))
     }
 
@@ -181,6 +293,8 @@ final class BraidView: NSView {
         let s = bounds.width / Self.size.width
         g.scaleBy(x: s, y: s)
         Ink.black.setFill(); Ink.round(CGRect(origin: .zero, size: Self.size), 8).fill()
+        if open == .arp { return arp.draw(track: scene.track, step: arpStep) }
+        if open == .takes { return drawShelf() }
         if browsing { return drawCatalog() }
         let first = scene.page * 16, steps = withUnsafeBytes(of: scene.state.step) { $0.bindMemory(to: Int32.self).map(Int.init) }
 
@@ -255,4 +369,8 @@ final class BraidView: NSView {
             Ink.c(0xF2F2F2).setFill(); CGRect(x: x, y: 246, width: 206 * CGFloat(scene.values[i]), height: 5).fill()
         }
     }
+}
+
+extension BraidView: NSDraggingSource {
+    func draggingSession(_ s: NSDraggingSession, sourceOperationMaskFor c: NSDraggingContext) -> NSDragOperation { .copy }
 }
