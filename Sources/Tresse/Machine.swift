@@ -409,7 +409,15 @@ final class Machine: NSView {
 
     // MARK: l'arpégiateur
 
-    private func editArp(_ n: String, _ f: (inout Arp) -> Void) { let t = track; store.change(n) { f(&$0.arps[t]) }; redraw(.arp); braid.needsDisplay = true }
+    /// Sur une percussion, un arpégiateur neuf laisse les pas tels quels : un kick ne doit pas se mettre à rouler.
+    private func editArp(_ n: String, _ f: (inout Arp) -> Void) {
+        let t = track, drum = [17, 18, 21, 22, 23].contains(engine(t))
+        store.change(n) { p in
+            let new = p.arps[t] == Arp()
+            f(&p.arps[t])
+            if new, drum, p.arps[t][A.on] == 1, p.arps[t] == { var a = Arp(); a[A.on] = 1; return a }() { p.arps[t][A.steps] = 0 }
+        }
+        redraw(.arp); braid.needsDisplay = true }
     @objc func toggleArpPanel() { show(.arp) }
     @objc func toggleArp() {
         editArp("Arpège") { $0[A.on] = 1 - $0[A.on] }

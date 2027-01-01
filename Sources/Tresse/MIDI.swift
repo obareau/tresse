@@ -49,6 +49,7 @@ final class MIDI {
         MIDIOutputPortCreate(client, "Sortie" as CFString, &exit)
         MIDISourceCreateWithProtocol(client, "Tresse" as CFString, ._1_0, &outlet)
         MIDIObjectSetIntegerProperty(outlet, kMIDIPropertyUniqueID, 0x54524F55)
+        if MIDI.memory == nil { for p in [inlet, outlet] { MIDIObjectSetIntegerProperty(p, kMIDIPropertyPrivate, 1) } }     // un essai ne joue pas dans les autres apps
         connect()
         mode(was: .own)
         running = true
@@ -110,7 +111,8 @@ final class MIDI {
         lock.lock(); target = to; lock.unlock()
         let want = sources().filter { s in
             if to != 0, MIDI.loops(s.ref, to) { return false }
-            switch choice { case .all: return true; case .none: return false; case .one(let id, _): return s.id == id }
+            switch choice { case .all: return s.name != "Tresse" && MIDI.memory != nil;       // deux Tresse ouvertes ne s'écoutent pas l'une l'autre ; un essai n'écoute personne
+            case .none: return false; case .one(let id, _): return s.id == id }
         }
         for s in connected where !want.contains(s) { MIDIPortDisconnectSource(port, s.ref) }
         for s in want where !connected.contains(s) { MIDIPortConnectSource(port, s.ref, UnsafeMutableRawPointer(bitPattern: Int(s.id))) }

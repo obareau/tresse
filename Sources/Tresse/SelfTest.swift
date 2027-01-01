@@ -356,6 +356,8 @@ enum SelfTest {
             func at(_ s: ArpPanel.Spot) { let b = (ArpPanel.fixed + ArpPanel.orders + ArpPanel.chords + ArpPanel.dirs).first { $0.0 == s }!.1; m.braid.tap(CGRect(x: b.midX, y: b.midY, width: 0, height: 0)) }
             at(.on); at(.order(2)); at(.chord(8)); at(.rate(5)); at(.octave(3)); at(.latch)
             let a = store.project.arps[5]; check(a.on && a[A.order] == 2 && a[A.chord] == 8 && a[A.rate] == 5 && a[A.octaves] == 3 && a[A.latch] == 1 && (0..<8).allSatisfy { $0 == 5 || store.project.arps[$0] == Arp() }, "chaque touche règle la piste choisie, et elle seule")
+            m.track(0); click(.arp, .shift); check(store.project.arps[0].on && store.project.arps[0][A.steps] == 0, "ARP allumé sur le kick : ses pas restent tels quels")
+            m.track(5)
             at(.after); check(store.project.arps[5].name == "Montée", "› : le premier motif d'Arpège"); at(.before); check(store.project.arps[5].motif.isEmpty, "‹ : retour à TOUT DROIT")
             at(.mode(1)); at(.dir(2)); check(store.project.arps[5][A.dir] == 2, "TRANSPOSÉ : le sens"); at(.mode(0))
             go(); click(.key(9)); go(); _ = render(1); go(); check(withUnsafeBytes(of: tr_state().note) { $0.bindMemory(to: Int32.self)[5] } >= 0, "une touche, et l'arpège tourne")
@@ -571,6 +573,8 @@ enum SelfTest {
             for i in 0..<32 { _ = tr_arp_step(0, Int32(i), m.steps[i]) }; for (k, n) in ([m.length] + m.lanes).enumerated() { _ = tr_arp(0, Int32(Int(TR_ARP_LENGTH) + k), Float(n)) } }
         plain(""); line([0]); _ = tr_play(true); e = events(16)
         check(notes(e) == (0..<16).map { $0 % 2 == 0 ? 57 : 69 } && near(e, (0..<16).map(Double.init)), "un seul pas, sans rien régler : il s'égrène sur deux octaves")
+        fresh { $0[A.steps] = 1 }; line([0, 4, 8, 12], 33); _ = tr_play(true); e = events(32)
+        check(e.count == 8 && near(e, (0..<8).map { Double($0) * 4 }), "une octave, pas de motif : rien à égrener, le kick garde ses quatre temps")
         plain(""); line(Array(0..<16)); _ = tr_play(true); e = events(16)
         check(notes(e) == (0..<16).map { $0 % 2 == 0 ? 57 : 69 }, "des pas serrés sur la même note : l'arpège avance quand même")
         plain("Classiques/Mineur"); line([0, 4, 8, 12]); _ = tr_play(true); e = events(16)

@@ -237,7 +237,8 @@ void Engine::fireStep(int k, int64_t n) {
         a.origin = double(n); a.tick = 0; x.again = 0;
         if (i == first) a.restart();        // l'arpège court d'un pas à l'autre, et reprend à chaque tour de la piste
         arpBuild(a);
-        return;
+        if (a.o.m > 1 || a.at(TR_ARP_LENGTH, TR_ARP_STEPMAX) > 1) return;
+        a.clear();                          // une seule hauteur et pas de motif : rien à égrener, le pas se joue tel quel
     }
     const tr_step &after = steps[pattern][k][(i + 1) % l];
     int r = std::max(1, int(s.ratchet));
