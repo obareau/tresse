@@ -97,6 +97,7 @@ final class Store {
         if fresh || sent.scale != project.scale {
             let s = project.scale
             guard tr_scale(s.on ? Int32(s.pitches) : 0, Int32(s.free.reduce(0) { $0 | 1 << $1 })) else { return }
+            guard tr_chord_scale(Int32(s.pitches), Int32(s.root)) else { return }
             sent.scale = s
         }
         fresh = false                   // les pas du moteur partent du même vide que Project()

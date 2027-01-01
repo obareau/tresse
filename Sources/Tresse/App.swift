@@ -131,6 +131,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     @objc func arpOn() { machine.toggleArp() }
     @objc func motifs() { machine.toggleMotifs() }
     @objc func buildSong() { machine.buildSong() }
+    @objc func chords() { machine.toggleChordPanel() }
     @objc func moves() { machine.toggleMovesPanel() }
     @objc func wipeMoves() { machine.wipeMoves() }
     @objc func vary() { machine.toggleVaryPanel() }
@@ -242,7 +243,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let after = item("Suivant", #selector(soundAfter), String(UnicodeScalar(NSDownArrowFunctionKey)!)), before = item("Précédent", #selector(soundBefore), String(UnicodeScalar(NSUpArrowFunctionKey)!))
         sub("Son", [item("Parcourir les sons", #selector(sounds), "b"), after, before, .separator(), item("Régler les deux LFO", #selector(lfo), "L"), .separator(), item("Garder le son de la piste…", #selector(keepSound), "g")])
         sub("Arpège", [item("Régler l'arpégiateur", #selector(arp), "E"), item("Marche, arrêt sur cette piste", #selector(arpOn), "e")])
-        sub("Gamme", [item("Choisir la gamme commune", #selector(scale), "K")])
+        sub("Gamme", [item("Choisir la gamme commune", #selector(scale), "K"), item("Accords de la piste", #selector(chords), "H")])
         sub("Morceau", [item("Composer le morceau", #selector(song), "M"), item("Bâtir un morceau depuis le motif", #selector(buildSong)), item("Enregistrer le morceau entier", #selector(songTake))])
         sub("Motif", [item("Parcourir les motifs", #selector(motifs), "B"), item("Varier le motif en cours", #selector(vary), "V"), .separator(), item("Voir les mouvements des boutons", #selector(moves), "A"), item("Effacer les mouvements de la piste", #selector(wipeMoves)), .separator(), item("Garder le motif en cours…", #selector(keepMotif), "G"), item("Garder les notes de la piste…", #selector(keepPart)), .separator(), item("Ouvrir le dossier de mes sons et motifs", #selector(showMine))])
         sub("MIDI", []).delegate = target

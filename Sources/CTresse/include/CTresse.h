@@ -23,6 +23,9 @@ enum {
     TR_LFO_RATE, TR_LFO_AMT, TR_LFO_DEST,
     TR_TRIM,                                                // le gain qui met les presets au même niveau
     TR_LFO_SHAPE, TR_LFO2_RATE, TR_LFO2_AMT, TR_LFO2_DEST, TR_LFO2_SHAPE,
+    TR_CHORD,                                               // 0 : une note ; sinon la forme de l'accord, bâti dans la gamme
+    TR_VOICING,                                             // serré, deux renversements, ouvert, au plus près
+    TR_STRUM,                                               // 0 à 1 : jusqu'à 80 ms d'une note à la suivante
     TR_PARAMS
 };
 enum { TR_TEMPO, TR_SWING, TR_DLY_TIME, TR_DLY_FEED, TR_ROOM, TR_PUMP, TR_SATUR, TR_VOLUME, TR_GLOBALS };
@@ -66,6 +69,11 @@ bool tr_pattern(int pattern, int last);
 bool tr_scale(int pitches, int free);
 /// La note de la gamme la plus proche ; à égalité, celle du dessous.
 int tr_snap(int pitches, int note);
+enum { TR_CHORDS = 11, TR_VOICINGS = 5, TR_VOICES = 4 };
+/// Les notes de l'accord bâti sur `note` : elle d'abord, puis les autres en montant. Renvoie leur nombre.
+int tr_chord(int kind, int voicing, int pitches, int root, int note, int *out);
+/// La gamme où se bâtissent les accords, même quand la gamme commune est arrêtée.
+bool tr_chord_scale(int pitches, int root);
 // Le morceau : des parties jouées dans l'ordre. Un tour dure la piste la plus longue du motif.
 enum { TR_SONG = 64 };
 /// Comment une partie finit. FILL, ROULEMENT, SANS KICK et ROULE prennent la dernière mesure, les deux filtres les deux dernières,

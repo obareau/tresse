@@ -63,7 +63,7 @@ template <typename T, uint32_t N> struct Ring {     // un seul qui écrit, un se
     void clear() { w = 0; r = 0; }
 };
 
-enum Kind : uint8_t { SET, GLOBAL, STEP, LENGTH, PLAY, REC, PATTERN, NOTE, TAKE, TAKE_END, TASTE, ARP, ARPSTEP, MIDI_MODE, REALTIME, LINK, HOLD, SONG_PART, SONG_SET, SONG_GO, SONG_MOVED, SCALE, MOTION, MOTION_LENGTH, TOUCH };
+enum Kind : uint8_t { SET, GLOBAL, STEP, LENGTH, PLAY, REC, PATTERN, NOTE, TAKE, TAKE_END, TASTE, ARP, ARPSTEP, MIDI_MODE, REALTIME, LINK, HOLD, SONG_PART, SONG_SET, SONG_GO, SONG_MOVED, SCALE, MOTION, MOTION_LENGTH, TOUCH, CHORDAL };
 struct Cmd { Kind kind; int16_t a, b, c; float f; tr_step s; double host = 0; };
 
 struct Svf {                            // filtre à état variable, forme topologique
@@ -99,7 +99,16 @@ struct Arp {
     void restart() { dir = 1; oct = count = loop = 0; tied = false; wrote = -1; pos = at(TR_ARP_DIR, 3) == 1 ? at(TR_ARP_LENGTH, TR_ARP_STEPMAX) - 1 : 0; o.restart(); }
 };
 
+/// Une voix de plus, pour les accords. Elle suit sa piste, avec sa propre note et son propre départ.
+struct Extra {
+    plaits::Voice voice;
+    alignas(16) char ram[65536];
+    float note, target, next, want, gates[kLead], chip, amp;
+    int soon, fall, wait, low, nextOut, wantOut, sent, still; bool gate, tie, slide;
+};
+
 struct Track {
+    Extra more[TR_VOICES - 1]; int voices; bool sounding; float norm;
     plaits::Voice voice;
     alignas(16) char ram[65536];
     float p[TR_PARAMS];
@@ -184,6 +193,9 @@ struct Engine {
     void boot(); void block(); void drain(); void handle(const Cmd &);
     void sequence(); void fireStep(int, int64_t); void fire(int, float note, float vel, float gateBlocks, bool slide, const float *lock);
     void voice(int, float *, float *, float *, float *);
+    int chordal, tonic;                 // la gamme des accords
+    void spell(int k, bool tie); bool chord(int k, const float *p, plaits::Patch a, plaits::Modulations m, bool own, float *out, float *aux);
+    bool rings(int k, int n) const { if (sent[k] == n) return true; for (const Extra &c : t[k].more) if (c.sent == n) return true; return false; }
     void live(int, int, int);
     void arpKey(int, int, int); void arpBuild(Arp &); void arpFire(int, double at); void arps(double now);
     double swung(double at) const;
@@ -219,6 +231,12 @@ void Engine::boot() {
         std::memset(x.ram, 0, sizeof x.ram);
         stmlib::BufferAllocator a(x.ram, sizeof x.ram);
         x.voice.Init(&a);
+        for (Extra &c : x.more) {
+            std::memset(c.ram, 0, sizeof c.ram); stmlib::BufferAllocator b(c.ram, sizeof c.ram); c.voice.Init(&b);
+            c.note = c.target = c.next = c.want = 48; std::fill(c.gates, c.gates + kLead, 0.f); c.chip = c.amp = 0;
+            c.soon = c.fall = c.sent = -1; c.wait = c.low = c.nextOut = c.wantOut = c.still = 0; c.gate = c.tie = c.slide = false;
+        }
+        x.voices = 1; x.sounding = false; x.norm = 1;
         std::fill(x.p, x.p + TR_PARAMS, 0.f);
         x.p[TR_ENGINE] = 8; x.p[TR_TRIM] = 1; x.p[TR_LEVEL] = 0.7f; x.p[TR_HARM] = x.p[TR_TIMBRE] = x.p[TR_MORPH] = x.p[TR_DECAY] = x.p[TR_COLOR] = 0.5f;
         x.note = x.target = 48; x.vel = x.velNow = 0; x.glide = 1;
@@ -250,7 +268,7 @@ void Engine::boot() {
     std::fill(&path[0][0][0][0], &path[0][0][0][0] + sizeof path / sizeof(float), float(TR_NO_POINT)); std::memset(span, TR_STEPS, sizeof span);
     std::memset(moves, 0, sizeof moves); std::memset(touched, 0, sizeof touched);
     playing = rec = false; pattern = 0; queued = -1; chainFrom = chainTo = queuedTo = 0;
-    pitches = unscaled = 0;
+    pitches = unscaled = 0; chordal = 4095; tonic = 0;
     songLen = songAt = songTurn = songFrom = 0; songNext = -1; songOn = songLoop = songIn = false; hush = 0;
     pos = 0; next = start = 0; seed = 1;
     std::memset(dly, 0, sizeof dly); dw = 0; dtime = 12000; dlp[0] = dlp[1] = dhp[0] = dhp[1] = 0;
@@ -269,7 +287,22 @@ void Engine::fire(int k, float note, float vel, float gateBlocks, bool slide, co
     for (int i = 0; i < TR_LOCKS; i++) x.nextLock[i] = lock ? lock[i] : -1.f;
     if (!tie) x.low = 2;
     x.gate = true; x.gateLeft = gateBlocks < 0 ? -1 : std::max(4.f, gateBlocks) + (tie ? 0 : 2);
+    spell(k, tie);
     hits[k].fetch_add(1, std::memory_order_relaxed);
+}
+
+/// L'accord de la note qui part : chaque voix reçoit la sienne, et l'heure où elle part.
+void Engine::spell(int k, bool tie) {
+    Track &x = t[k];
+    int g = int(x.p[TR_ENGINE] + 0.5f), kind = g == 17 || g == 18 || g >= 21 ? 0 : int(x.p[TR_CHORD] + 0.5f), up = int(std::lround(x.p[TR_TUNE])), out[TR_VOICES], root = int(x.nextNote) + up;
+    x.voices = tr_chord(kind, int(x.p[TR_VOICING] + 0.5f), chordal, tonic, root, out);
+    float gap = std::max(0.f, std::min(1.f, x.p[TR_STRUM])) * 0.08f * SR / B;
+    for (int j = 0; j < TR_VOICES - 1; j++) {
+        Extra &c = x.more[j];
+        if (j + 1 >= x.voices) { c.soon = -1; continue; }
+        c.want = float(out[j + 1] - up); c.wantOut = x.nextOut + out[j + 1] - root;
+        c.soon = int(gap * (j + 1)); c.fall = -1; c.tie = tie && c.gate;
+    }
 }
 
 void Engine::fireStep(int k, int64_t n) {
@@ -819,6 +852,7 @@ void Engine::handle(const Cmd &c) {
     }
     case MOTION_LENGTH: span[c.a >> 3][c.a & 7][c.b] = uint8_t(c.c); break;
     case TOUCH: touched[c.a] = c.c ? touched[c.a] | 1u << c.b : touched[c.a] & ~(1u << c.b); break;
+    case CHORDAL: chordal = c.a; tonic = c.b; break;
     case SCALE: pitches = c.a; unscaled = c.b; break;
     case SONG_MOVED: songAt = c.a; songFrom = c.b; break;
     case PATTERN:
@@ -851,6 +885,57 @@ const float *Engine::moved(int k, float *q) {
     return q;
 }
 
+/// Les autres voix de l'accord, ajoutées dans `out` et `aux`. Faux s'il n'y en a aucune : la piste sonne alors exactement comme avant.
+bool Engine::chord(int k, const float *p, plaits::Patch a, plaits::Modulations m, bool own, float *out, float *aux) {
+    Track &x = t[k];
+    bool on = p[TR_CHORD] > 0.5f, many = false, fell = x.sounding && !x.gate; x.sounding = x.gate;
+    float base = a.note - x.note, sum = 1, ease = 1 - std::exp(-float(B) / SR / (0.005f * std::pow(100.f, p[TR_GLIDE]) / 3));
+    int gap = int(std::max(0.f, std::min(1.f, p[TR_STRUM])) * 0.08f * SR / B);
+    std::fill(out, out + B, 0.f); std::fill(aux, aux + B, 0.f);
+    auto hush = [&](Extra &c, double at) { int n = c.sent; c.sent = -1; if (n >= 0 && !rings(k, n)) emit(at, 3, 0x80 | k, n); };
+    for (int j = 0; j < TR_VOICES - 1; j++) {
+        Extra &c = x.more[j];
+        bool mine = on && j + 1 < x.voices;
+        if (!mine && c.amp == 0) { if (c.sent >= 0) hush(c, 0); continue; }
+        if (!mine) { c.soon = -1; c.wait = 0; }
+        c.amp += ((mine ? 1 : 0) - c.amp) * 0.2f;
+        if (!mine && c.amp < 1e-3f) { c.amp = 0; c.gate = false; c.chip = 0; hush(c, 0); continue; }
+        many = true; sum += c.amp * c.amp;
+        if (c.soon >= 0 && c.soon-- == 0) { c.next = c.want; c.nextOut = c.wantOut; c.slide = c.tie; c.wait = kLead; if (!c.tie) c.low = 2; c.gate = true; }
+        if (c.wait > 0 && --c.wait == 0) {
+            c.target = c.next; if (!c.slide) c.note = c.target;
+            c.chip = 1;
+            int n = std::max(0, std::min(127, c.nextOut));
+            if (!(c.slide && c.sent == n)) {
+                hush(c, 0);
+                if (outNotes && !quiet(k)) { if (rings(k, n)) emit(0, 3, 0x80 | k, n); emit(0, 3, 0x90 | k, n, std::max(1, std::min(127, int(x.vel * 127 + 0.5f)))); c.sent = n; }
+            }
+        }
+        c.note += (c.target - c.note) * ease;
+        // elle s'arrête avec sa piste, du même retard qu'à son départ
+        if (fell) c.fall = gap * (j + 1);
+        float trig = c.gate && c.low == 0 ? 1.f : 0.f;
+        if (c.low > 0) c.low--;
+        if (c.fall >= 0 && c.fall-- == 0) c.gate = false;
+        if (!c.gate && c.wait == 0 && c.sent >= 0) hush(c, kTakeLead);
+        float level = c.gates[kLead - 3];
+        std::copy_backward(c.gates, c.gates + kLead - 1, c.gates + kLead); c.gates[0] = trig;
+        float chip = 1;
+        if (a.engine == 7) {            // la puce : son propre déclin, rapporté à celui de la piste, qui sera appliqué ensuite
+            if (p[TR_HOLD] < 0.5f || level < 0.5f) c.chip *= std::exp(-float(B) / SR / (0.02f * std::pow(60.f, a.decay)));
+            chip = std::min(50.f, c.chip / std::max(1e-6f, x.chip));
+        }
+        if (c.gate) c.still = 0; else if (c.still > 400) continue;          // éteinte depuis un dixième de seconde : rien à calculer
+        a.note = c.note + base; m.trigger = trig; if (!own) m.level = level;
+        plaits::Voice::Frame f[plaits::kMaxBlockSize];
+        c.voice.Render(a, m, f, B);
+        int top = 0; for (int i = 0; i < B; i++) { out[i] += f[i].out * c.amp * chip; aux[i] += f[i].aux * c.amp * chip; top = std::max(top, std::max(std::abs(int(f[i].out)), std::abs(int(f[i].aux)))); }
+        c.still = c.gate || top > 2 ? 0 : c.still + 1;
+    }
+    x.norm = 1 / std::sqrt(sum);
+    return many;
+}
+
 void Engine::voice(int k, float *l, float *r, float *dl, float *rv) {
     Track &x = t[k];
     float q[TR_PARAMS]; const float *p = moved(k, q);
@@ -862,10 +947,11 @@ void Engine::voice(int k, float *l, float *r, float *dl, float *rv) {
         x.chip = 1;
         int n = std::max(0, std::min(127, x.nextOut)), was = sent[k];
         bool out = outNotes && !quiet(k), tie = x.nextSlide && was >= 0;
-        if (was >= 0 && !(tie && out)) { emit(0, 3, 0x80 | k, was); sent[k] = -1; }
+        if (was >= 0 && !(tie && out)) { sent[k] = -1; if (!rings(k, was)) emit(0, 3, 0x80 | k, was); }
         if (out && !(tie && was == n)) {
+            sent[k] = -1; if (rings(k, n)) emit(0, 3, 0x80 | k, n);                    // une voix de l'accord la tenait déjà
             emit(0, 3, 0x90 | k, n, std::max(1, std::min(127, int(x.vel * 127 + 0.5f))));
-            if (tie) emit(0, 3, 0x80 | k, was);                                     // liée : la nouvelle note part avant que l'ancienne finisse
+            if (tie && !rings(k, was)) emit(0, 3, 0x80 | k, was);                                     // liée : la nouvelle note part avant que l'ancienne finisse
             sent[k] = n;
         }
         if (k == 0 && !quiet(k)) duckEnv = 1;
@@ -877,7 +963,7 @@ void Engine::voice(int k, float *l, float *r, float *dl, float *rv) {
     float trig = x.gate && x.low == 0 ? 1.f : 0.f;
     if (x.low > 0) x.low--;
     if (x.gate && x.gateLeft >= 0 && (x.gateLeft -= 1) < 0) x.gate = false;
-    if (!x.gate && x.wait == 0 && sent[k] >= 0) { emit(kTakeLead, 3, 0x80 | k, sent[k]); sent[k] = -1; }
+    if (!x.gate && x.wait == 0 && sent[k] >= 0) { int n = sent[k]; sent[k] = -1; if (!rings(k, n)) emit(kTakeLead, 3, 0x80 | k, n); }
     float level = x.gates[kLead - 3];
     std::copy_backward(x.gates, x.gates + kLead - 1, x.gates + kLead);
     x.gates[0] = trig;
@@ -929,6 +1015,8 @@ void Engine::voice(int k, float *l, float *r, float *dl, float *rv) {
     }
     plaits::Voice::Frame f[plaits::kMaxBlockSize];
     x.voice.Render(a, m, f, B);
+    float yo[plaits::kMaxBlockSize], ya[plaits::kMaxBlockSize], n0 = x.norm;
+    bool many = chord(k, p, a, m, enveloped(engine), yo, ya);
 
     float lv = p[TR_LEVEL], wantGain = quiet(k) ? 0 : lv * lv * 1.6f * gain;
     wantGain *= swell;
@@ -950,6 +1038,7 @@ void Engine::voice(int k, float *l, float *r, float *dl, float *rv) {
     uint32_t sc = scopeAt.load(std::memory_order_relaxed);
     for (int i = 0; i < B; i++) {
         float z = float(i + 1) / B, y = (f[i].out + (f[i].aux - f[i].out) * x.aux) / 32768.f;
+        if (many) y = (y + (yo[i] + (ya[i] - yo[i]) * x.aux) / 32768.f) * (n0 + (x.norm - n0) * z);
         if (x.drive > 0.005f) { float h = std::tanh(y * pre) * post; y += (h - y) * std::min(1.f, x.drive * 8); }
         float lo, hi, u;
         x.lp.run(y, lo, u); x.hp.run(lo, u, hi);
@@ -1110,6 +1199,44 @@ bool tr_song(int n, bool on, bool loop) { return n >= 0 && n <= TR_SONG && ui(SO
 bool tr_song_go(int i) { return in(i, TR_SONG) && ui(SONG_GO, i, 0, 0); }
 bool tr_song_moved(int a, int f) { return in(a, TR_SONG) && in(f, TR_SONG) && ui(SONG_MOVED, a, f, 0); }
 bool tr_scale(int p, int f) { return in(p, 4096) && in(f, 256) && ui(SCALE, p, f, 0); }
+bool tr_chord_scale(int p, int r) { return in(p, 4096) && in(r, 12) && ui(CHORDAL, p & 4095 ? p : 4095, r, 0); }
+int tr_chord(int kind, int voicing, int p, int root, int note, int *out) {
+    // la place de chaque note : en degrés pour les gammes de sept ou huit notes, sinon l'intervalle visé ; 12 : l'octave, exacte
+    static const int degrees[TR_CHORDS][TR_VOICES] = {{}, {2, 4}, {2, 4, 6}, {2, 6, 8}, {2, 4, 5}, {1, 4}, {3, 4}, {4, -12}, {-12, -24}, {3, 6}, {1, 2}};
+    static const float wanted[] = {0, 2, 3.5f, 5, 7, 9, 10.5f, 12, 14};
+    out[0] = note;
+    if (kind <= 0 || kind >= TR_CHORDS || !(p & 4095)) return 1;
+    int n = 1, size = 0; for (int i = 0; i < 12; i++) size += p >> i & 1;
+    auto has = [&](int m) { return p >> ((m % 12) + 12) % 12 & 1; };
+    auto used = [&](int m) { for (int i = 0; i < n; i++) if ((out[i] - m) % 12 == 0) return true; return false; };
+    for (int i = 0; i < TR_VOICES - 1 && degrees[kind][i]; i++) {
+        int d = degrees[kind][i], m = note;
+        if (d < 0) { out[n++] = note - d; continue; }
+        if (size == 7 || size == 8) {
+            d += d >= 7 ? size - 7 : 0;
+            while (d) if (has(++m)) d--;
+            if (used(m)) continue;
+        } else {
+            float best = 99; int at = -1;
+            for (int q = note + 1; q < note + 24; q++) if (has(q) && !used(q) && std::fabs(q - note - wanted[d]) < best) { best = std::fabs(q - note - wanted[d]); at = q; }
+            if (at < 0) continue;
+            m = at;
+        }
+        out[n++] = m;
+    }
+    int low = note - (((note - root) % 12) + 12) % 12;       // la tonique juste en dessous
+    for (int i = 1; i < n; i++) {
+        int &m = out[i];
+        if ((m - note) % 12 == 0) continue;
+        if (voicing == 1 || (voicing == 2 && i >= 2)) m -= 12;
+        else if (voicing == 3 && i == 1) m += 12;
+        else if (voicing == 4) { while (m >= low + 12) m -= 12; while (m < low) m += 12; }
+    }
+    for (int i = 1; i < n; i++) { while (out[i] > 127) out[i] -= 12; while (out[i] < 0) out[i] += 12; }
+    std::sort(out + 1, out + n);
+    n = int(std::unique(out + 1, out + n) - out);           // au bout du clavier, deux notes ramenées d'une octave peuvent se rejoindre
+    return int(std::remove(out + 1, out + n, note) - out);
+}
 int tr_snap(int p, int n) {
     if (!(p & 4095)) return n;
     for (int d = 0; d < 12; d++) for (int m : {n - d, n + d}) if (m >= 0 && m < 128 && p >> m % 12 & 1) return m;

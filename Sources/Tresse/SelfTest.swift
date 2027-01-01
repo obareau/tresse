@@ -337,6 +337,58 @@ enum SelfTest {
             for k in 0..<12 { _ = tr_midi_realtime(0xF8, 0, Double(k * 1000)); tr_render_at(&ll, &rr, 1000, Double(k * 1000), 1) }
             check(tr_state().song == 1 && tr_state().pattern == 1, "l'horloge MIDI donne une position : le bon endroit du morceau (partie \(tr_state().song + 1))")
         }
+        print("— les accords")
+        do {
+            let minor = Scale(on: true, root: 9, mode: 1)
+            func spell(_ k: Int, _ v: Int, _ s: Scale, _ n: Int) -> [Int] { var x = P.all.map(\.start); x[P.engine] = 10; x[P.chord] = Float(k); x[P.voicing] = Float(v); return Chord.notes(x, s, on: n) }
+            check(spell(1, 0, minor, 57) == [57, 60, 64] && spell(1, 0, minor, 55) == [55, 59, 62] && spell(1, 0, minor, 59) == [59, 62, 65], "LA mineur : LA DO MI, SOL SI RÉ, SI RÉ FA")
+            check((0..<7).map { Chord.name(1, spell(1, 0, minor, 57 + Scale.modes[1].steps[$0])) } == ["LAm", "SI°", "DO", "RÉm", "MIm", "FA", "SOL"], "et leurs noms")
+            check((0..<7).map { Chord.name(2, spell(2, 0, minor, 57 + Scale.modes[1].steps[$0])) } == ["LAm7", "SIm7b5", "DO maj7", "RÉm7", "MIm7", "FA maj7", "SOL7"], "les septièmes aussi")
+            check(spell(3, 0, minor, 57) == [57, 60, 67, 71] && spell(6, 0, minor, 57) == [57, 62, 64] && spell(7, 0, minor, 57) == [57, 64, 69] && spell(8, 0, minor, 57) == [57, 69, 81] && spell(9, 0, minor, 57) == [57, 62, 67], "neuvième, sus 4, quinte, octaves, quartes")
+            check(spell(1, 1, minor, 57) == [57, 48, 52] && spell(1, 2, minor, 57) == [57, 52, 60] && spell(1, 3, minor, 57) == [57, 64, 72], "deux renversements, et l'accord ouvert")
+            let near = [57, 62, 64, 65].map { spell(1, 4, minor, $0).sorted() }; check(near == [[57, 60, 64], [57, 62, 65], [59, 64, 67], [57, 60, 65]], "au plus près : LAm, RÉm, MIm, FA sans sauter")
+            var bad = 0
+            for m in Scale.modes.indices { for r in 0..<12 { let g = Scale(on: true, root: r, mode: m); for k in 0..<Chord.kinds.count { for v in 0..<5 { for n in stride(from: 0, to: 128, by: 5) {
+                let base = Int(tr_snap(Int32(g.pitches), Int32(n))), c = spell(k, v, g, base)
+                if c[0] != base || Set(c).count != c.count || !c.allSatisfy({ (0...127).contains($0) && g.pitches >> ($0 % 12) & 1 == 1 }) || (k > 0 && m != 17 && (24...96).contains(n) && c.count < 3) { bad += 1 }
+            } } } } }
+            check(bad == 0, "18 gammes, 12 toniques, 10 formes, 5 dispositions : jamais une note hors de la gamme, ni deux fois la même (\(bad))")
+            /// La force d'une note dans le son.
+            func tone(_ v: [Float], _ n: Int, _ a: Double, _ b: Double) -> Float {
+                let x = stride(from: Int(a * 48_000), to: min(v.count, Int(b * 48_000)), by: 1).map { v[$0] }, w = 2 * Double.pi * 440 * pow(2, Double(n - 69) / 12) / 48_000
+                var c = 0.0, s = 0.0; for (i, y) in x.enumerated() { let h = 0.5 - 0.5 * cos(2 * .pi * Double(i) / Double(x.count)); c += Double(y) * h * cos(w * Double(i)); s += Double(y) * h * sin(w * Double(i)) }
+                return Float(2 * (c * c + s * s).squareRoot() / Double(x.count) * 2)
+            }
+            func play(_ more: [Int: Float], _ note: Int = 57, _ seconds: Double = 0.8) -> [Float] {
+                tr_boot(); _ = tr_chord_scale(Int32(minor.pitches), 9); set(0, [P.engine: 10, P.hold: 1, P.harm: 0.5, P.timbre: 0, P.morph: 0.5, P.level: 0.6].merging(more) { $1 }); _ = render(0.05); _ = tr_note(0, Int32(note), 110); return render(seconds).0
+            }
+            let one = play([:]), three = play([P.chord: 1]), a = [57, 60, 64].map { tone(three, $0, 0.3, 0.8) }
+            check(a.min()! > 0.5 * a.max()! && tone(three, 62, 0.3, 0.8) < 0.1 * a[0] && tone(one, 60, 0.3, 0.8) < 0.05 * tone(one, 57, 0.3, 0.8), String(format: "on entend bien LA, DO et MI : %.3f %.3f %.3f", a[0], a[1], a[2]))
+            let loud = rms(three[20_000...]) / rms(one[20_000...]); check((0.7...1.4).contains(loud), String(format: "un accord n'est pas plus fort qu'une note : × %.2f", loud))
+            let up = play([P.chord: 1, P.tune: 2]), b = [59, 62, 65].map { tone(up, $0, 0.3, 0.8) }; check(b.min()! > 0.5 * b.max()!, "TON + 2 : SI RÉ FA, encore dans la gamme")
+            let slow = play([P.chord: 1, P.strum: 1]); check(tone(slow, 64, 0.02, 0.12) < 0.15 * tone(slow, 57, 0.02, 0.12) && tone(slow, 64, 0.3, 0.8) > 0.5 * tone(slow, 57, 0.3, 0.8), "égrené : le MI arrive après")
+            /// Ce qui reste une seconde puis deux après avoir lâché la touche.
+            func tail(_ more: [Int: Float]) -> (Float, Float) { _ = play(more); _ = tr_note(0, 57, 0); _ = render(1); let a = rms(render(0.3).0[...]); _ = render(0.7); return (a, rms(render(0.3).0[...])) }
+            let t1 = tail([:]), t3 = tail([P.chord: 1]), t4 = tail([P.chord: 1, P.strum: 1])
+            check(t3.0 < 1.5 * t1.0 + 1e-4 && t4.0 < 2.5 * t1.0 + 1e-4 && t3.1 < 1.5 * t1.1 + 1e-4, "relâché, l'accord s'éteint comme une note seule")
+            // d'un accord à l'autre, et sans : pas de claquement, et plus rien après
+            _ = play([P.chord: 2]); _ = tr_set(0, Int32(P.chord), 0); let gone = render(0.5).0; check(tone(gone, 60, 0.2, 0.5) < 0.02 && tone(gone, 57, 0.2, 0.5) > 0.05, "SEUL pendant une note tenue : les autres s'effacent")
+            tr_boot(); set(0, [P.engine: 21, P.chord: 2]); _ = tr_note(0, 40, 110); let k1 = render(0.5).0; tr_boot(); set(0, [P.engine: 21]); _ = tr_note(0, 40, 110); check(render(0.5).0 == k1, "un kick reste seul, au bit près")
+            // le MIDI qui sort
+            tr_boot(); _ = tr_chord_scale(Int32(minor.pitches), 9); set(0, [P.engine: 10, P.hold: 1, P.chord: 2, P.strum: 0.4]); _ = tr_midi_mode(true, false, false); _ = render(0.05)
+            var on: [Int: Int] = [:], order: [Int] = [], wrong = 0, heap: [(at: Double, on: Bool, n: Int)] = []
+            func listen() { var m = tr_midi(); while tr_midi_next(&m) { let c = Int(m.data.0) & 0xF0; if c == 0x90 || c == 0x80 { heap.append((m.host, c == 0x90, Int(m.data.1))) } } }
+            /// Dans l'ordre où un synthé les reçoit.
+            func sort() { for e in heap.enumerated().sorted(by: { ($0.1.at, $0.0) < ($1.1.at, $1.0) }).map(\.1) { on[e.n, default: 0] += e.on ? 1 : -1; if e.on { order.append(e.n) }; if !(0...1).contains(on[e.n]!) { wrong += 1 } }; heap = [] }
+            _ = tr_note(0, 57, 100); for _ in 0..<20 { _ = render(0.02); listen() }; sort(); check(order == [57, 60, 64, 67] && on.values.allSatisfy { $0 == 1 }, "vers un synthé, les quatre notes partent : \(order)")
+            for n in [60, 57, 64, 53, 57] { _ = tr_note(0, Int32(n), 100); for _ in 0..<5 { _ = render(0.01); listen() } }
+            for n in [60, 57, 64, 53] { _ = tr_note(0, Int32(n), 0) }; for _ in 0..<40 { _ = render(0.02); listen() }; sort(); check(wrong == 0 && on.values.allSatisfy { $0 == 0 }, "cinq accords à la suite : aucune note coincée ni coupée par une autre (\(wrong))"); _ = tr_midi_mode(false, false, false); wrong = 0
+            // la charge : huit pistes de quatre voix, toutes tenues
+            tr_boot(); for t in 0..<8 { set(t, [P.engine: Float([8, 2, 6, 14, 20, 13, 0, 16][t]), P.hold: 1, P.chord: 2, P.level: 0.3]); _ = tr_note(Int32(t), Int32(45 + t), 100) }; _ = render(0.2)
+            let from = CFAbsoluteTimeGetCurrent(), all = render(3).0, load = (CFAbsoluteTimeGetCurrent() - from) / 3; check(load < 0.5 && all.allSatisfy(\.isFinite) && peak(all[...]) <= 0.96, String(format: "32 voix à la fois : %.0f %% d'un cœur", load * 100))
+            tr_boot(); for e in 0..<24 { set(0, [P.engine: Float(e), P.chord: 2, P.strum: 0.2, P.hold: Float(e % 2)]); _ = tr_note(0, 50, 120); let v = render(0.25).0; _ = tr_note(0, 50, 0); if !v.allSatisfy(\.isFinite) || peak(v[...]) > 0.96 || peak(v[...]) < 0.005 { wrong += 1 } }; check(wrong == 0, "les 24 oscillateurs en accords")
+            var p = Project(); p.sounds[3][P.chord] = 9; p.sounds[3][P.voicing] = 4; p.sounds[3][P.strum] = 0.25; check((try? Project(data: p.encoded())) == p, "gardés dans le fichier")
+        }
         print("— les mouvements")
         do {
             /// Une note tenue d'un bout à l'autre d'une mesure qui tourne, à 120 BPM : une mesure dure deux secondes.
@@ -524,6 +576,10 @@ enum SelfTest {
         if arp { m.track(5); m.toggleArpPanel(); store.edit { $0.arps[5][A.on] = 1; $0.arps[5][A.order] = 2; $0.arps[5][A.chord] = 8; if CommandLine.arguments.contains("--transpose") { $0.arps[5][A.mode] = 1; $0.arps[5].load("École de Berlin/" + arpLibrary[3].motifs[1].name) } }; _ = tr_note(5, 57, 100); _ = render(0.4) }
         if motifs, CommandLine.arguments.contains("--fin") { m.braid.family = 0; m.braid.reveal(Motifs.families[0].motifs.count - 1) }
         if sounds, let i = CommandLine.arguments.firstIndex(of: "--famille"), let f = Int(CommandLine.arguments[i + 1]) { m.braid.family = f; m.braid.reveal(Presets.families[f].presets.count - 1) }
+        if CommandLine.arguments.contains("--accords") {
+            store.edit { $0.sounds[4][P.engine] = 1; $0.sounds[4][P.chord] = 2; $0.sounds[4][P.hold] = 1; $0.scale = Scale(on: false, root: 9, mode: 1); for q in 0..<4 { $0.patterns[q].lanes[4] = Lane(); for (i, n) in [57, 53, 60, 55].enumerated() { var x = Step(on: true, note: n); x.len = 16; $0.patterns[q].lanes[4].steps[i * 4] = x } } }
+            m.track(4); m.toggleChordPanel(); for _ in 0..<12 { _ = render(0.1); m.tick() }
+        }
         if CommandLine.arguments.contains("--mouvements") {
             store.edit { p in
                 func line(_ t: Int, _ k: Int, _ n: Int, _ f: (Double) -> Double?) { for q in 0..<4 { p.patterns[q].lanes[t].move(k, length: n) { m in for i in 0..<n { if let v = f(Double(i) / Double(n)) { m.points[i] = Float(v) } } } } }
@@ -741,6 +797,30 @@ enum SelfTest {
                 store.edit { $0.patterns[0] = Pattern() }; go(); check(v.cards.count == 1, "motif vide : rien à varier"); tap(.card(0)); tap(.card(4)); check(store.project.patterns[0].isEmpty, "et rien ne se pose")
                 click(.vary); check(!b.browsing, "VARIER de nouveau : la tresse revient"); store.edit { $0 = was }; m.track(0); go()
             }
+            // les accords
+            do {
+                let was = store.project, b = m.braid, k = b.bounds.width / BraidView.size.width, v = b.chord
+                func q(_ s: ChordPanel.Spot, _ dx: CGFloat = 0.5) -> CGPoint { let r = v.box(s); var y = r.midY; if case .key(let n) = s { y = r.maxY - 6; _ = n }; return b.convert(CGPoint(x: (r.minX + r.width * dx) * k, y: y * k), to: nil) }
+                func tap(_ s: ChordPanel.Spot) { b.mouseDown(with: ev(.leftMouseDown, q(s))); b.mouseUp(with: ev(.leftMouseUp, q(s))); go() }
+                if b.browsing { key(53) }; if tr_state().playing { click(.play); go() }; if tr_state().rec { click(.rec); go() }
+                store.edit { $0 = Project(); $0.sounds[4][P.engine] = 10; $0.sounds[0][P.engine] = 21; for (i, n) in [62, 65, 69, 67, 70, 62].enumerated() { $0.patterns[0].lanes[4].steps[i * 2] = Step(on: true, note: n) } }
+                click(.pattern(0)); m.track(4); go(); store.undo.removeAllActions()
+                click(.chord); check(b.open == .chord, "ACCORD : l'écran des accords")
+                check(v.spots.allSatisfy { s in let r = v.box(s); var c = CGPoint(x: r.midX, y: r.midY); if case .key = s { c.y = r.maxY - 6 }; return v.at(c) == s && CGRect(origin: .zero, size: BraidView.size).contains(r) }, "ses \(v.spots.count) touches répondent")
+                tap(.kind(1)); let s = store.project; check(s.sounds[4][P.chord] == 1 && !s.scale.on && s.scale.root == 2 && s.scale.mode == 1, "TRIADE : en RÉ MINEUR, d'après les notes, sans allumer la gamme des autres pistes")
+                store.undo.undo(); check(store.project.sounds[4][P.chord] == 0 && store.project.scale == Scale(), "annuler rend les deux"); store.undo.redo()
+                tap(.voicing(4)); b.mouseDown(with: ev(.leftMouseDown, q(.strum, 0.4))); b.mouseDragged(with: ev(.leftMouseDragged, q(.strum, 0.99))); b.mouseUp(with: ev(.leftMouseUp, q(.strum, 0.99))); go()
+                check(store.project.sounds[4][P.voicing] == 4 && store.project.sounds[4][P.strum] == 1 && !store.open, "AU PLUS PRÈS, et l'égrené jusqu'au bout"); store.undo.undo(); check(store.project.sounds[4][P.strum] == 0 && store.project.sounds[4][P.voicing] == 4, "l'égrené s'annule d'un coup")
+                func heardNow() -> Int { Int(withUnsafeBytes(of: tr_state().heard) { $0.bindMemory(to: Int32.self)[4] }) }
+                b.mouseDown(with: ev(.leftMouseDown, q(.degree(3)))); go(); let h = heardNow(); b.mouseDragged(with: ev(.leftMouseDragged, q(.degree(4)))); go(); let h2 = heardNow(); b.mouseUp(with: ev(.leftMouseUp, q(.degree(4)))); go(); check(h % 12 == 7 && h2 % 12 == 9, "le quatrième degré joue SOL mineur, puis LA mineur en glissant"); tap(.key(65)); check(heardNow() == 65, "le clavier de l'écran joue")
+                right(.pad(4, 2)); tap(.degree(5)); check(lane(4).steps[2].note % 12 == 10, "pas choisi : le degré devient sa note"); key(53)
+                // en enregistrant
+                if b.open != .chord { click(.chord) }; click(.rec); go(); click(.play); go(); _ = render(0.9); m.tick(); let n0 = lane(4).steps.filter(\.on).count; b.mouseDown(with: ev(.leftMouseDown, q(.degree(0)))); go(); _ = render(0.2); m.tick(); b.mouseUp(with: ev(.leftMouseUp, q(.degree(0)))); go(); _ = render(0.2); m.tick(); check(lane(4).steps.filter(\.on).count == n0 + 1, "REC : le degré joué s'écrit dans un pas"); click(.play); go(); click(.rec); go()
+                let kept = store.project.sounds[4]; m.nextSound(1); if b.open != .chord { click(.chord) }; check(store.project.sounds[4][P.chord] == kept[P.chord] && store.project.sounds[4][P.voicing] == 4, "changer de son garde l'accord")
+                m.track(0); tap(.kind(2)); check(store.project.sounds[0][P.chord] == 0, "un kick refuse les accords"); m.track(4)
+                click(.chord, .shift); check(store.project.sounds[4][P.chord] == 0, "Majuscule-clic : arrêt"); click(.chord, .shift); check(store.project.sounds[4][P.chord] == 1, "et marche")
+                click(.chord); check(!b.browsing, "ACCORD de nouveau : la tresse revient"); store.edit { $0 = was }; m.track(0); go()
+            }
             // les mouvements
             do {
                 let was = store.project, b = m.braid, k = b.bounds.width / BraidView.size.width, v = b.moves
@@ -772,6 +852,7 @@ enum SelfTest {
                 click(.moves); check(b.open == .moves, "MOUVEMENTS : l'écran des lignes"); tap(.knob(P.moves.firstIndex(of: P.reverb)!)); check(v.param == P.reverb && lane(4).motion[P.reverb] == nil, "on y choisit RÉVERB")
                 tap(.span(1)); b.mouseDown(with: ev(.leftMouseDown, q(.curve, 0.01, 0.88))); b.mouseDragged(with: ev(.leftMouseDragged, q(.curve, 0.5, 0.5))); b.mouseDragged(with: ev(.leftMouseDragged, q(.curve, 0.99, 0.17))); b.mouseUp(with: ev(.leftMouseUp, q(.curve, 0.99, 0.17))); go()
                 mo = lane(4).motion[P.reverb] ?? Motion(); check(mo.length == 32 && (0..<32).allSatisfy { mo.point($0) != nil } && (1..<32).allSatisfy { mo.points[$0] > mo.points[$0 - 1] } && mo.points[31] > 0.9 && mo.points[0] < 0.1, "deux mesures dessinées d'un trait, du bas en haut")
+                check(!store.open, "souris relâchée : le dessin est fini"); store.undo.undo(); check(lane(4).motion[P.reverb] == nil && lane(4).motion[P.filter] != nil, "⌘Z l'efface seul"); store.undo.redo()
                 b.mouseDown(with: ev(.leftMouseDown, q(.curve, 0.3), .option)); b.mouseUp(with: ev(.leftMouseUp, q(.curve, 0.3), .option)); go(); check(lane(4).motion[P.reverb]?.point(9) == nil && lane(4).motion[P.reverb]?.point(10) != nil, "Option : un point s'efface")
                 tap(.span(0)); check(lane(4).motion[P.reverb]?.length == 16, "1 MES : la ligne se raccourcit"); tap(.span(1)); check(lane(4).motion[P.reverb]?.point(31) != nil, "2 MES : la suite était gardée")
                 tap(.wipe); check(lane(4).motion[P.reverb] == nil && lane(4).motion[P.filter] != nil, "EFFACER : celui-là seulement")

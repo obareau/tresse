@@ -48,7 +48,7 @@ struct Knob {
 enum P {
     static let harm = 0, timbre = 1, morph = 2, decay = 3, color = 4, fmAmt = 5, timbreAmt = 6, morphAmt = 7, engine = 8, tune = 9, aux = 10, hold = 11,
                glide = 12, filter = 13, drive = 14, delay = 15, reverb = 16, pan = 17, level = 18, mute = 19, lfoRate = 20, lfoAmt = 21, lfoDest = 22, trim = 23,
-               lfoShape = 24, lfo2Rate = 25, lfo2Amt = 26, lfo2Dest = 27, lfo2Shape = 28
+               lfoShape = 24, lfo2Rate = 25, lfo2Amt = 26, lfo2Dest = 27, lfo2Shape = 28, chord = 29, voicing = 30, strum = 31
     /// Les réglages de chaque LFO.
     static let lfos = [(rate: lfoRate, amt: lfoAmt, dest: lfoDest, shape: lfoShape), (rate: lfo2Rate, amt: lfo2Amt, dest: lfo2Dest, shape: lfo2Shape)]
     private static let slow = -Float(TR_LFO_LONG), fast = Float(TR_LFO_RATES - 1 - TR_LFO_LONG)
@@ -82,6 +82,9 @@ enum P {
         Knob(26, "lfo2-force", "FORCE 2", 0, 1, 0, "la force du second LFO"),
         Knob(27, "lfo2-but", "VERS 2", 0, Float(TR_LFO_DESTS - 1), 4, steps: Int(TR_LFO_DESTS), "ce que le second LFO fait bouger"),
         Knob(28, "lfo2-forme", "FORME 2", 0, Float(TR_LFO_SHAPES - 1), 0, steps: Int(TR_LFO_SHAPES), "la forme du second LFO"),
+        Knob(29, "harmonie", "ACCORD", 0, Float(TR_CHORDS - 1), 0, steps: Int(TR_CHORDS), "l'accord que joue chaque note de la piste"),
+        Knob(30, "position", "POSITION", 0, Float(TR_VOICINGS - 1), 0, steps: Int(TR_VOICINGS), "comment s'étalent les notes de l'accord"),
+        Knob(31, "egrene", "ÉGRENÉ", 0, 1, 0, "les notes de l'accord partent l'une après l'autre"),
     ]
 }
 enum G {
@@ -286,6 +289,8 @@ enum Say {
         case P.lfoDest, P.lfo2Dest: return dests[Int(v)]
         case P.lfoShape, P.lfo2Shape: return lfoShapes[Int(v)]
         case P.engine: return EngineInfo.all[Int(v)].short
+        case P.chord: return Chord.kinds[Int(v)].name
+        case P.voicing: return Chord.voicings[Int(v)].name
         case P.pan: return abs(v) < 0.01 ? "C" : (v < 0 ? "G" : "D") + percent(abs(v))
         case P.filter: return abs(v) < 0.03 ? "—" : (v < 0 ? "PB " : "PH ") + percent(abs(v))
         case P.fmAmt, P.timbreAmt, P.morphAmt: return String(format: "%+d", Int((v * 100).rounded()))

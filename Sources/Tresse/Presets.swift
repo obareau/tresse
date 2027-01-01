@@ -3,7 +3,7 @@ import Foundation
 /// Un son prêt à charger. Il ne touche ni au niveau, ni au pan, ni au muet : le mélange reste à toi.
 struct Preset: Equatable {
     var name: String, root: Int, sound: [Float]
-    static let kept: Set<Int> = [P.level, P.pan, P.mute]
+    static let kept: Set<Int> = [P.level, P.pan, P.mute, P.chord, P.voicing, P.strum]
     func applied(to s: [Float]) -> [Float] { s.indices.map { Self.kept.contains($0) ? s[$0] : sound[$0] } }
     /// Le son avec son niveau et sa place, comme un ensemble l'amène ; seul le muet reste.
     func mixed(to s: [Float]) -> [Float] { s.indices.map { $0 == P.mute ? s[$0] : sound[$0] } }

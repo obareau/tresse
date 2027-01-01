@@ -23,6 +23,7 @@ Au premier lancement, Espace fait jouer un projet de départ.
 - **Les boutons bougent tout seuls** : REC en lecture, puis tourne un bouton de piste, et son mouvement s'écrit dans le motif. Dix-huit réglages par piste peuvent bouger, chacun sur 1, 2 ou 4 mesures, ou la durée de la piste. L'écran MOUVEMENTS montre chaque ligne, et on peut l'y dessiner à la souris. Un bouton qui bouge porte un point orange ; clic droit pour l'effacer.
 - **Des variations** : la touche VARIER propose sept versions voisines du motif, dessinées à côté de l'original, avec en orange ce qui change. Un clic les fait entendre à sa place. Les temps forts tiennent et les notes restent dans la gamme ; on choisit la dose (PEU, MOYEN, FORT) et les pistes qui bougent. POSER À CÔTÉ met la variation dans le prochain motif vide : un A et un A′ pour le morceau.
 - **La gamme commune** : une tonique et l'un des 18 modes, de MINEUR à HIRAJOSHI, pour toutes les pistes mélodiques. Pas, arpèges, clavier et MIDI jouent la note la plus proche dans la gamme ; les percussions n'y vont jamais, et chaque piste peut rester libre. Les pas ne sont pas réécrits : gamme arrêtée, ils retrouvent leurs notes. D'APRÈS MES PAS devine la gamme des motifs déjà posés.
+- **Des accords** : sur une piste, chaque note peut jouer un accord entier, toujours pris dans la gamme. Dix formes, de TRIADE à GRAPPE, cinq dispositions, un égrené comme à la guitare, et une touche par degré de la gamme, avec son nom (LAm7, SOL7…). Avec n'importe quel oscillateur, sauf les percussions ; les notes partent aussi en MIDI.
 - **Des passages** entre les parties : chaque ticket dit comment la sienne finit. FILL, ROULEMENT de caisse, SANS KICK, FILTRE qui s'ouvre ou se ferme, ÉCHO qui déborde sur la suite, ROULE, BANDE qui s'arrête, un temps de SILENCE, ou SEC. La durée du morceau ne change pas, et BÂTIR LE MORCEAU en pose lui-même.
 - **Un morceau par les variations** : sur l'écran VARIER, le + d'une carte la pose à la suite du morceau, dans son propre motif ; les parties s'affichent en bas. BÂTIR LE MORCEAU compose tout d'un coup, une cinquantaine de mesures, avec l'original et trois variations : les pistes entrent peu à peu, une pause au milieu, un retour plus fourni, une fin. Encore un clic en donne un autre ; un morceau déjà commencé n'est jamais effacé, le nouveau se met à la suite.
 - **Le morceau** : des parties posées dans l'ordre, chacune avec son motif, son nombre de tours et ses pistes muettes. PLAY les joue à la suite, une fois ou en boucle. Cliquer une partie y va à la mesure suivante ; PRISE DU MORCEAU l'enregistre du début à la fin. Jusqu'à 64 parties, gardées dans le projet.
@@ -53,6 +54,8 @@ Au premier lancement, Espace fait jouer un projet de départ.
 
 ![La gamme commune](docs/gamme.png)
 
+![Les accords](docs/accords.png)
+
 ![Le morceau](docs/morceau.png)
 
 ![Relier un contrôleur](docs/liaisons.png)
@@ -78,6 +81,7 @@ Au premier lancement, Espace fait jouer un projet de départ.
 | ⇧⌘B, ⇧⌘G | parcourir les motifs, garder celui en cours |
 | ⌘↓, ⌘↑ | le suivant, le précédent, dans le catalogue ouvert |
 | ⇧⌘K | la gamme commune ; Majuscule-clic sur GAMME : marche ou arrêt |
+| ⇧⌘H | les accords de la piste ; Majuscule-clic sur ACCORD : marche ou arrêt |
 | ⇧⌘M | composer le morceau ; Majuscule-clic sur MORCEAU : le jouer, ou non |
 | ⌘E, ⇧⌘E | arpégiateur : marche ou arrêt, réglages |
 | ⌘R, ⇧⌘R | prise, étagère des prises |
