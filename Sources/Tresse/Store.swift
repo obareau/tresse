@@ -24,8 +24,12 @@ final class Store {
     func edit(_ f: (inout Project) -> Void) { f(&project); dirty = true; push() }
     /// Un geste entier (un glisser, un tour de bouton) s'annule d'un coup.
     func begin() { if gesture == nil { gesture = project } }
+    var open: Bool { gesture != nil }
+    /// Juste avant qu'un geste se referme : de quoi y ajouter un dernier changement.
+    var closing: () -> Void = {}
     func end(_ name: String) {
         guard let before = gesture else { return }
+        closing()
         gesture = nil
         if before != project { register(before, name) }
     }
@@ -106,6 +110,12 @@ final class Store {
                 for i in 0..<stepCount where sent.patterns[q].lanes[t].steps[i] != to.steps[i] {
                     guard tr_set_step(Int32(q), Int32(t), Int32(i), to.steps[i].c) else { return }
                     sent.patterns[q].lanes[t].steps[i] = to.steps[i]
+                }
+                for k in P.moves where sent.patterns[q].lanes[t].motion[k] != to.motion[k] {
+                    let was = sent.patterns[q].lanes[t].motion[k] ?? Motion(), m = to.motion[k] ?? Motion()
+                    if was.length != m.length { guard tr_motion_length(Int32(q), Int32(t), Int32(k), Int32(m.length)) else { return } }
+                    for i in 0..<stepCount where was.points[i] != m.points[i] { guard tr_motion(Int32(q), Int32(t), Int32(k), Int32(i), m.points[i]) else { return } }
+                    sent.patterns[q].lanes[t].motion[k] = to.motion[k]
                 }
             }
         }

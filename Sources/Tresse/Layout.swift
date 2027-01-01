@@ -4,7 +4,7 @@ import Carbon.HIToolbox
 /// Ce qui se règle : un bouton de piste, un bouton général, ou une qualité du pas choisi.
 enum Dial: Hashable { case param(Int), global(Int), step(Int) }
 enum Zone: Hashable {
-    case play, rec, take, bars, split, shelf, hold(Int), when, tempo, sounds, motifs, song, scale, arp, lfo, vary, dial(Dial), engine(Int), pattern(Int), page(Int), follow
+    case play, rec, take, bars, split, shelf, hold(Int), when, tempo, sounds, motifs, song, scale, arp, lfo, vary, moves, dial(Dial), engine(Int), pattern(Int), page(Int), follow
     case track(Int), mute(Int), solo(Int), level(Int), pad(Int, Int), octave(Int), key(Int)
 }
 
@@ -42,7 +42,7 @@ enum Face {
                                    (.sounds, CGRect(x: 194, y: 19, width: 60, height: 14)), (.motifs, CGRect(x: 194, y: 36.5, width: 60, height: 14)), (.song, CGRect(x: 194, y: 54, width: 60, height: 14)),
                                    (.tempo, CGRect(x: 428, y: 20, width: 112, height: 48)), (.take, CGRect(x: 1202, y: 22, width: 62, height: 44)),
                                    (.bars, CGRect(x: 1270, y: 20, width: 66, height: 15)), (.split, CGRect(x: 1270, y: 37, width: 66, height: 14)), (.shelf, CGRect(x: 1270, y: 53, width: 66, height: 15))]
-        z.append((.lfo, CGRect(x: 1168, y: 694, width: 150, height: 19)))
+        z.append((.lfo, CGRect(x: 1164, y: 694, width: 74, height: 19))); z.append((.moves, CGRect(x: 1246, y: 694, width: 76, height: 19)))
         z.append((.hold(0), CGRect(x: 844, y: 746, width: 54, height: 78)))
         for i in 0..<4 { z.append((.hold(i + 1), CGRect(x: 904 + CGFloat(i % 2) * 56, y: 746 + CGFloat(i / 2) * 41, width: 52, height: 37))) }
         z.append((.when, CGRect(x: 206, y: 743, width: 94, height: 15)))

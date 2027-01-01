@@ -63,7 +63,7 @@ template <typename T, uint32_t N> struct Ring {     // un seul qui écrit, un se
     void clear() { w = 0; r = 0; }
 };
 
-enum Kind : uint8_t { SET, GLOBAL, STEP, LENGTH, PLAY, REC, PATTERN, NOTE, TAKE, TAKE_END, TASTE, ARP, ARPSTEP, MIDI_MODE, REALTIME, LINK, HOLD, SONG_PART, SONG_SET, SONG_GO, SONG_MOVED, SCALE };
+enum Kind : uint8_t { SET, GLOBAL, STEP, LENGTH, PLAY, REC, PATTERN, NOTE, TAKE, TAKE_END, TASTE, ARP, ARPSTEP, MIDI_MODE, REALTIME, LINK, HOLD, SONG_PART, SONG_SET, SONG_GO, SONG_MOVED, SCALE, MOTION, MOTION_LENGTH, TOUCH };
 struct Cmd { Kind kind; int16_t a, b, c; float f; tr_step s; double host = 0; };
 
 struct Svf {                            // filtre à état variable, forme topologique
@@ -134,6 +134,10 @@ struct Engine {
     void emit(double at, int size, int a, int b = 0, int c = 0); void ticks(double from); void realtime(int status, int value, double at); double pull(); void locate(double);
     tr_step steps[TR_PATTERNS][TR_TRACKS][TR_STEPS];
     uint8_t len[TR_PATTERNS][TR_TRACKS];
+    // les mouvements : un point par pas, et la valeur du bouton là où il n'y en a pas
+    float path[TR_PATTERNS][TR_TRACKS][TR_PARAMS][TR_STEPS]; uint8_t span[TR_PATTERNS][TR_TRACKS][TR_PARAMS];
+    uint32_t moves[TR_PATTERNS][TR_TRACKS], touched[TR_TRACKS];     // un bit par réglage : il a des points ; une main le tient
+    const float *moved(int k, float *q);
 
     bool playing, rec;
     int pattern, queued, chainFrom, chainTo, queuedTo;
@@ -243,6 +247,8 @@ void Engine::boot() {
     link = announce = others = false; shift = 0;
     std::memset(static_cast<void *>(&f), 0, sizeof f); f.spp = -1;
     for (int &n : sent) n = -1;
+    std::fill(&path[0][0][0][0], &path[0][0][0][0] + sizeof path / sizeof(float), float(TR_NO_POINT)); std::memset(span, TR_STEPS, sizeof span);
+    std::memset(moves, 0, sizeof moves); std::memset(touched, 0, sizeof touched);
     playing = rec = false; pattern = 0; queued = -1; chainFrom = chainTo = queuedTo = 0;
     pitches = unscaled = 0;
     songLen = songAt = songTurn = songFrom = 0; songNext = -1; songOn = songLoop = songIn = false; hush = 0;
@@ -805,6 +811,14 @@ void Engine::handle(const Cmd &c) {
         else if (songOn) songNext = c.a;
         else handle({PATTERN, song[c.a].pattern, song[c.a].pattern, 0, 0, {}});
         break;
+    case MOTION: {
+        float *v = path[c.a >> 3][c.a & 7][c.b]; v[c.c] = c.f;
+        uint32_t &m = moves[c.a >> 3][c.a & 7], bit = 1u << c.b;
+        m = std::any_of(v, v + TR_STEPS, [](float x) { return x > TR_NO_POINT / 2; }) ? m | bit : m & ~bit;
+        break;
+    }
+    case MOTION_LENGTH: span[c.a >> 3][c.a & 7][c.b] = uint8_t(c.c); break;
+    case TOUCH: touched[c.a] = c.c ? touched[c.a] | 1u << c.b : touched[c.a] & ~(1u << c.b); break;
     case SCALE: pitches = c.a; unscaled = c.b; break;
     case SONG_MOVED: songAt = c.a; songFrom = c.b; break;
     case PATTERN:
@@ -821,9 +835,25 @@ void Engine::drain() {
     while (midiQ.pop(c)) handle(c);
 }
 
+/// Les réglages de la piste en cet instant : ceux de la façade, ou ceux que le motif fait bouger.
+const float *Engine::moved(int k, float *q) {
+    uint32_t m = playing ? moves[pattern][k] & ~touched[k] : 0;
+    if (!m) return t[k].p;
+    std::copy(t[k].p, t[k].p + TR_PARAMS, q);
+    double at = std::max(0.0, pos - double(start));
+    for (int i = 0; i < TR_PARAMS; i++) {
+        if (!(m >> i & 1)) continue;
+        int n = span[pattern][k][i]; double ph = std::fmod(at, double(n));
+        int a = std::min(n - 1, int(ph)), b = (a + 1) % n;
+        const float *v = path[pattern][k][i]; float x = v[a] > TR_NO_POINT / 2 ? v[a] : q[i], y = v[b] > TR_NO_POINT / 2 ? v[b] : q[i];
+        q[i] = x + (y - x) * float(ph - a);
+    }
+    return q;
+}
+
 void Engine::voice(int k, float *l, float *r, float *dl, float *rv) {
     Track &x = t[k];
-    const float *p = x.p;
+    float q[TR_PARAMS]; const float *p = moved(k, q);
     if (x.wait > 0 && --x.wait == 0) {
         x.target = x.nextNote; x.vel = x.nextVel;
         sHeard[k].store(int(std::lround(x.target + p[TR_TUNE])), std::memory_order_relaxed);
@@ -1067,6 +1097,10 @@ bool tr_set_step(int p, int t, int s, tr_step v) {
     if (!in(p, TR_PATTERNS) || !in(t, TR_TRACKS) || !in(s, TR_STEPS)) return false;
     return uiQ.push({STEP, int16_t(p), int16_t(t), int16_t(s), 0, v});
 }
+static bool moving(int p) { return in(p, TR_PARAMS) && TR_MOVING >> p & 1; }
+bool tr_motion(int q, int t, int p, int i, float v) { return in(q, TR_PATTERNS) && in(t, TR_TRACKS) && moving(p) && in(i, TR_STEPS) && std::isfinite(v) && ui(MOTION, q << 3 | t, p, i, v); }
+bool tr_motion_length(int q, int t, int p, int n) { return in(q, TR_PATTERNS) && in(t, TR_TRACKS) && moving(p) && n >= 1 && n <= TR_STEPS && ui(MOTION_LENGTH, q << 3 | t, p, n); }
+bool tr_touch(int t, int p, bool on) { return in(t, TR_TRACKS) && moving(p) && ui(TOUCH, t, p, on); }
 bool tr_set_length(int p, int t, int n) { return in(p, TR_PATTERNS) && in(t, TR_TRACKS) && n >= 1 && n <= TR_STEPS && ui(LENGTH, p, t, n); }
 bool tr_play(bool on) { return ui(PLAY, on, 0, 0); }
 bool tr_rec(bool on) { return ui(REC, on, 0, 0); }

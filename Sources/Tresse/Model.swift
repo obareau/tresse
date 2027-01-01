@@ -24,11 +24,15 @@ struct Step: Equatable {
 
 struct Lane: Equatable {
     var steps = [Step](repeating: Step(), count: stepCount), length = 16
+    /// Les boutons qui bougent, par numéro de réglage.
+    var motion: [Int: Motion] = [:]
     var isEmpty: Bool { !steps.contains { $0.on } }
 }
 struct Pattern: Equatable {
     var lanes = [Lane](repeating: Lane(), count: trackCount)
     var isEmpty: Bool { lanes.allSatisfy(\.isEmpty) }
+    /// Ni note, ni mouvement : on peut écrire dessus.
+    var isFree: Bool { lanes.allSatisfy { $0.isEmpty && $0.motion.isEmpty } }
     var longest: Int { lanes.map(\.length).max() ?? 16 }
 }
 
@@ -133,7 +137,9 @@ struct Project: Equatable {
 private struct FileStep: Codable {
     var pas: Int, note: Int, force: Int?, chance: Int?, coups: Int?, lie: Bool?, duree: Int?, eteint: Bool?, quand: String?, verrous: [String: Float]?
 }
-private struct FileLane: Codable { var piste: Int, longueur: Int, pas: [FileStep] }
+/// Un point par pas ; null : pas de point.
+private struct FileMotion: Codable { var longueur: Int, points: [Float?] }
+private struct FileLane: Codable { var piste: Int, longueur: Int, pas: [FileStep], mouvements: [String: FileMotion]? }
 private struct FilePattern: Codable { var motif: Int, pistes: [FileLane] }
 private struct FileArp: Codable { var piste: Int, motif: String, reglages: [String: Float] }
 private struct FilePart: Codable { var motif: Int, tours: Int?, muettes: [Int]?, passage: String? }
@@ -157,7 +163,9 @@ extension Project {
                     let locks = (0..<4).filter { s.lock[$0] >= 0 }.map { (P.all[$0].key, s.lock[$0]) }
                     return FileStep(pas: i + 1, note: s.note, force: s.vel == 100 ? nil : s.vel, chance: s.prob == 100 ? nil : s.prob, coups: s.ratchet == 1 ? nil : s.ratchet,
                                     lie: s.slide ? true : nil, duree: s.len == 4 ? nil : s.len, eteint: s.on ? nil : true, quand: [nil, "fill", "sauf-fill"][s.when], verrous: locks.isEmpty ? nil : Dictionary(uniqueKeysWithValues: locks))
-                })
+                }, mouvements: l.motion.isEmpty ? nil : Dictionary(uniqueKeysWithValues: l.motion.map { k, m in
+                    (P.all[k].key, FileMotion(longueur: m.length, points: m.points.prefix(1 + (m.points.lastIndex { $0 > Motion.none / 2 } ?? 0)).map { $0 > Motion.none / 2 ? $0 : nil }))
+                }))
             }
             return lanes.isEmpty ? nil : FilePattern(motif: q + 1, pistes: lanes)
         }
@@ -200,10 +208,16 @@ extension Project {
                 lane.length = fit(l.longueur, 16, 1...stepCount)
                 for s in l.pas where (1...stepCount).contains(s.pas) {
                     var x = Step(on: s.eteint != true, note: fit(s.note, 48, 0...127), vel: fit(s.force, 100, 1...127))
-                    x.prob = fit(s.chance, 100, 0...100); x.ratchet = fit(s.coups, 1, 1...4); x.slide = s.lie == true; x.len = fit(s.duree, 4, 1...128)
+                    x.prob = fit(s.chance, 100, 0...100); x.ratchet = fit(s.coups, 1, 1...4); x.slide = s.lie == true; x.len = fit(s.duree, 4, 1...255)
                     x.when = s.quand == "fill" ? 1 : s.quand == "sauf-fill" ? 2 : 0
                     for i in 0..<4 { if let v = s.verrous?[P.all[i].key], v.isFinite { x.lock[i] = min(1, max(0, v)) } }
                     lane.steps[s.pas - 1] = x
+                }
+                for k in P.moves {
+                    guard let f = l.mouvements?[P.all[k].key] else { continue }
+                    var m = Motion(length: fit(f.longueur, stepCount, 1...stepCount))
+                    for (i, v) in f.points.prefix(stepCount).enumerated() { if let v = v, v.isFinite { m.points[i] = P.all[k].clamp(v) } }
+                    if !m.isEmpty { lane.motion[k] = m }
                 }
                 patterns[p.motif - 1].lanes[l.piste - 1] = lane
             }

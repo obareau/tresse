@@ -337,6 +337,35 @@ enum SelfTest {
             for k in 0..<12 { _ = tr_midi_realtime(0xF8, 0, Double(k * 1000)); tr_render_at(&ll, &rr, 1000, Double(k * 1000), 1) }
             check(tr_state().song == 1 && tr_state().pattern == 1, "l'horloge MIDI donne une position : le bon endroit du morceau (partie \(tr_state().song + 1))")
         }
+        print("— les mouvements")
+        do {
+            /// Une note tenue d'un bout à l'autre d'une mesure qui tourne, à 120 BPM : une mesure dure deux secondes.
+            func play(_ bars: Int, _ prepare: () -> Void) -> [Float] {
+                tr_boot(); set(0, [P.engine: 8, P.hold: 1, P.timbre: 0.5, P.morph: 0.9, P.level: 0.5, P.filter: 0, P.pan: 0])
+                _ = tr_set_step(0, 0, 0, tr_step(on: 1, note: 76, vel: 110, prob: 100, ratchet: 1, slide: 0, len: 140, spare: 0, lock: (-1, -1, -1, -1)))
+                prepare(); _ = render(0.1); _ = tr_play(true); return render(Double(bars) * 2).0
+            }
+            func line(_ p: Int, _ n: Int, _ f: (Int) -> Float) { _ = tr_motion_length(0, 0, Int32(p), Int32(n)); for i in 0..<n { _ = tr_motion(0, 0, Int32(p), Int32(i), f(i)) } }
+            func loud(_ v: [Float], _ a: Double, _ b: Double) -> Float { rms(v[Int(a * 96_000)..<Int(b * 96_000)]) }
+            check((0..<Int(TR_PARAMS)).allSatisfy { tr_motion(0, 0, Int32($0), 0, Motion.none) == P.moves.contains($0) }, "dix-huit réglages peuvent bouger, les mêmes pour l'écran et le moteur")
+            let flat = play(4) {}
+            check(play(4) { line(P.filter, 64) { _ in 0.5 }; line(P.filter, 64) { _ in Motion.none } } == flat, "un mouvement effacé ne laisse rien : le son est le même au bit près")
+            let up = play(4) { line(P.level, 64) { Float($0) / 63 } }
+            check(loud(up, 0.1, 0.5) < 0.3 * loud(up, 1.5, 2) && loud(up, 1.5, 2) < 0.7 * loud(up, 3.4, 3.9), "quatre mesures de montée sur un motif d'une mesure")
+            let short = play(3) { line(P.filter, 16) { $0 < 8 ? -0.8 : 0 } }
+            check((0..<3).allSatisfy { loud(short, Double($0) + 0.1, Double($0) + 0.4) < 0.7 * loud(short, Double($0) + 0.6, Double($0) + 0.9) }, "une mesure de mouvement : elle revient à chaque tour")
+            let hole = play(2) { line(P.filter, 32) { $0 < 16 ? -0.8 : Motion.none } }
+            check(abs(loud(hole, 1.2, 1.8) / loud(flat, 1.2, 1.8) - 1) < 0.05 && loud(hole, 0.2, 0.8) < 0.7 * loud(flat, 0.2, 0.8), "sans point, le bouton garde la main")
+            let held = play(2) { line(P.filter, 32) { _ in -0.8 }; _ = tr_touch(0, Int32(P.filter), true) }; check(abs(loud(held, 0.2, 1.8) / loud(flat, 0.2, 1.8) - 1) < 0.05, "un bouton tenu passe avant son mouvement")
+            _ = tr_touch(0, Int32(P.filter), false); let freed = render(1).0; check(loud(freed, 0.1, 0.5) < 0.7 * loud(flat, 0.2, 0.8), "lâché, le mouvement reprend")
+            let wild = play(4) { for (n, p) in P.moves.enumerated() where p != P.level { let k = P.all[p]; line(p, 64) { ($0 * 7 + n) % 5 < 2 ? k.low : k.high } } }; check(wild.allSatisfy(\.isFinite) && peak(wild[...]) <= 0.96, "dix-sept réglages secoués d'un bout à l'autre : rien ne s'emballe")
+            // la ligne dessinée est celle qu'on entend
+            var m = Motion(length: 16); m.points[0] = 0; m.points[1] = 1; check(m.at(0.5, 0.2) == 0.5 && abs(m.at(1.5, 0.2) - 0.6) < 1e-5 && m.at(8, 0.2) == 0.2 && abs(m.at(15.5, 0.2) - 0.1) < 1e-5 && m.at(16.5, 0.2) == 0.5, "une droite d'un point au suivant, et le retour au bouton")
+            // le fichier
+            var p = Project(); p.patterns[3].lanes[2].motion = [P.filter: { var x = Motion(length: 32); x.points[5] = -0.25; x.points[31] = 1; return x }(), P.lfo2Amt: { var x = Motion(); x.points[0] = 0.5; return x }()]
+            check((try? Project(data: p.encoded())) == p, "gardés dans le fichier"); check(!String(data: (try? Factory.project.encoded()) ?? Data(), encoding: .utf8)!.contains("mouvements"), "un projet sans mouvement s'écrit comme avant")
+            p = Project(); p.patterns[0].lanes[0].steps[0] = Step(on: true); p.patterns[0].lanes[0].steps[0].len = 238; check((try? Project(data: p.encoded())) == p, "une note de trente pas garde sa durée")
+        }
         print("— les passages")
         do {
             let c = 2 * Int(TR_STEMS), bar = 96_000
@@ -495,6 +524,14 @@ enum SelfTest {
         if arp { m.track(5); m.toggleArpPanel(); store.edit { $0.arps[5][A.on] = 1; $0.arps[5][A.order] = 2; $0.arps[5][A.chord] = 8; if CommandLine.arguments.contains("--transpose") { $0.arps[5][A.mode] = 1; $0.arps[5].load("École de Berlin/" + arpLibrary[3].motifs[1].name) } }; _ = tr_note(5, 57, 100); _ = render(0.4) }
         if motifs, CommandLine.arguments.contains("--fin") { m.braid.family = 0; m.braid.reveal(Motifs.families[0].motifs.count - 1) }
         if sounds, let i = CommandLine.arguments.firstIndex(of: "--famille"), let f = Int(CommandLine.arguments[i + 1]) { m.braid.family = f; m.braid.reveal(Presets.families[f].presets.count - 1) }
+        if CommandLine.arguments.contains("--mouvements") {
+            store.edit { p in
+                func line(_ t: Int, _ k: Int, _ n: Int, _ f: (Double) -> Double?) { for q in 0..<4 { p.patterns[q].lanes[t].move(k, length: n) { m in for i in 0..<n { if let v = f(Double(i) / Double(n)) { m.points[i] = Float(v) } } } } }
+                line(4, P.filter, 64) { x in x < 0.5 ? -0.75 + 1.3 * x : x < 0.75 ? -0.1 - 0.5 * abs(sin(x * 50)) : x < 0.9 ? 0.5 * (x - 0.75) / 0.15 : nil }
+                line(4, P.timbre, 32) { 0.5 + 0.3 * sin($0 * 6.283) }; line(4, P.reverb, 64) { $0 > 0.7 ? ($0 - 0.7) * 2 : nil }; line(4, P.pan, 16) { $0 < 0.5 ? -0.6 : 0.6 }
+            }
+            do { _ = tr_play(false); _ = render(0.05); _ = tr_pattern(2, 2); _ = tr_play(true) }; m.track(4); m.toggleMovesPanel(); _ = render(5.2); m.tick(); m.tick()
+        }
         if CommandLine.arguments.contains("--variations") { m.tick(); m.toggleVaryPanel(); store.edit { $0.song = Song() }; m.builds = 0; m.buildSong(); m.braid.vary.choose(3); m.tick(); m.tick() }
         if CommandLine.arguments.contains("--lfo") {
             m.track(7)
@@ -703,6 +740,49 @@ enum SelfTest {
                 store.edit { $0.song = Song() }; click(.pattern(0)); go()
                 store.edit { $0.patterns[0] = Pattern() }; go(); check(v.cards.count == 1, "motif vide : rien à varier"); tap(.card(0)); tap(.card(4)); check(store.project.patterns[0].isEmpty, "et rien ne se pose")
                 click(.vary); check(!b.browsing, "VARIER de nouveau : la tresse revient"); store.edit { $0 = was }; m.track(0); go()
+            }
+            // les mouvements
+            do {
+                let was = store.project, b = m.braid, k = b.bounds.width / BraidView.size.width, v = b.moves
+                func q(_ s: MovesPanel.Spot, _ dx: CGFloat = 0.5, _ dy: CGFloat = 0.5) -> CGPoint { let r = MovesPanel.box(s); return b.convert(CGPoint(x: (r.minX + r.width * dx) * k, y: (r.minY + r.height * dy) * k), to: nil) }
+                func tap(_ s: MovesPanel.Spot) { b.mouseDown(with: ev(.leftMouseDown, q(s))); b.mouseUp(with: ev(.leftMouseUp, q(s))); go() }
+                check(MovesPanel.spots.allSatisfy { s in let r = MovesPanel.box(s); return v.at(CGPoint(x: r.midX, y: r.midY)) == s && CGRect(origin: .zero, size: BraidView.size).contains(r) }, "chaque bouton et réglage de l'écran des mouvements répond")
+                if b.browsing { key(53) }; if tr_state().playing { click(.play); go() }
+                store.edit { $0.song = Song(); $0.global[G.tempo] = 120; $0.patterns[0] = Factory.project.patterns[0]; $0.sounds[4][P.filter] = 0; $0.sounds[4][P.timbre] = 0.5 }; click(.pattern(0)); go(); m.track(4); store.undo.removeAllActions()
+                let steps = lane(4).steps
+                // au bouton, en enregistrant : on le tient deux mesures
+                if !tr_state().rec { click(.rec) }; go(); click(.play); go()
+                m.mouseDown(with: ev(.leftMouseDown, at(.dial(.param(P.filter)))))
+                for i in 1...200 { m.mouseDragged(with: ev(.leftMouseDragged, at(.dial(.param(P.filter)), 0, CGFloat(i) * 0.35))); go() }
+                m.mouseUp(with: ev(.leftMouseUp, at(.dial(.param(P.filter)), 0, 70))); go()
+                var l = lane(4); var mo = l.motion[P.filter] ?? Motion()
+                let had = (0..<stepCount).filter { mo.point($0) != nil }
+                check(mo.length == 64 && (30...34).contains(had.count), "REC, et un bouton tourné pendant deux mesures : \(had.count) points")
+                check(had.dropFirst(2).allSatisfy { mo.points[$0] < mo.points[$0 - 1] + 1e-4 } && mo.points[had.last ?? 0] < -0.5, "la ligne descend comme la main")
+                check(store.project.sounds[4][P.filter] == 0 && l.steps == steps, "le bouton revient où il était, les pas n'ont pas bougé")
+                store.undo.undo(); check(lane(4).motion.isEmpty, "⌘Z efface le geste d'un coup"); store.undo.redo(); check(lane(4).motion[P.filter] == mo, "et le rend")
+                // un réglage des premiers : lui aussi fait une ligne, et plus des verrous
+                m.mouseDown(with: ev(.leftMouseDown, at(.dial(.param(P.timbre))))); for i in 1...50 { m.mouseDragged(with: ev(.leftMouseDragged, at(.dial(.param(P.timbre)), 0, -CGFloat(i)))); go() }; m.mouseUp(with: ev(.leftMouseUp, at(.dial(.param(P.timbre))))); go()
+                check(lane(4).motion[P.timbre] != nil && lane(4).steps == steps && lane(4).motion[P.filter] == mo, "TIMBRE aussi, sans toucher aux pas ni au FILTRE")
+                m.mouseDown(with: ev(.leftMouseDown, at(.level(2), -20))); for i in 1...20 { m.mouseDragged(with: ev(.leftMouseDragged, at(.level(2), CGFloat(i)))); go() }; m.mouseUp(with: ev(.leftMouseUp, at(.level(2), 20))); go(); check(lane(2).motion[P.level] != nil, "un niveau glissé s'écrit sur sa piste"); m.track(4)
+                // sans REC, rien ne s'écrit
+                click(.rec); go(); l = lane(4); let t0 = store.project.sounds[4][P.drive]; drag(.dial(.param(P.drive)), 30); go(); check(lane(4) == l && store.project.sounds[4][P.drive] > t0, "sans REC, un bouton reste un bouton")
+                click(.play); go(); click(.rec); go(); drag(.dial(.param(P.drive)), 30); go(); check(lane(4) == l, "REC à l'arrêt : rien ne s'écrit"); click(.rec); go()
+                // à la souris
+                click(.moves); check(b.open == .moves, "MOUVEMENTS : l'écran des lignes"); tap(.knob(P.moves.firstIndex(of: P.reverb)!)); check(v.param == P.reverb && lane(4).motion[P.reverb] == nil, "on y choisit RÉVERB")
+                tap(.span(1)); b.mouseDown(with: ev(.leftMouseDown, q(.curve, 0.01, 0.88))); b.mouseDragged(with: ev(.leftMouseDragged, q(.curve, 0.5, 0.5))); b.mouseDragged(with: ev(.leftMouseDragged, q(.curve, 0.99, 0.17))); b.mouseUp(with: ev(.leftMouseUp, q(.curve, 0.99, 0.17))); go()
+                mo = lane(4).motion[P.reverb] ?? Motion(); check(mo.length == 32 && (0..<32).allSatisfy { mo.point($0) != nil } && (1..<32).allSatisfy { mo.points[$0] > mo.points[$0 - 1] } && mo.points[31] > 0.9 && mo.points[0] < 0.1, "deux mesures dessinées d'un trait, du bas en haut")
+                b.mouseDown(with: ev(.leftMouseDown, q(.curve, 0.3), .option)); b.mouseUp(with: ev(.leftMouseUp, q(.curve, 0.3), .option)); go(); check(lane(4).motion[P.reverb]?.point(9) == nil && lane(4).motion[P.reverb]?.point(10) != nil, "Option : un point s'efface")
+                tap(.span(0)); check(lane(4).motion[P.reverb]?.length == 16, "1 MES : la ligne se raccourcit"); tap(.span(1)); check(lane(4).motion[P.reverb]?.point(31) != nil, "2 MES : la suite était gardée")
+                tap(.wipe); check(lane(4).motion[P.reverb] == nil && lane(4).motion[P.filter] != nil, "EFFACER : celui-là seulement")
+                // le motif gardé, varié, rechargé
+                let moving = lane(4).motion; check(Vary.make(store.project, 0, dose: 2, tracks: Set(0..<trackCount), seed: 1).lanes[4].motion == moving, "une variation garde les mouvements")
+                if ProcessInfo.processInfo.environment["TRESSE_SUPPORT"] != nil {
+                    check((try? Motifs.keep("QUI BOUGE", store.project, 0)) != nil && Motifs.mine.first { $0.name == "QUI BOUGE" } != nil, "un motif qui bouge se garde")
+                    store.edit { $0.patterns[0] = Pattern() }; m.loadMotif(Motifs.mine.first { $0.name == "QUI BOUGE" }!); check(lane(4).motion == moving, "et revient avec ses mouvements"); try? Motifs.drop("QUI BOUGE")
+                }
+                tap(.wipeAll); check(lane(4).motion.isEmpty && lane(2).motion[P.level] != nil, "TOUT EFFACER : la piste, pas les autres")
+                click(.moves); check(!b.browsing, "MOUVEMENTS de nouveau : la tresse revient"); store.edit { $0 = was }; m.track(0); go()
             }
             // les LFO
             do {

@@ -43,6 +43,16 @@ bool tr_set(int track, int param, float v);
 bool tr_set_global(int param, float v);
 bool tr_set_step(int pattern, int track, int step, tr_step s);
 bool tr_set_length(int pattern, int track, int length);
+// Les mouvements : dans un motif, un réglage de piste suit une ligne, un point par pas, du premier temps du motif.
+// Là où il n'y a pas de point, c'est la valeur de tr_set.
+#define TR_NO_POINT -100
+/// Les réglages qui peuvent bouger : un bit chacun.
+#define TR_MOVING (1 << TR_HARM | 1 << TR_TIMBRE | 1 << TR_MORPH | 1 << TR_DECAY | 1 << TR_COLOR | 1 << TR_FM_AMT | 1 << TR_TIMBRE_AMT | 1 << TR_MORPH_AMT | 1 << TR_AUX | 1 << TR_GLIDE \
+    | 1 << TR_FILTER | 1 << TR_DRIVE | 1 << TR_PAN | 1 << TR_DELAY | 1 << TR_REVERB | 1 << TR_LEVEL | 1 << TR_LFO_AMT | 1 << TR_LFO2_AMT)
+bool tr_motion(int pattern, int track, int param, int step, float v);       // TR_NO_POINT : enlève le point
+bool tr_motion_length(int pattern, int track, int param, int length);       // en pas, 64 au départ
+/// Une main tient ce réglage : il obéit à tr_set, et non à sa ligne, jusqu'à ce qu'elle lâche.
+bool tr_touch(int track, int param, bool on);
 bool tr_play(bool on);
 bool tr_rec(bool on);
 /// Les touches à tenir. FILL : des variations ; ROULE : répète en boucle, de plus en plus serré ; FILTRE : coupe les aigus ;

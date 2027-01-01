@@ -44,7 +44,7 @@ final class Machine: NSView {
     private var laneClip: Lane?, patternClip: Pattern?
 
     // le geste en cours
-    private var grabbed: Zone?, grabY: CGFloat = 0, startValue: Float = 0, moved = false, painting = false, erase = false, base: (Int, Int, Float)?
+    private var grabbed: Zone?, grabY: CGFloat = 0, startValue: Float = 0, moved = false, painting = false, erase = false
     private var sounding: [String: (Int, Int)] = [:]                // ce qui tient une note : la souris, une touche → (piste, note)
 
     init(store: Store) {
@@ -100,6 +100,16 @@ final class Machine: NSView {
         braid.vary.build = { [weak self] base, t in self?.build(base, t) }
         braid.vary.go = { [weak self] in self?.goPart($0) }
         braid.vary.openSong = { [weak self] in self?.show(.song) }
+        store.closing = { [weak self] in self?.letGoOfKnobs() }
+        braid.moves.lane = { [weak self] in self?.lane ?? Lane() }
+        braid.moves.base = { [weak self] in self?.sound[$0] ?? 0 }
+        braid.moves.hold = { [weak self] on in if on { self?.store.begin() } else { self?.store.end("Dessiner le mouvement") } }
+        braid.moves.edit = { [weak self] n, f in
+            guard let self else { return }
+            let q = self.pattern, t = self.track
+            if self.store.open { self.store.edit { f(&$0.patterns[q].lanes[t]) } } else { self.store.change(n) { f(&$0.patterns[q].lanes[t]) } }
+            self.redraw(.moves); P.moves.forEach { self.redraw(.dial(.param($0))) }
+        }
         braid.lfo.sound = { [weak self] in self?.sound ?? P.all.map(\.start) }
         braid.lfo.set = { [weak self] p, v in self?.setLfo(p, v) }
         braid.lfo.live = { [weak self] p, v in self?.set(.param(p), v) }
@@ -216,7 +226,7 @@ final class Machine: NSView {
     }
 
     /// Les motifs libres, à partir de celui qu'on voit : vides, et que le morceau ne joue pas.
-    private func spare(_ p: Project) -> [Int] { let used = Set(p.song.parts.map(\.pattern)); return (1..<patternCount).map { (pattern + $0) % patternCount }.filter { p.patterns[$0].isEmpty && !used.contains($0) } }
+    private func spare(_ p: Project) -> [Int] { let used = Set(p.song.parts.map(\.pattern)); return (1..<patternCount).map { (pattern + $0) % patternCount }.filter { p.patterns[$0].isFree && !used.contains($0) } }
     /// L'original, là où il est ; s'il n'est plus nulle part, il reprend sa place dans le motif affiché.
     private func home(_ base: Pattern, _ p: inout Project) -> Int {
         if p.patterns[pattern] == base { return pattern }
@@ -266,6 +276,54 @@ final class Machine: NSView {
         let bars = (parts.indices.reduce(0) { $0 + p.steps(p.song.parts[kept + $1]) } + 15) / 16
         tell((kept > 0 ? "À la suite du morceau : " : "Morceau bâti : ") + "\(parts.count) parties, \(bars) mesures · " + (versions.count < 4 ? "peu de motifs libres, \(versions.count - 1) variation\(versions.count > 2 ? "s" : "")" : state.playing ? "il part à la mesure suivante" : "Espace le joue"))
         redraw(.song); needsDisplay = true
+    }
+
+    // MARK: les mouvements
+
+    @objc func toggleMovesPanel() { show(.moves) }
+    /// Un bouton qu'une main tient : sa valeur d'avant, et jusqu'où son mouvement est écrit.
+    private struct Grip { let t: Int, p: Int, before: Float; var q = -1, last = -1, wrote = false }
+    private var grips: [Grip] = []
+    private func grip(_ t: Int, _ p: Int) {
+        guard P.moves.contains(p), !grips.contains(where: { $0.t == t && $0.p == p }) else { return }
+        grips.append(Grip(t: t, p: p, before: store.project.sounds[t][p])); _ = tr_touch(Int32(t), Int32(p), true)
+    }
+    /// En enregistrant, un bouton tenu écrit sa valeur au fil des pas, qu'il bouge ou non.
+    private func writeMoves(_ s: tr_state_t) {
+        guard s.rec, s.playing else { return }
+        let q = Int(s.pattern), at = Int(s.pos.rounded())
+        for i in grips.indices {
+            let (t, p) = (grips[i].t, grips[i].p), v = store.project.sounds[t][p]
+            if !grips[i].wrote { braid.moves.param = p; tell("\(P.all[p].name) : son mouvement s'écrit dans le motif \(q + 1)") }
+            if grips[i].q != q || at < grips[i].last { grips[i].last = at - 1 }
+            let from = min(at, max(grips[i].last + 1, at - stepCount + 1)), fresh = braid.moves.fresh
+            var l = store.project.patterns[q].lanes[t]
+            l.move(p, length: fresh) { m in for j in from...at { m.points[j % m.length] = v } }
+            if l != store.project.patterns[q].lanes[t] { store.edit { $0.patterns[q].lanes[t] = l } }
+            grips[i].q = q; grips[i].last = at; grips[i].wrote = true
+        }
+    }
+    /// La main lâche : le bouton revient où il était si son mouvement s'est écrit, et le motif le reprend.
+    private func letGoOfKnobs() {
+        guard !grips.isEmpty else { return }
+        for g in grips {
+            if g.wrote { store.edit { $0.sounds[g.t][g.p] = g.before } }
+            _ = tr_touch(Int32(g.t), Int32(g.p), false); redraw(.dial(.param(g.p))); if g.p == P.level { redraw(.level(g.t)) }
+        }
+        grips = []; redraw(.moves)
+    }
+    /// Ce qu'un bouton montre : la valeur que le motif lui donne en ce moment, ou la sienne.
+    private func shown(_ d: Dial) -> Float {
+        guard case .param(let p) = d, state.playing, !(p < 4 && step != nil), !grips.contains(where: { $0.t == track && $0.p == p }), let m = lane.motion[p] else { return value(d) }
+        return m.at(state.pos, sound[p])
+    }
+    @objc func wipeMoves() {
+        guard !lane.motion.isEmpty else { return tell("La piste \(track + 1) n'a pas de mouvement dans ce motif") }
+        editLane("Effacer les mouvements") { $0.motion = [:] }
+    }
+    private func moveMenu(_ p: Int) -> NSMenu {
+        menu([Item("Voir le mouvement") { [weak self] in guard let s = self else { return }; s.braid.moves.param = p; if s.braid.open != .moves { s.show(.moves) } },
+              Item("Effacer le mouvement de \(P.all[p].name)") { [weak self] in self?.editLane("Effacer le mouvement") { $0.motion[p] = nil } }])
     }
 
     // MARK: les LFO
@@ -341,11 +399,7 @@ final class Machine: NSView {
         let v = P.all[p].clamp(v)
         tell("\(P.all[p].name), piste \(t + 1) : \(Say.param(p, v, engine: engine(t)))")
         guard v != store.project.sounds[t][p] else { return }
-        store.edit { $0.sounds[t][p] = v }
-        if p < 4, state.rec, state.playing {
-            let i = positions(tr_state())[t], q = pattern
-            if store.project.patterns[q].lanes[t].steps[i].on { store.edit { $0.patterns[q].lanes[t].steps[i].lock[p] = v }; redraw(.pad(t, i % 16)) }
-        }
+        grip(t, p); store.edit { $0.sounds[t][p] = v }
         if p == P.level { redraw(.level(t)) }
         if t == track { redraw(.dial(.param(p))) }
     }
@@ -420,6 +474,7 @@ final class Machine: NSView {
         while tr_take_written(&w) { store.absorb(w); redraw(.pad(Int(w.track), Int(w.step) % 16)); if w.arp != 0, braid.open == .arp { braid.needsDisplay = true } }
         let s = tr_state(), now = CACurrentMediaTime()
         store.follow(s)
+        if !store.open { letGoOfKnobs() } else { writeMoves(s) }
         if s.tempo != state.tempo || s.sync != state.sync { redraw(.tempo) }
         if Int(s.pattern) != pattern { pattern = Int(s.pattern); chosen = nil; needsDisplay = true }
         let steps = positions(s), old = positions(state)
@@ -440,6 +495,7 @@ final class Machine: NSView {
             let db = p[i] > 0 ? 20 * log10(CGFloat(p[i])) : -99, v = max(0, min(1, (db + 48) / 48), levels[i] - 0.035)
             if v != levels[i] { levels[i] = v; meters[min(i, 8)].needsDisplay = true }
         }
+        if s.playing { for p in lane.motion.keys { redraw(.dial(.param(p))) } }
         if recorder.busy || taking { taking = recorder.busy; redraw(.take) }
         braid.scene = .init(lanes: store.project.patterns[pattern].lanes, engines: (0..<trackCount).map(engine), silent: (0..<trackCount).map(silent), track: track, page: page,
                             pattern: pattern, state: s, name: store.project.name, values: (0..<3).map { value(.param($0)) }, sound: soundName(track), preset: store.project.labels[track], motif: motifName)
@@ -480,12 +536,7 @@ final class Machine: NSView {
         case .param(let p):
             if p < 4, let i = chosen { editStep(i) { $0.lock[p] = v }; break }
             let t = track
-            store.edit { $0.sounds[t][p] = v }
-            // en enregistrant, le geste s'écrit dans les pas qui passent
-            if p < 4, state.rec, state.playing {
-                let i = positions(tr_state())[t]
-                if lane.steps[i].on { editStep(i) { $0.lock[p] = v }; redraw(.pad(t, i % 16)) }
-            }
+            grip(t, p); store.edit { $0.sounds[t][p] = v }
             if p == P.level { redraw(.level(t)) }
         case .global(let g): store.edit { $0.global[g] = v }
         case .step(let k):
@@ -499,8 +550,8 @@ final class Machine: NSView {
         if d == .global(G.tempo) { redraw(.tempo) }
         if let i = chosen { redraw(.pad(track, i % 16)) }
     }
-    private func say(_ d: Dial) -> String {
-        let v = value(d)
+    private func say(_ d: Dial, _ at: Float? = nil) -> String {
+        let v = at ?? value(d)
         switch d {
         case .param(P.morph) where engine(track) == Speech.engine: return Speech.word(value(.param(P.harm)), v)
         case .param(let p): return Say.param(p, v, engine: engine(track))
@@ -533,7 +584,7 @@ final class Machine: NSView {
         braid.open = braid.open == c ? nil : c
         showPlace()
         redraw(.sounds); redraw(.motifs); redraw(.shelf); redraw(.split); redraw(.arp)
-        redraw(.song); redraw(.scale); redraw(.lfo); redraw(.vary)
+        redraw(.song); redraw(.scale); redraw(.lfo); redraw(.vary); redraw(.moves)
         if braid.open == .takes { takes.reload(except: recorder.writing) }
     }
     /// Ouvre le catalogue là où la piste a son son ; sinon à la famille qui ressemble à son moteur.
@@ -868,6 +919,7 @@ final class Machine: NSView {
         case .arp: if shift { toggleArp() } else { toggleArpPanel() }
         case .lfo: toggleLfoPanel()
         case .vary: toggleVaryPanel()
+        case .moves: toggleMovesPanel()
         case .scale: if shift { editScale("Gamme") { $0.on.toggle() } } else { toggleScalePanel() }
         case .tempo where state.sync == 1 || state.sync == 2: tell("Le tempo vient de l'horloge MIDI reçue · Horloge, en bas à droite, pour reprendre la main")
         case .tempo: store.begin(); startValue = store.project.global[G.tempo]
@@ -875,8 +927,7 @@ final class Machine: NSView {
             store.begin()
             if Face.isSwitch(d) { set(d, value(d) > 0.5 ? 0 : 1) }
             else if e.clickCount == 2 { if locked(d) { unlock(d) } else { set(d, spec(d).start) } }
-            else if case .param(let p) = d, p < 4, chosen == nil, state.rec, state.playing { base = (track, p, sound[p]) }
-            startValue = value(d)
+            startValue = shown(d)
         case .engine(let i): let t = track; store.change("Moteur") { $0.sounds[t][P.engine] = Float(i); $0.sounds[t][P.trim] = 1; $0.labels[t] = "" }; needsDisplay = true
         case .pattern(let p):
             pick(p, chain: shift)
@@ -917,6 +968,7 @@ final class Machine: NSView {
     }
     private func drag(level t: Int, _ p: CGPoint) {
         let r = Face.box[.level(t)]!, v = Float(max(0, min(1, (p.x - r.minX - 4) / (r.width - 8))))
+        if v != store.project.sounds[t][P.level] { grip(t, P.level) }
         store.edit { $0.sounds[t][P.level] = v }
         redraw(.level(t)); redraw(.dial(.param(P.level)))
     }
@@ -955,7 +1007,6 @@ final class Machine: NSView {
             if !moved, !painting { let i = page * 16 + k; editStep(i) { $0 = Step(note: $0.note) }; if chosen == i { chosen = nil }; redraw(.pad(t, k)) }
             store.end("Pas")
         } else if case .dial(let d) = z {
-            if let (t, p, v) = base { store.edit { $0.sounds[t][p] = v }; base = nil }
             store.end(spec(d).name)
         } else if z == .bars {
             if !moved { let b = area(Face.box[.bars]!); barsMenu().popUp(positioning: nil, at: CGPoint(x: b.minX, y: b.maxY + 4), in: self) }
@@ -970,7 +1021,7 @@ final class Machine: NSView {
         case .pad(let t, let k): track = t; let i = page * 16 + k; chosen = chosen == i ? nil : i
         case .arp: toggleArp()
         case .scale: editScale("Gamme") { $0.on.toggle() }
-        case .dial(let d): if locked(d) { store.begin(); unlock(d); store.end("Verrou") }
+        case .dial(let d): if locked(d) { store.begin(); unlock(d); store.end("Verrou") } else if case .param(let p) = d, lane.motion[p] != nil { NSMenu.popUpContextMenu(moveMenu(p), with: e, for: self) }
         case .track(let t), .level(let t): track = t; NSMenu.popUpContextMenu(trackMenu(), with: e, for: self)
         case .pattern(let p): NSMenu.popUpContextMenu(patternMenu(p), with: e, for: self)
         default: break
@@ -986,7 +1037,7 @@ final class Machine: NSView {
         wheel = (z, (wheel.0 == z ? wheel.1 : 0) + raw * (e.hasPreciseScrollingDeltas ? 1 : 10))
         let unit = d == .global(G.tempo) ? 1 : k.steps.map { ($0 > 60 ? 2 : (k.high - k.low) / Float($0 - 1)) } ?? (k.high - k.low) / 200, px: CGFloat = k.steps != nil || z == .tempo ? 10 : 1
         let n = Int(wheel.1 / px)
-        if n != 0 { wheel.1 -= CGFloat(n) * px; set(d, value(d) + Float(n) * unit) }
+        if n != 0 { wheel.1 -= CGFloat(n) * px; set(d, shown(d) + Float(n) * unit) }
         wheelEnd?.cancel()
         let w = DispatchWorkItem { [weak self] in if self?.grabbed == nil { self?.store.end(k.name) } }
         wheelEnd = w
@@ -1216,15 +1267,18 @@ final class Machine: NSView {
             Ink.center(Ink.text(s.on ? Say.notes[s.root] : "GAMME", s.on ? 11 : 9, open ? Ink.black : s.on ? Ink.orange : Ink.paper, bold: true), k.midX, k.midY)
         case .lfo:
             let open = braid.open == .lfo, k = Ink.key(r, 6, down: down || open, open ? Ink.orange : Ink.cap)
+            Ink.text("LFO", 9, open ? Ink.black : Ink.paper, bold: true).draw(at: CGPoint(x: k.minX + 8, y: k.midY - 6))
             for l in 0..<2 {                                // chacun avec sa forme ; allumé quand il agit
-                let c = P.lfos[l], on = sound[c.amt] > 0, x = k.minX + 14 + CGFloat(l) * 66, p = NSBezierPath(), ink = open ? Ink.black : on ? Ink.orange : Ink.c(0xE8E4DC, 0.5)
-                Ink.text("LFO \(l + 1)", 9, ink, bold: true).draw(at: CGPoint(x: x, y: k.midY - 6))
+                let c = P.lfos[l], on = sound[c.amt] > 0, x = k.minX + 31 + CGFloat(l) * 20, p = NSBezierPath(), ink = open ? Ink.black : on ? Ink.orange : Ink.c(0xE8E4DC, 0.5)
                 for n in 0...24 {
-                    let s = Int32(sound[c.shape]), t = Double(n) / 24 * (s > 4 ? 4 : 1.25), q = CGPoint(x: x + 32 + CGFloat(n) * 0.85, y: k.midY - CGFloat(tr_lfo(s, Int32(t), t - floor(t), 3, 0)) * 4)
+                    let s = Int32(sound[c.shape]), t = Double(n) / 24 * (s > 4 ? 4 : 1.25), q = CGPoint(x: x + CGFloat(n) * 0.66, y: k.midY - CGFloat(tr_lfo(s, Int32(t), t - floor(t), 3, 0)) * 4)
                     n == 0 ? p.move(to: q) : p.line(to: q)
                 }
                 p.lineWidth = 1.4; ink.setStroke(); p.stroke()
             }
+        case .moves:
+            let open = braid.open == .moves, k = Ink.key(r, 6, down: down || open, open ? Ink.orange : Ink.cap)
+            Ink.center(Ink.text("MOUVEMENTS", 9, open ? Ink.black : lane.motion.isEmpty ? Ink.paper : Ink.orange, bold: true), k.midX, k.midY)
         case .octave(let d):
             let k = Ink.key(r, 6, down: down, Ink.cap)
             Ink.center(Ink.text(d > 0 ? "+" : "−", 15, Ink.paper, bold: true), k.midX, k.midY)
@@ -1301,12 +1355,12 @@ final class Machine: NSView {
     }
 
     private func drawDial(_ d: Dial, _ r: CGRect) {
-        let k = spec(d), v = value(d), dark: Bool, small = r.width < 30
+        let k = spec(d), v = shown(d), dark: Bool, small = r.width < 30
         if case .step = d { dark = true } else { dark = false }
         let dead = dark && step == nil, ink = dark ? Ink.paper : Ink.black, live = grabbed == .dial(d) || hover == .dial(d), lock = locked(d)
         let c = CGPoint(x: r.midX, y: r.midY), rad = r.width / 2
         // au repos le nom, sous la main la valeur
-        let show = live && !dead, name = show ? say(d) : k.name
+        let show = live && !dead, name = show ? say(d, v) : k.name
         let size: CGFloat = small ? 8 : rad > 30 ? 11.5 : rad > 18 ? 9.5 : 8.5
         Ink.center(Ink.text(name, show && !small ? size + 1 : size, show && !dark ? Ink.c(0xB84A00) : show ? Ink.orange : ink.withAlphaComponent(dead ? 0.3 : 1), bold: true, kern: small || rad < 30 ? 0 : 1), c.x, r.minY - (small ? 8 : rad > 30 ? 16 : 12))
         if Face.isSwitch(d) {
@@ -1329,6 +1383,7 @@ final class Machine: NSView {
         guard !dead else { return }
         let u = CGPoint(x: cos(a * .pi / 180), y: sin(a * .pi / 180)), o = b.width / 2
         Ink.line(CGPoint(x: c.x + u.x * o * 0.35, y: c.y + u.y * o * 0.35), CGPoint(x: c.x + u.x * o * 0.95, y: c.y + u.y * o * 0.95), small ? 2 : rad > 30 ? 4 : 3, lock ? Ink.paper : Ink.orange)
+        if case .param(let p) = d, lane.motion[p] != nil { let e: CGFloat = small ? 2 : 3; Ink.orange.setFill(); NSBezierPath(ovalIn: CGRect(x: c.x - e, y: c.y - e, width: 2 * e, height: 2 * e)).fill() }       // il bouge tout seul
     }
 
     private func drawStepTitle() {
@@ -1348,7 +1403,7 @@ final class Machine: NSView {
     private func hint(_ z: Zone) -> String {
         switch z {
         case .play: return "LECTURE — espace"
-        case .rec: return "REC — retour : en lecture, le clavier s'écrit dans les pas, et HARMONICS, TIMBRE, MORPH, DECAY se verrouillent au passage"
+        case .rec: return "REC — retour : en lecture, le clavier s'écrit dans les pas, et les boutons de piste qu'on tourne écrivent leur mouvement dans le motif"
         case .take: return bars == 0 ? "PRISE — part sur une mesure, et finit la mesure au second clic" : "PRISE — enregistre \(bars) mesure\(bars > 1 ? "s" : "") pile, en WAV ; en lecture, part à la mesure suivante"
         case .bars: return "MESURES de la prise : \(bars == 0 ? "libre" : "\(bars)") — glisser de haut en bas, ou clic pour choisir"
         case .arp: return "ARP — l'arpégiateur de la piste \(track + 1) · Majuscule-clic ou clic droit : marche, arrêt"
@@ -1358,6 +1413,7 @@ final class Machine: NSView {
         case .motifs: return "MOTIFS — \(Motifs.families[0].motifs.count) ensembles pour les huit pistes, \(Motifs.families.dropFirst().reduce(0) { $0 + $1.motifs.count }) parties pour la piste choisie, et les tiens"
         case .song: return "MORCEAU — poser les motifs dans l'ordre, avec leurs tours et leurs pistes muettes · Majuscule-clic : le jouer, ou non"
         case .vary: return "VARIER — des versions voisines du motif \(pattern + 1), à écouter d'un clic · l'original reste là"
+        case .moves: return "MOUVEMENTS — les boutons qui bougent dans ce motif, sur la piste \(track + 1) · REC et lecture, puis tourne un bouton"
         case .lfo: return "LFO — les deux LFO de la piste \(track + 1) : leur forme, leur vitesse, ce qu'ils font bouger · les trois boutons du dessus règlent le premier"
         case .scale: return "GAMME — " + (store.project.scale.on ? store.project.scale.name : "arrêtée") + " · accorde les pistes mélodiques entre elles · Majuscule-clic ou clic droit : marche, arrêt"
         case .tempo: return "TEMPO — glisser de haut en bas ; Majuscule : plus fin"
@@ -1383,6 +1439,7 @@ final class Machine: NSView {
                 if p < 3 { h = [e.h, e.t, e.m][p] }
                 if EngineInfo.enveloped(engine(track)), p == P.decay || p == P.color || p == P.hold { h = p == P.decay ? "ce moteur a sa propre enveloppe ; DECAY règle ici celle des ENV" : "sans effet : ce moteur a sa propre enveloppe" }
                 if p < 4, chosen != nil { h += locked(d) ? " · VERROU sur ce pas, clic droit : l'ôter" : " · tourner : verrouille ce pas" }
+                else if lane.motion[p] != nil { h += " · il bouge dans ce motif, clic droit : voir ou effacer" }
             }
             return "\(k.name) \(say(d)) — \(h)"
         }

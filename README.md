@@ -20,6 +20,7 @@ Au premier lancement, Espace fait jouer un projet de départ.
 - **La voix** : l'oscillateur VOIX dit 92 mots anglais (couleurs, chiffres, lettres, alphabet radio, vocabulaire de synthé) et des voyelles. Chaque pas peut dire le sien, et l'affiche : clic droit sur le pas, HARMONICS choisit la banque, MORPH le mot. 31 motifs parlés sont fournis.
 - **Les tiens** : GARDER CE SON, GARDER LE MOTIF (huit pistes, avec sons, arpégiateurs, gamme et tempo) ou GARDER LA PISTE (une seule, avec son son et son arpégiateur), dans les catalogues ou au clic droit. Ils restent d'un projet à l'autre, dans `~/Library/Application Support/Tresse`.
 - **Un séquenceur** de 16 motifs, 1 à 64 pas par piste, chaque piste à sa longueur. Par pas : note, force, durée, chance, répétitions, liaison, et des réglages verrouillés.
+- **Les boutons bougent tout seuls** : REC en lecture, puis tourne un bouton de piste, et son mouvement s'écrit dans le motif. Dix-huit réglages par piste peuvent bouger, chacun sur 1, 2 ou 4 mesures, ou la durée de la piste. L'écran MOUVEMENTS montre chaque ligne, et on peut l'y dessiner à la souris. Un bouton qui bouge porte un point orange ; clic droit pour l'effacer.
 - **Des variations** : la touche VARIER propose sept versions voisines du motif, dessinées à côté de l'original, avec en orange ce qui change. Un clic les fait entendre à sa place. Les temps forts tiennent et les notes restent dans la gamme ; on choisit la dose (PEU, MOYEN, FORT) et les pistes qui bougent. POSER À CÔTÉ met la variation dans le prochain motif vide : un A et un A′ pour le morceau.
 - **La gamme commune** : une tonique et l'un des 18 modes, de MINEUR à HIRAJOSHI, pour toutes les pistes mélodiques. Pas, arpèges, clavier et MIDI jouent la note la plus proche dans la gamme ; les percussions n'y vont jamais, et chaque piste peut rester libre. Les pas ne sont pas réécrits : gamme arrêtée, ils retrouvent leurs notes. D'APRÈS MES PAS devine la gamme des motifs déjà posés.
 - **Des passages** entre les parties : chaque ticket dit comment la sienne finit. FILL, ROULEMENT de caisse, SANS KICK, FILTRE qui s'ouvre ou se ferme, ÉCHO qui déborde sur la suite, ROULE, BANDE qui s'arrête, un temps de SILENCE, ou SEC. La durée du morceau ne change pas, et BÂTIR LE MORCEAU en pose lui-même.
@@ -43,6 +44,8 @@ Au premier lancement, Espace fait jouer un projet de départ.
 ![La façade](docs/facade.png)
 
 ![Les variations d'un motif](docs/variations.png)
+
+![Les mouvements des boutons](docs/mouvements.png)
 
 ![Les deux LFO d'une piste](docs/lfo.png)
 
@@ -69,6 +72,7 @@ Au premier lancement, Espace fait jouer un projet de départ.
 | Clic droit sur une piste ou un motif | garder, semer, décaler, copier, coller, vider |
 | Majuscule-clic sur un motif | enchaîne jusqu'à lui |
 | ⌘B, ⌘G | parcourir les sons, garder celui de la piste |
+| ⇧⌘A | les mouvements des boutons |
 | ⇧⌘V | varier le motif en cours |
 | ⇧⌘L | régler les deux LFO de la piste |
 | ⇧⌘B, ⇧⌘G | parcourir les motifs, garder celui en cours |
@@ -82,7 +86,7 @@ Au premier lancement, Espace fait jouer un projet de départ.
 | C, V, B, N et la touche suivante (, en AZERTY) | tenir FILL, ROULE, FILTRE, ÉCHO, BANDE ; avec Majuscule, la touche reste enfoncée |
 | Rangée du milieu du clavier | le piano ; les deux premières touches du bas changent d'octave |
 
-En REC pendant la lecture, tourner HARMONICS, TIMBRE, MORPH ou DECAY écrit le mouvement dans les pas qui passent.
+En REC pendant la lecture, tourner un bouton de piste écrit son mouvement dans le motif ; le bouton revient ensuite où il était.
 
 ## À savoir
 
