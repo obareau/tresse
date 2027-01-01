@@ -19,7 +19,7 @@ enum Vary {
         let e = Int(p.sounds[t][P.engine]), on = l.steps.prefix(l.length).filter(\.on)
         if EngineInfo.drums.contains(e) { return .drum }
         if Waves.cut(p.sounds[t]) { return .block }
-        if e == 14 || e == 6 || (e == 7 && p.sounds[t][P.harm] >= 1 / 11) || on.contains(where: { $0.lock[P.harm] >= 0 }) { return .block }
+        if e == 14 || e == 6 || (e == 7 && p.sounds[t][P.harm] >= 1 / 11) || on.contains(where: { $0.lock[P.harm] >= 0 || $0.chord > 0 }) { return .block }
         return Set(on.map(\.note)).count == 1 && on.count > 3 && on[0].note >= 48 ? .drum : .tune
     }
     /// Les notes permises à une piste : la gamme commune si elle y joue, sinon celle qu'on devine dans ce motif.
@@ -59,7 +59,7 @@ enum Vary {
         func accent(_ d: inout Dice) { if let i = d.pick(hits()) { let v = l.steps[i].vel; l.steps[i].vel = v > 88 ? v - 18 - d.below(20) : min(122, v + 18 + d.below(20)) } }
         func swap(_ d: inout Dice) {
             guard let i = d.pick(free()), let j = d.pick(free().filter { l.steps[$0] != l.steps[i] }) else { return }
-            (l.steps[i].note, l.steps[j].note) = (l.steps[j].note, l.steps[i].note); (l.steps[i].lock, l.steps[j].lock) = (l.steps[j].lock, l.steps[i].lock)
+            (l.steps[i].note, l.steps[j].note) = (l.steps[j].note, l.steps[i].note); (l.steps[i].lock, l.steps[j].lock) = (l.steps[j].lock, l.steps[i].lock); (l.steps[i].chord, l.steps[j].chord) = (l.steps[j].chord, l.steps[i].chord); (l.steps[i].spread, l.steps[j].spread) = (l.steps[j].spread, l.steps[i].spread)
             if r == .drum { (l.steps[i].vel, l.steps[j].vel) = (l.steps[j].vel, l.steps[i].vel) }
         }
         /// Un coup de plus, plus doux, né du précédent ; de préférence en fin de phrase et hors des temps.

@@ -105,6 +105,10 @@ final class Machine: NSView {
         store.closing = { [weak self] in self?.letGoOfKnobs() }
         braid.chord.project = { [weak self] in self?.store.project ?? Project() }
         braid.chord.track = { [weak self] in self?.track ?? 0 }
+        braid.chord.chosen = { [weak self] in self?.chosen }
+        braid.chord.lane = { [weak self] in self?.lane ?? Lane() }
+        braid.chord.choose = { [weak self] in self?.chooseChord($0) }
+        braid.chord.follow = { [weak self] in self?.followChord() }
         braid.chord.octave = { [weak self] in self?.octave ?? 3 }
         braid.chord.openScale = { [weak self] in self?.show(.scale) }
         braid.chord.guess = { [weak self] in self?.guessChordScale() }
@@ -325,8 +329,37 @@ final class Machine: NSView {
     // MARK: les accords
 
     @objc func toggleChordPanel() { show(.chord) }
-    private func setChord(_ p: Int, _ v: Float) {
-        let t = track
+    /// Le moteur sait quel accord jouent les doigts : celui du pas choisi, s'il en a un.
+    private var hand = (0, 0)
+    private func pushHand() {
+        let now = (track, step.map { Chord.packed($0.chord, $0.spread) } ?? 0); guard now != hand else { return }
+        if hand.0 != now.0, hand.1 != 0 { _ = tr_hand(Int32(hand.0), 0) }
+        if tr_hand(Int32(now.0), Int32(now.1)) { hand = now }
+    }
+    private func chooseChord(_ i: Int) {
+        chosen = chosen == i ? nil : i; page = i / 16; pushHand()
+        if let s = step, s.on, !state.playing { taste(s.note, 0.5) }
+        redraw(.chord); needsDisplay = true
+    }
+    private func followChord() {
+        guard let i = chosen else { return }
+        let t = track, q = pattern; store.change("Accord du pas") { $0.patterns[q].lanes[t].steps[i].chord = -1; $0.patterns[q].lanes[t].steps[i].spread = -1 }
+        pushHand(); tell("Pas \(i + 1) : comme la piste"); redraw(.pad(t, i % 16))
+    }
+    private func setChord(_ p: Int, _ v: Float, track whole: Bool = false) {
+        let t = track, q = pattern
+        if !whole, p != P.strum, let i = chosen, !EngineInfo.drums.contains(Int(sound[P.engine])) {
+            let g = p == P.chord && v > 0 && store.project.scale == Scale() ? store.project.guessScale() : nil, base = Int(sound[P.chord])
+            store.change("Accord du pas") {
+                if p == P.chord { $0.patterns[q].lanes[t].steps[i].chord = Int(v) }
+                else { if $0.patterns[q].lanes[t].steps[i].chord < 0 { $0.patterns[q].lanes[t].steps[i].chord = max(1, base) }; $0.patterns[q].lanes[t].steps[i].spread = Int(v) }
+                if let g = g { $0.scale.root = g.root; $0.scale.mode = g.mode }
+            }
+            pushHand(); let s = lane.steps[i]
+            tell("Pas \(i + 1) : " + Say.param(p, v, engine: 0) + (s.on ? "" : ", encore vide : clique un degré"))
+            if s.on, !state.playing { taste(s.note, 0.5) }
+            redraw(.pad(t, i % 16)); redraw(.chord); return redraw(Face.piano)
+        }
         guard !EngineInfo.drums.contains(Int(sound[P.engine])) else { return tell("Piste \(t + 1) : une percussion ne joue pas d'accord") }
         if store.open { store.edit { $0.sounds[t][p] = v } } else {
             // au premier accord d'un projet sans gamme, ils se bâtissent dans celle de ses notes ; rien d'autre ne change
@@ -343,8 +376,9 @@ final class Machine: NSView {
     }
     /// Les touches qui sonnent avec celle-ci.
     private func chordKeys(_ n: Int) -> [Int] {
-        guard sound[P.chord] > 0 else { return [n] }
-        let up = Int(sound[P.tune]), all = Chord.notes(sound, store.project.scale, on: store.project.heard(track, n) + up)
+        let s = Chord.worn(sound, withUnsafeBytes(of: state.form) { Int($0.bindMemory(to: Int32.self)[track]) })
+        guard s[P.chord] > 0 else { return [n] }
+        let up = Int(sound[P.tune]), all = Chord.notes(s, store.project.scale, on: store.project.heard(track, n) + up)
         return [n] + all.dropFirst().map { $0 - up }
     }
 
@@ -619,7 +653,7 @@ final class Machine: NSView {
 
     func tick() {
         onTick?()
-        store.push()
+        store.push(); pushHand()
         var w = tr_written()
         while tr_take_written(&w) { store.absorb(w); redraw(.pad(Int(w.track), Int(w.step) % 16)); if w.arp != 0, braid.open == .arp { braid.needsDisplay = true } }
         let s = tr_state(), now = CACurrentMediaTime()
@@ -783,7 +817,7 @@ final class Machine: NSView {
         loadSound(all[f].presets[k])
     }
     /// Suivant, précédent : dans le catalogue ouvert, celui des sons par défaut.
-    func next(_ d: Int) { if braid.open == .chord { let n = Chord.kinds.count; setChord(P.chord, Float((Int(sound[P.chord]) + d + n) % n)); braid.needsDisplay = true } else if braid.open == .vary { braid.vary.step(d) } else if braid.open == .scale { let n = Scale.modes.count; editScale("Mode") { $0.mode = ($0.mode + d + n) % n } } else if braid.open == .song { let n = store.project.song.parts.count; if n > 0 { goPart((Int(tr_state().songFrom) + d + n) % n) } } else if braid.open == .takes { nextTake(d) } else if braid.open == .arp { braid.arp.next(d); braid.needsDisplay = true } else if braid.open == .motifs { nextMotif(d) } else { nextSound(d) } }
+    func next(_ d: Int) { if braid.open == .chord { let n = Chord.kinds.count; setChord(P.chord, Float((Int(Chord.worn(sound, step)[P.chord]) + d + n) % n)); braid.needsDisplay = true } else if braid.open == .vary { braid.vary.step(d) } else if braid.open == .scale { let n = Scale.modes.count; editScale("Mode") { $0.mode = ($0.mode + d + n) % n } } else if braid.open == .song { let n = store.project.song.parts.count; if n > 0 { goPart((Int(tr_state().songFrom) + d + n) % n) } } else if braid.open == .takes { nextTake(d) } else if braid.open == .arp { braid.arp.next(d); braid.needsDisplay = true } else if braid.open == .motifs { nextMotif(d) } else { nextSound(d) } }
 
     // MARK: les motifs
 
@@ -1249,7 +1283,7 @@ final class Machine: NSView {
         case .moves: toggleMovesPanel()
         case .wav: toggleWavPanel()
         case .macro: if shift { toggleAiming() } else { toggleMacroPanel() }
-        case .chord: if shift { setChord(P.chord, sound[P.chord] > 0 ? 0 : 1) } else { toggleChordPanel() }
+        case .chord: if shift { setChord(P.chord, sound[P.chord] > 0 ? 0 : 1, track: true) } else { toggleChordPanel() }
         case .scale: if shift { editScale("Gamme") { $0.on.toggle() } } else { toggleScalePanel() }
         case .tempo where state.sync == 1 || state.sync == 2: tell("Le tempo vient de l'horloge MIDI reçue · Horloge, en bas à droite, pour reprendre la main")
         case .tempo: store.begin(); startValue = store.project.global[G.tempo]
@@ -1653,6 +1687,7 @@ final class Machine: NSView {
         Ink.orange.setFill(); Ink.round(CGRect(x: r.minX + 4 + at * (r.width - 8) - 2, y: r.minY + 2, width: 4, height: r.height - 4), 2).fill()
         if remote.learning { drawLink(.level(t), r.insetBy(dx: 4, dy: 4)) }
     }
+    private func chordOf(_ s: Step, _ t: Int) -> [Int] { let p = store.project; return Chord.notes(Chord.worn(p.sounds[t], s), p.scale, on: p.heard(t, s.note) + Int(p.sounds[t][P.tune])) }
     private func drawPad(_ t: Int, _ k: Int, _ r: CGRect) {
         let i = page * 16 + k, l = store.project.patterns[pattern].lanes[t], s = l.steps[i], out = i >= l.length, mine = t == track, q = silent(t)
         let here = state.playing && positions(state)[t] == i
@@ -1676,6 +1711,9 @@ final class Machine: NSView {
                 Ink.center(Ink.text(String(w.prefix(8)), w.count > 6 ? 7.5 : 9.5, ink, bold: true), r.midX, r.maxY - 10)
             } else if engine(t) == Waves.engine, case let n = Waves.cuts(store.project.sounds[t], lock: s.lock[P.harm]), n > 1 {     // une tranche montre son numéro
                 Ink.center(Ink.text("\(Waves.slice(s.lock[P.morph] >= 0 ? s.lock[P.morph] : store.project.sounds[t][P.morph], of: n) + 1)", 11, ink, bold: true), r.midX, r.maxY - 10)
+            } else if s.chord > 0, !EngineInfo.drums.contains(engine(t)) {      // un accord à lui : son nom, et trois notes empilées
+                let n = Chord.name(s.chord, chordOf(s, t)); Ink.center(Ink.text(n, n.count > 7 ? 7.5 : n.count > 5 ? 8.5 : 9.5, ink, bold: true), r.midX, r.maxY - 10)
+                ink.setFill(); for j in 0..<3 { CGRect(x: r.maxX - 14, y: r.maxY - 21 - CGFloat(j) * 3.5, width: 8, height: 1.8).fill() }
             } else { Ink.center(Ink.text(Say.note(max(0, store.project.heard(t, s.note))), 9.5, ink, bold: true), r.midX, r.maxY - 10) }
             ink.setFill()
             if s.ratchet > 1 { for j in 0..<s.ratchet { CGRect(x: r.minX + 6 + CGFloat(j) * 6, y: r.minY + 8, width: 4, height: 4).fill() } }
@@ -1773,7 +1811,7 @@ final class Machine: NSView {
     }
     private func drawStepTitle() {
         let r = Face.stepTray, s = step
-        let t = chosen.map { "PAS \($0 + 1) · " + (s!.on ? Say.note(max(0, store.project.heard(track, s!.note))) : "vide") } ?? "AUCUN PAS CHOISI"
+        let t = chosen.map { "PAS \($0 + 1) · " + (s!.on ? Say.note(max(0, store.project.heard(track, s!.note))) + (s!.chord > 0 && !EngineInfo.drums.contains(engine(track)) ? " · " + Chord.name(s!.chord, chordOf(s!, track)) : "") : "vide") } ?? "AUCUN PAS CHOISI"
         Ink.text(t, 10, s == nil ? Ink.c(0xE8E4DC, 0.4) : Ink.orange, bold: true, kern: 1).draw(at: CGPoint(x: r.minX + 14, y: r.minY + 8))
     }
     private func drawVU() {
@@ -1798,7 +1836,7 @@ final class Machine: NSView {
         case .motifs: return "MOTIFS — \(Motifs.families.reduce(0) { $0 + $1.motifs.filter(\.whole).count }) ensembles pour les huit pistes, \(Motifs.families.reduce(0) { $0 + $1.motifs.filter { !$0.whole }.count }) parties pour la piste choisie, et les tiens"
         case .song: return "MORCEAU — poser les motifs dans l'ordre, avec leurs tours et leurs pistes muettes · Majuscule-clic : le jouer, ou non"
         case .vary: return "VARIER — des versions voisines du motif \(pattern + 1), à écouter d'un clic · l'original reste là"
-        case .chord: return "ACCORD — piste \(track + 1) : " + Say.param(P.chord, sound[P.chord], engine: 0) + " · chaque note joue un accord de la gamme · Majuscule-clic : marche, arrêt"
+        case .chord: return "ACCORD — piste \(track + 1) : " + Say.param(P.chord, sound[P.chord], engine: 0) + " · chaque note joue un accord de la gamme, chaque pas peut avoir le sien · Majuscule-clic : marche, arrêt"
         case .moves: return "MOUVEMENTS — les boutons qui bougent dans ce motif, sur la piste \(track + 1) · REC et lecture, puis tourne un bouton"
         case .wav: return "WAV — " + (store.project.waves[track].isEmpty ? "un son à toi sur la piste \(track + 1) : glisse un fichier sur la façade, ou une prise depuis l'étagère" : Waves.title(store.project.waves[track]) + " · le découper, le retourner, poser ses tranches sur les pas")
         case .macro: return "MACRO — un seul bouton en tourne plusieurs : douze macros prêtes, ou la tienne · Majuscule-clic : viser des boutons"

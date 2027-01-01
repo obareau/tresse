@@ -7,6 +7,7 @@ struct Part: Equatable {
     func fitted(engine: Int, root: Int) -> Lane {
         var l = lane
         for i in l.steps.indices where l.steps[i].on {
+            if EngineInfo.drums.contains(engine) { l.steps[i].chord = -1; l.steps[i].spread = -1 }
             if drum { l.steps[i].note = max(0, min(127, root + l.steps[i].note - 60)) }
             if sliced {                                                                 // des tranches : elles n'ont de sens que pour un WAV
                 if engine != Waves.engine { l.steps[i].lock[P.harm] = -1; l.steps[i].lock[P.morph] = -1 }
@@ -59,8 +60,10 @@ enum Motifs {
     }
     private static let letters: [Character: Int] = ["C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11]
     private static let chords = ["oct": 0, "5": 1, "sus4": 2, "m": 3, "m7": 4, "m9": 5, "m11": 6, "69": 7, "M9": 8, "M7": 9, "M": 10]
+    private static let forms = ["SEUL": 0, "TRI": 1, "SEPT": 2, "NEUF": 3, "SIX": 4, "SUS2": 5, "SUS4": 6, "QUINTE": 7, "OCT": 8, "QUARTES": 9, "GRAPPE": 10]
     /// Des notes, un mot par pas : « . » silence, « - » tient la précédente, « A2 » une note (A4 = 440 Hz).
     /// Après la note : ! forte, , douce, ~ liée, ? une fois sur deux, * répétée, :m7 l'accord.
+    /// En capitales, c'est l'accord propre au pas, bâti dans la gamme : `A3:SEPT`, et `A3:SEPT^1` pour l'étaler autrement qu'au plus près.
     /// `LA2=mot` : le pas dit ce mot. `C4/5` : il joue la tranche 5, sur 16.
     static func notes(_ name: String, _ s: String) -> Part {
         let w = s.split(separator: " ").map(String.init)
@@ -80,7 +83,7 @@ enum Motifs {
             let sharp = c.count == 3 && c[1] == "#"
             guard c.count == (sharp ? 3 : 2), let n = letters[c[0]], let o = c.last?.wholeNumberValue else { faults.append("\(name) : \(x)"); continue }
             t.note = 12 * (o + 1) + n + (sharp ? 1 : 0); t.len = 5
-            if sides.count > 1 { if let k = chords[sides[1]] { t.lock[P.harm] = (Float(k) + 0.5) / 11 } else { faults.append("\(name) : \(x)") } }
+            if sides.count > 1 { let w = sides[1].split(separator: "^").map(String.init); if let k = forms[w[0]] { t.chord = k; t.spread = w.count > 1 ? min(4, max(0, Int(w[1]) ?? 4)) : 4 } else if let k = chords[sides[1]] { t.lock[P.harm] = (Float(k) + 0.5) / 11 } else { faults.append("\(name) : \(x)") } }
             if said.count > 1 { if let w = Speech.find(said[1]) { t.lock[P.harm] = w.harm; t.lock[P.morph] = w.morph } else { faults.append("\(name) : \(x)") } }
             if bits.count > 1 { if let n = Int(bits[1]), (1...16).contains(n) { t.lock[P.morph] = (Float(n) - 0.5) / 16 } else { faults.append("\(name) : tranche \(bits[1])") } }
             l.steps[i] = t; last = i; held = 1
@@ -265,6 +268,31 @@ enum Motifs {
         notes("SIGNAL", "A4, - - - . . . . . . A4, - . . . . E5, - - - - . . . . . . . . . . ."),
         notes("VERRE PILÉ", ". . E5? . . . A5? . . C5? . . . . . E5?*"),
     ]
+    /// Comme `notes`, où « +n » tient la note, ou le silence, n pas de plus.
+    static func suite(_ name: String, _ s: String) -> Part {
+        notes(name, s.split(separator: " ").flatMap { y -> [String] in
+            let c = y.split(separator: "+").map(String.init); return [c[0]] + [String](repeating: c[0] == "." ? "." : "-", count: c.count > 1 ? Int(c[1]) ?? 0 : 0)
+        }.joined(separator: " "))
+    }
+    /// Des suites où chaque pas a son propre accord.
+    private static let suites = [
+        suite("LA PLUS CONNUE", "A3!:TRI+15 F3:TRI+15 C4!:TRI+15 G3:TRI+15"),
+        suite("DOUCE ET TRISTE", "A3!:NEUF+15 F3:SEPT+15 C4:SEPT+15 G3:SIX+15"),
+        suite("HOUSE DU SOIR", "A3!:SEPT+1 . A3:SEPT . . A3,:SEPT . D4!:NEUF+1 . D4:NEUF . . D4,:NEUF . F3!:SEPT+1 . F3:SEPT . . F3,:SEPT . E3!:SUS4+1 . E3:SEPT . . E3:SEPT ."),
+        suite("NÉO-SOUL", "D4!:NEUF+6 . D4,:NEUF+2 . . . . . G3!:SEPT+6 . G3,:SIX+2 . . . . . C4!:SEPT+6 . C4,:NEUF+2 . . . . . A3!:NEUF+9 . . E3:SEPT+2 ."),
+        suite("TENSION DÉTENTE", "E3!:SUS4+15 E3:SEPT+15 A3!:SUS2+15 A3:TRI+15"),
+        suite("DEUX CINQ UN", "D4!:NEUF+7 G3:SEPT+7 C4!:SEPT+7 F3:SEPT+7 B3!:SEPT+7 E3:SEPT+7 A3!:NEUF+15"),
+        suite("PROCESSION", "A3!:QUARTES+15 G3:QUARTES+15 F3!:QUARTES+15 E3:GRAPPE+15"),
+        suite("ORAGE", "A2!:QUINTE+5 A2:QUINTE+1 A2!:QUINTE+7 C3!:QUINTE+5 C3:QUINTE+1 B2!:GRAPPE+7"),
+        suite("GOSPEL", "C4!:TRI+7 F3:SIX+7 C4!:TRI+7 A3:SEPT+7 D4!:SEPT+7 F3:SEPT+7 G3!:SUS4+7 G3:SEPT+7"),
+        suite("VILLE ROSE", "F3!:SEPT+11 . . F3,:SEPT . G3!:TRI+11 . . G3,:TRI . E3!:SEPT+11 . . E3,:SEPT . A3!:SEPT+11 . . A3,:NEUF ."),
+        suite("CONTRETEMPS", ". . A3!:TRI . . . A3:TRI . . . A3!:TRI . . . A3:SEPT . . . F3!:TRI . . . F3:TRI . . . G3!:SUS4 . . . G3:TRI ."),
+        suite("TRANSE", ". A3:TRI A3!:TRI . . A3:TRI A3!:TRI . . F3:TRI F3!:TRI . . F3:SUS2 F3!:TRI . . C4:TRI C4!:TRI . . C4:TRI C4!:TRI . . G3:SUS4 G3!:SUS4 . . G3:TRI G3!:TRI ."),
+        suite("DISQUE QUI SAUTE", "A3!:NEUF+2 . A3*:GRAPPE . . F3:SEPT . F3*:SEPT . E3!:OCT . . E3:SEPT+1"),
+        suite("HYMNE", "A3!:OCT+15 F3!:QUINTE+15 C4!:TRI+15 G3!:SUS4+7 G3:TRI+7"),
+        suite("SUSPENDUE", "A3!:SUS2+15 F3:SUS2+15 D4!:SUS4+15 E3:SUS4+15"),
+        suite("DERNIÈRE LUEUR", "F3!:NEUF+15 E3:SEPT+15 D4!:NEUF+15 A3:SUS2+15"),
+    ]
     private static let harmony = [
         notes("CONTRETEMPS", x(4, ". . A3:m7 .")), notes("DUB", ". . . A3!:m9 . . . . . . . . . . . ."), notes("DUB À DEUX", ". . A3!:m9 . . . . . . A3,:m9 . . . . . ."), notes("HOUSE", "A3!:m7 . . A3:m7 . . A3:m7 . . . G3!:sus4 . . G3:sus4 . ."),
         notes("RAVE", "A3!:m . . A3:m . . A3:m . . . C4!:m . . D4:m . ."), notes("TENU", "A3!:m9 " + x(15, "-")), notes("DEUX ACCORDS", "A3!:m9 " + x(15, "-") + " F3!:M7 " + x(15, "-")), notes("TROIS-TROIS-DEUX", "A3!:m . . A3:m . . A3:m . A3!:m . . A3:m . . A3:m ."),
@@ -339,6 +367,7 @@ enum Motifs {
         "ARPÈGES": "SÉQUENCE: MONTÉE, SÉQUENCE, MINEUR SEPT; PINCÉ: DESCENTE, ALLER-RETOUR, DEUX OCTAVES; CARRÉ DOUX: EN CROCHES, PÉDALE; LASER: TROIS CONTRE QUATRE, SEPT PAS; ANALOGUE 6: SUSPENDU, LA SOL FA MI; CRISTAL: CASCADE, ÉTOILES; TRANSE: TRANSE; 8 BITS: TREMBLÉ, LA FA DO SOL; FM PURE: AU HASARD; ANALOGUE 4: ITALO, FA SOL LA MI; LUTH: KORA; REBOND: MINIMAL; HARPE: HARPE; BOÎTE À MUSIQUE: BALLET; MARIMBA: CINQ TEMPS; CIRCUIT OUVERT: CIRCUIT OUVERT; CODE-BARRES: CODE-BARRES; PISTON: PISTONS; CLOCHE FÊLÉE: SPIRALE LENTE",
         "MÉLODIES": "CARRÉ DOUX: APPEL, RÉPONSE, SAUTS; CS 80: LANCINANT, LENTE, LA FA DO SOL, HYMNE; BOÎTE À MUSIQUE: BERCEUSE; SCIE: GLISSADE; GLOCKEN: TROIS NOTES, DRILL; CRISTAL: PLUIE FINE, AU LOIN; THÉRÉMINE: SIRÈNE; MARIMBA: CINQ PAS, BALAFON; KOTO: SEPT PAS; VIBRAPHONE: BLUES, JAZZ, CINQ TEMPS; 8 BITS: MACHINE À ÉCRIRE; AGOGO: PHONK; FLÛTE: FLÛTE; KALIMBA: KALIMBA; CUIVRE: CUIVRES; CHROME: FA SOL LA MI; SIRÈNE D'USINE: SIRÈNE D'USINE; SCIE CIRCULAIRE: SCIE; CLOCHE NOYÉE: GLAS; PIANO HANTÉ: PIANO HANTÉ; SOUFFLE PROFOND: SOUFFLES; MACHINERIE: MACHINERIE; NÉON MOURANT: NÉON; DONNÉES PERDUES: PAQUETS PERDUS; SIGNAL PERDU: SIGNAL; VERRE BRISÉ: VERRE PILÉ",
         "VOIX": "SPEAKER: COMPTE, VALSE, SYNTHÉTISEUR, CINQ TEMPS; HAUT-PARLEUR: COMPTE À REBOURS, FEUX; SPEAKERINE: UN DEUX, COULEURS, A B C; TÉLÉPHONE: TÉLÉPHONE; SOURIS: ALPHABET, MÉLODIE DE LETTRES; PRESSÉ: V C A, AU HASARD, MODULAIRE, BÉGAIEMENT; BAVARD: RADIO; DUB PARLÉ: TANGO, SIRÈNE PARLÉE; TALKIE-WALKIE: WHISKEY; OGRE: MACHINE; ORDINATEUR: ÉLECTRONIQUE, TIC TAC; RADIO LOINTAINE: FRÉQUENCE; VOYELLES: VOYELLES; SAM: YAOURT; SCAT: SCAT; TÉNOR: CHŒUR, APPEL; MOINES: MANTRA; HOQUET: HOQUET; CONTREMAÎTRE: CONTREMAÎTRE, MATRICULE; INCANTATION: INCANTATION; SPECTRES: SPECTRES; MESSAGE CORROMPU: MESSAGE CORROMPU; VOYELLES HACHÉES: VOYELLES HACHÉES",
+        "SUITES": "VANGELIS: LA PLUS CONNUE, HYMNE; DOUCEUR: DOUCE ET TRISTE; PIANO DX: HOUSE DU SOIR, GOSPEL; RHODES: NÉO-SOUL, DEUX CINQ UN, VILLE ROSE; CORDES 2: TENSION DÉTENTE; ESSAIM LENT: PROCESSION, SUSPENDUE; ANALOGUE 6: ORAGE, TRANSE; ORGUE: CONTRETEMPS; PIANO ÉLEC: DISQUE QUI SAUTE; GLACE: DERNIÈRE LUEUR",
         "ACCORDS": "HOUSE: CONTRETEMPS, HOUSE, PIANO HOUSE; DUB MINEUR: DUB; DUB NEUF: DUB À DEUX; STAB RAVE: RAVE, TROIS-TROIS-DEUX; CORDES LONGUES: TENU, DEUX ACCORDS, LA FA DO SOL, SYNTHWAVE; SKA: REGGAE, SKANK; DEEP: POULS, AFRO; SOLINA: LA SOL FA MI; JAZZ: BOSSA, JAZZ, CINQ TEMPS; CORDES COURTES: TRANSE, NOIRES; GARAGE: GARAGE; DUB PROFOND: SOUPIRS; MAJ7 DOUX: FA SOL LA MI; STAB D'USINE: USINE; CATACOMBES: CATACOMBES; CRYPTE: NUIT POLAIRE; ACCORD BRISÉ: ACCORD BRISÉ; BANDE FROISSÉE: BANDE FROISSÉE",
     ]
     /// Où chercher un son cité sans sa famille, selon la piste ou l'étagère.
@@ -349,7 +378,7 @@ enum Motifs {
         return nil
     }
     private static func voice(_ family: String, _ part: String) -> Preset? {
-        guard let all = voices[family], let k = ["KICKS", "CAISSES", "HATS", "PERCUS", "BASSES", "ARPÈGES", "ACCORDS", "MÉLODIES", "VOIX"].firstIndex(of: family) else { return nil }
+        guard let all = voices[family], let k = ["KICKS", "CAISSES", "HATS", "PERCUS", "BASSES", "ARPÈGES", "ACCORDS", "MÉLODIES", "VOIX", "SUITES"].firstIndex(of: family) else { return nil }
         for x in all.split(separator: ";") {
             let w = x.split(separator: ":").map { $0.trimmingCharacters(in: .whitespaces) }
             if w[1].split(separator: ",").contains(where: { $0.trimmingCharacters(in: .whitespaces) == part }) { return sound(w[0], cupboards[k == 7 ? 5 : min(7, k)]) }
@@ -358,7 +387,7 @@ enum Motifs {
         return nil
     }
 
-    private static let shelves: [(String, [Part])] = [("KICKS", kicks), ("CAISSES", snares), ("HATS", hats), ("PERCUS", percs), ("BASSES", basses), ("ARPÈGES", arps), ("MÉLODIES", tunes), ("ACCORDS", harmony), ("VOIX", spoken), ("EUCLIDE", evens)]
+    private static let shelves: [(String, [Part])] = [("KICKS", kicks), ("CAISSES", snares), ("HATS", hats), ("PERCUS", percs), ("BASSES", basses), ("ARPÈGES", arps), ("MÉLODIES", tunes), ("ACCORDS", harmony), ("SUITES", suites), ("VOIX", spoken), ("EUCLIDE", evens)]
 
     // MARK: les ensembles
 

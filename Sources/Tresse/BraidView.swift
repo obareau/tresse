@@ -89,7 +89,7 @@ final class BraidView: NSView {
         if open == .scale { scale.down(spot(e)); needsDisplay = true; return }
         if open == .lfo { lfo.down(spot(e)); needsDisplay = true; return }
         if open == .vary { vary.down(spot(e)); needsDisplay = true; return }
-        if open == .chord { chord.down(spot(e)); needsDisplay = true; return }
+        if open == .chord { chord.down(spot(e), exact: e.modifierFlags.contains(.shift)); needsDisplay = true; return }
         if open == .wav { wav.down(spot(e)); needsDisplay = true; return }
         if open == .macro { macro.down(spot(e), erase: e.modifierFlags.contains(.option)); needsDisplay = true; return }
         if open == .moves { moves.down(spot(e), erase: e.modifierFlags.contains(.option)); needsDisplay = true; return }

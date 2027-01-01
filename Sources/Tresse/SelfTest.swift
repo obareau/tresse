@@ -388,7 +388,7 @@ enum SelfTest {
         }
         func exact(_ bars: Double, _ bpm: Double) -> Int { Int((bars * 240 * 48_000 / bpm).rounded()) }
         for (bpm, bars) in [(120.0, 2), (116, 3), (133.7, 5)] {
-            tr_boot(); set(0, [P.engine: 21]); for k in 0..<4 { var s = tr_step(on: 1, note: 36, vel: 120, prob: 100, ratchet: 1, slide: 0, len: 4, spare: 0, lock: (-1, -1, -1, -1)); s.note = 36; _ = tr_set_step(0, 0, Int32(4 * k), s) }
+            tr_boot(); set(0, [P.engine: 21]); for k in 0..<4 { var s = tr_step(on: 1, note: 36, vel: 120, prob: 100, ratchet: 1, slide: 0, len: 4, spare: 0, lock: (-1, -1, -1, -1), chord: 0); s.note = 36; _ = tr_set_step(0, 0, Int32(4 * k), s) }
             _ = tr_set_global(Int32(G.tempo), Float(bpm)); _ = render(0.1)
             _ = tr_take(Int32(bars), true, false); _ = tr_play(true)
             let out = render(Double(bars) * 240 / bpm + 1).0, t = took(), n = t.count / 2, at = (0..<(out.count - n)).first { k in (0..<400).allSatisfy { out[k + $0] == t[2 * $0] } && out[k + 200] != 0 } ?? -1
@@ -435,7 +435,7 @@ enum SelfTest {
             let a = (0..<8).map(hit); _ = tr_hold(Int32(TR_FILL), fill); _ = render(16); _ = tr_hold(Int32(TR_FILL), false)
             return (0..<8).map { hit($0) - a[$0] }
         }
-        func step(_ t: Int32, _ i: Int32, when: UInt8 = 0, prob: UInt8 = 100, note: UInt8 = 48) { _ = tr_set_step(0, t, i, tr_step(on: 1, note: note, vel: 100, prob: prob, ratchet: 1, slide: 0, len: 4, spare: when, lock: (-1, -1, -1, -1))) }
+        func step(_ t: Int32, _ i: Int32, when: UInt8 = 0, prob: UInt8 = 100, note: UInt8 = 48) { _ = tr_set_step(0, t, i, tr_step(on: 1, note: note, vel: 100, prob: prob, ratchet: 1, slide: 0, len: 4, spare: when, lock: (-1, -1, -1, -1), chord: 0)) }
         tr_boot(); for (t, e) in [21, 22, 23, 8, 8, 22].enumerated() { set(t, [P.engine: Float(e)]) }
         for i in [0, 4, 8, 12] as [Int32] { step(0, i) }; step(1, 4); step(1, 12); step(2, 2); step(2, 6); step(3, 0, when: 1); step(3, 3, when: 2); step(3, 5); step(4, 7, prob: 1); step(5, 4); step(5, 14, when: 1)
         _ = tr_play(true); _ = render(0.01); let calm = bars(false), full = bars(true), after = bars(false)
@@ -542,7 +542,7 @@ enum SelfTest {
             func compose(_ parts: [(Int32, Int32, Int32)], loop: Bool = false, on: Bool = true) {
                 tr_boot(); set(0, [P.engine: 21]); set(1, [P.engine: 22])
                 for i in [0, 4, 8, 12] as [Int32] { step(0, i) }; step(1, 4); step(1, 12)
-                _ = tr_set_step(1, 0, 0, tr_step(on: 1, note: 40, vel: 100, prob: 100, ratchet: 1, slide: 0, len: 4, spare: 0, lock: (-1, -1, -1, -1))); _ = tr_set_length(1, 0, 32)
+                _ = tr_set_step(1, 0, 0, tr_step(on: 1, note: 40, vel: 100, prob: 100, ratchet: 1, slide: 0, len: 4, spare: 0, lock: (-1, -1, -1, -1), chord: 0)); _ = tr_set_length(1, 0, 32)
                 for (i, p) in parts.enumerated() { _ = tr_song_part(Int32(i), p.0, p.1, p.2, 0) }
                 _ = tr_song(Int32(parts.count), on, loop); _ = render(0.1)
             }
@@ -617,6 +617,24 @@ enum SelfTest {
             tr_boot(); for t in 0..<8 { set(t, [P.engine: Float([8, 2, 6, 14, 20, 13, 0, 16][t]), P.hold: 1, P.chord: 2, P.level: 0.3]); _ = tr_note(Int32(t), Int32(45 + t), 100) }; _ = render(0.2)
             let from = CFAbsoluteTimeGetCurrent(), all = render(3).0, load = (CFAbsoluteTimeGetCurrent() - from) / 3; check(load < 0.5 && all.allSatisfy(\.isFinite) && peak(all[...]) <= 0.96, String(format: "32 voix à la fois : %.0f %% d'un cœur", load * 100))
             tr_boot(); for e in 0..<24 { set(0, [P.engine: Float(e), P.chord: 2, P.strum: 0.2, P.hold: Float(e % 2)]); _ = tr_note(0, 50, 120); let v = render(0.25).0; _ = tr_note(0, 50, 0); if !v.allSatisfy(\.isFinite) || peak(v[...]) > 0.96 || peak(v[...]) < 0.005 { wrong += 1 } }; check(wrong == 0, "les 24 oscillateurs en accords")
+            // un accord par pas
+            func run(_ base: [Int: Float], _ own: [Int], _ seconds: Double = 2.2, arp: Bool = false) -> [Float] {
+                tr_boot(); _ = tr_chord_scale(Int32(minor.pitches), 9); set(0, [P.engine: 10, P.hold: 1, P.harm: 0.5, P.timbre: 0, P.morph: 0.5, P.level: 0.6].merging(base) { $1 })
+                for (i, c) in own.enumerated() { var s = Step(on: true, note: 57); s.len = 28; (s.chord, s.spread) = Chord.unpacked(c); _ = tr_set_step(0, 0, Int32(i * 4), s.c) }
+                if arp { _ = tr_arp(0, Int32(A.on), 1); _ = tr_arp(0, Int32(A.steps), 1) }; _ = render(0.05); _ = tr_play(true); return render(seconds).0
+            }
+            let chain = run([:], [Chord.packed(1, -1), Chord.packed(6, -1), 0, Chord.packed(9, 0)]), beat = 0.5
+            func has(_ v: [Float], _ i: Int, _ yes: [Int], _ no: [Int]) -> Bool { let a = Double(i) * beat + 0.15, top = tone(v, 57, a, a + 0.27); return yes.allSatisfy { tone(v, $0, a, a + 0.27) > 0.4 * top } && no.allSatisfy { tone(v, $0, a, a + 0.27) < 0.12 * top } }
+            check(has(chain, 0, [60, 64], [62, 67]) && has(chain, 1, [62, 64], [60]) && has(chain, 2, [], [60, 62, 64, 67]) && has(chain, 3, [62, 67], [60, 64]), "quatre pas, quatre formes : LA mineur, LA sus4, LA seul, LA en quartes")
+            let back = run([P.chord: 2], [Chord.packed(0, -1), 0]); check(has(back, 0, [], [60, 64, 67]) && has(back, 1, [60, 64, 67], []), "un pas SEUL dans une piste en SEPTIÈME, puis l'accord de la piste revient")
+            let turn = run([P.chord: 1, P.voicing: 0], [Chord.packed(1, 1), Chord.packed(1, -1)]); check(has(turn, 1, [60, 64], [48, 52]) && turn[10_000...] != run([P.chord: 1], [Chord.packed(1, -1), Chord.packed(1, -1)])[10_000...], "l'étalement aussi est propre au pas")
+            check(run([P.chord: 1], [0, 0, 0, 0]) == run([P.chord: 1], [Chord.packed(1, -1), Chord.packed(1, 0), Chord.packed(1, -1), Chord.packed(1, 0)]), "le même accord, par la piste ou par le pas : au bit près")
+            tr_boot(); _ = tr_chord_scale(Int32(minor.pitches), 9); set(0, [P.engine: 10, P.hold: 1, P.harm: 0.5, P.timbre: 0, P.morph: 0.5, P.level: 0.6]); _ = tr_hand(0, Int32(Chord.packed(1, -1))); _ = render(0.05); _ = tr_note(0, 57, 110); let hand = render(0.8).0; check(hand == three && withUnsafeBytes(of: tr_state().form) { $0.bindMemory(to: Int32.self)[0] } == Int32(Chord.packed(1, -1)), "les doigts jouent l'accord du pas choisi, et l'écran le sait")
+            tr_boot(); set(0, [P.engine: 21]); var drumStep = Step(on: true, note: 36); _ = tr_set_step(0, 0, 0, drumStep.c); _ = tr_play(true); let k2 = render(0.5).0; tr_boot(); set(0, [P.engine: 21]); drumStep.chord = 2; _ = tr_set_step(0, 0, 0, drumStep.c); _ = tr_play(true); check(render(0.5).0 == k2, "un kick n'en fait rien")
+            let egg = run([:], [Chord.packed(2, 4), Chord.packed(10, 2), 0, 66], 3, arp: true); check(egg.allSatisfy(\.isFinite) && peak(egg[...]) < 0.96, "avec l'arpégiateur")
+            check((-1..<Chord.kinds.count).allSatisfy { k in (-1..<Chord.voicings.count).allSatisfy { v in let u = Chord.unpacked(Chord.packed(k, v)); return u.0 == k && (k < 0 || u.1 == v) } } && Chord.unpacked(200) == (-1, -1), "toutes les formes passent au moteur et en reviennent")
+            var q = Project(); q.patterns[2].lanes[4].steps[3] = Step(on: true, note: 57); q.patterns[2].lanes[4].steps[3].chord = 6; q.patterns[2].lanes[4].steps[3].spread = 2; q.patterns[2].lanes[4].steps[7].chord = 0
+            let filed = try! q.encoded(); check((try? Project(data: filed)) == q && String(decoding: filed, as: UTF8.self).contains("\"version\" : 5") && String(decoding: try! Project().encoded(), as: UTF8.self).contains("\"version\" : 1"), "gardés dans le fichier, et un projet sans eux s'écrit comme avant")
             var p = Project(); p.sounds[3][P.chord] = 9; p.sounds[3][P.voicing] = 4; p.sounds[3][P.strum] = 0.25; check((try? Project(data: p.encoded())) == p, "gardés dans le fichier")
         }
         print("— les mouvements")
@@ -624,7 +642,7 @@ enum SelfTest {
             /// Une note tenue d'un bout à l'autre d'une mesure qui tourne, à 120 BPM : une mesure dure deux secondes.
             func play(_ bars: Int, _ prepare: () -> Void) -> [Float] {
                 tr_boot(); set(0, [P.engine: 8, P.hold: 1, P.timbre: 0.5, P.morph: 0.9, P.level: 0.5, P.filter: 0, P.pan: 0])
-                _ = tr_set_step(0, 0, 0, tr_step(on: 1, note: 76, vel: 110, prob: 100, ratchet: 1, slide: 0, len: 140, spare: 0, lock: (-1, -1, -1, -1)))
+                _ = tr_set_step(0, 0, 0, tr_step(on: 1, note: 76, vel: 110, prob: 100, ratchet: 1, slide: 0, len: 140, spare: 0, lock: (-1, -1, -1, -1), chord: 0))
                 prepare(); _ = render(0.1); _ = tr_play(true); return render(Double(bars) * 2).0
             }
             func line(_ p: Int, _ n: Int, _ f: (Int) -> Float) { _ = tr_motion_length(0, 0, Int32(p), Int32(n)); for i in 0..<n { _ = tr_motion(0, 0, Int32(p), Int32(i), f(i)) } }
@@ -652,7 +670,7 @@ enum SelfTest {
         do {
             func play(_ bars: Int, _ x: Float = 0, drum: Bool = false, _ prepare: () -> Void = {}) -> [Float] {
                 tr_boot(); set(0, drum ? [P.engine: 21, P.level: 0.5] : [P.engine: 8, P.hold: 1, P.timbre: 0.5, P.morph: 0.9, P.level: 0.5, P.filter: 0, P.pan: 0])
-                _ = tr_set_step(0, 0, 0, tr_step(on: 1, note: drum ? 36 : 76, vel: 110, prob: 100, ratchet: 1, slide: 0, len: 140, spare: 0, lock: (-1, -1, -1, -1)))
+                _ = tr_set_step(0, 0, 0, tr_step(on: 1, note: drum ? 36 : 76, vel: 110, prob: 100, ratchet: 1, slide: 0, len: 140, spare: 0, lock: (-1, -1, -1, -1), chord: 0))
                 prepare(); _ = tr_set_global(Int32(G.macro), x); _ = render(0.1); _ = tr_play(true); return render(Double(bars) * 2).0
             }
             func aim(_ t: Int, _ p: Int, _ v: Float) { _ = tr_macro_aim(Int32(t), Int32(p), v) }
@@ -691,7 +709,7 @@ enum SelfTest {
             // à 120 BPM, un pas dure 6000 échantillons, un temps 24 000
             func play(_ bars: Int, _ sound: [Int: Float] = [:], at: [Int32] = [0], len: UInt8 = 4, _ prepare: () -> Void = {}) -> [Float] {
                 tr_boot(); set(0, [P.engine: 8, P.timbre: 0.5, P.morph: 0.5, P.decay: 0.2, P.level: 0.4, P.filter: 0, P.pan: 0]); set(0, sound)
-                for i in at { _ = tr_set_step(0, 0, i, tr_step(on: 1, note: 60, vel: 110, prob: 100, ratchet: 1, slide: 0, len: len, spare: 0, lock: (-1, -1, -1, -1))) }
+                for i in at { _ = tr_set_step(0, 0, i, tr_step(on: 1, note: 60, vel: 110, prob: 100, ratchet: 1, slide: 0, len: len, spare: 0, lock: (-1, -1, -1, -1), chord: 0)) }
                 prepare(); _ = render(0.1); _ = tr_play(true); _ = render(60.0 / 48_000); return render(Double(bars) * 2).0
             }
             func step(_ v: [Float], _ i: Int) -> Float { rms(v[(i * 6000)..<(i * 6000 + 6000)]) }
@@ -731,7 +749,7 @@ enum SelfTest {
             func play(_ x: Int, mutes: Int32 = 0, last: Int = 0, parts: Int = 2, more: Double = 1) -> (stems: [Float], out: [Float], hits: [Int]) {
                 tr_boot(); set(0, [P.engine: 21]); set(1, [P.engine: 22]); set(2, [P.engine: 23]); set(3, [P.engine: 8, P.hold: 1]); set(4, [P.engine: 8, P.delay: 0.0])
                 for i in [0, 4, 8, 12] as [Int32] { step(0, i) }; step(1, 4); step(1, 12); for i in 0..<8 as Range<Int32> { step(2, i * 2) }
-                _ = tr_set_step(0, 3, 0, tr_step(on: 1, note: 48, vel: 110, prob: 100, ratchet: 1, slide: 0, len: 128, spare: 0, lock: (-1, -1, -1, -1)))
+                _ = tr_set_step(0, 3, 0, tr_step(on: 1, note: 48, vel: 110, prob: 100, ratchet: 1, slide: 0, len: 128, spare: 0, lock: (-1, -1, -1, -1), chord: 0))
                 _ = tr_song_part(0, 0, 2, mutes, Int32(x)); if parts > 1 { _ = tr_song_part(1, 0, 2, 0, Int32(last)) }; _ = tr_song(Int32(parts), true, false); _ = render(0.1)
                 _ = tr_take(0, false, true); _ = tr_play(true); var st: [Float] = [], out: [Float] = [], h: [Int] = [hit(0), hit(1), hit(2)].map { Int($0) }; let h0 = h
                 for _ in 0..<Int((Double(parts) * 4 + more) * 10) { let (l, _) = render(0.1); out += l; st += apart() }
@@ -885,8 +903,8 @@ enum SelfTest {
         if motifs, CommandLine.arguments.contains("--vivants") { m.braid.family = Motifs.families.count - 3; m.loadMotif(Motifs.living[11]); m.track(6); m.tick() }
         if sounds, let i = CommandLine.arguments.firstIndex(of: "--famille"), let f = Int(CommandLine.arguments[i + 1]) { m.braid.family = f; m.braid.reveal(Presets.families[f].presets.count - 1) }
         if CommandLine.arguments.contains("--accords") {
-            store.edit { $0.sounds[4][P.engine] = 1; $0.sounds[4][P.chord] = 2; $0.sounds[4][P.hold] = 1; $0.scale = Scale(on: false, root: 9, mode: 1); for q in 0..<4 { $0.patterns[q].lanes[4] = Lane(); for (i, n) in [57, 53, 60, 55].enumerated() { var x = Step(on: true, note: n); x.len = 16; $0.patterns[q].lanes[4].steps[i * 4] = x } } }
-            m.track(4); m.toggleChordPanel(); for _ in 0..<12 { _ = render(0.1); m.tick() }
+            store.edit { $0.sounds[4][P.engine] = 1; $0.sounds[4][P.chord] = 2; $0.sounds[4][P.hold] = 1; $0.scale = Scale(on: false, root: 9, mode: 1); for q in 0..<4 { $0.patterns[q].lanes[4] = Lane(); for (i, n) in [57, 53, 60, 55].enumerated() { var x = Step(on: true, note: n); x.len = 16; x.chord = [3, 2, 1, 6][i]; x.spread = 4; $0.patterns[q].lanes[4].steps[i * 4] = x } } }
+            m.track(4); m.toggleChordPanel(); for _ in 0..<12 { _ = render(0.1); m.tick() }; m.braid.chord.choose(4); m.tick()
         }
         if CommandLine.arguments.contains("--mouvements") {
             store.edit { p in
@@ -1150,6 +1168,18 @@ enum SelfTest {
                 func heardNow() -> Int { Int(withUnsafeBytes(of: tr_state().heard) { $0.bindMemory(to: Int32.self)[4] }) }
                 b.mouseDown(with: ev(.leftMouseDown, q(.degree(3)))); go(); let h = heardNow(); b.mouseDragged(with: ev(.leftMouseDragged, q(.degree(4)))); go(); let h2 = heardNow(); b.mouseUp(with: ev(.leftMouseUp, q(.degree(4)))); go(); check(h % 12 == 7 && h2 % 12 == 9, "le quatrième degré joue SOL mineur, puis LA mineur en glissant"); tap(.key(65)); check(heardNow() == 65, "le clavier de l'écran joue")
                 right(.pad(4, 2)); tap(.degree(5)); check(lane(4).steps[2].note % 12 == 10, "pas choisi : le degré devient sa note"); key(53)
+                // un accord par pas
+                do {
+                    if b.open != .chord { click(.chord) }; let trackChord = store.project.sounds[4][P.chord], n = lane(4).steps[4].note
+                    tap(.step(4)); check(v.chosen() == 4 && v.hovered != .step(5), "un clic dans la suite choisit son pas"); tap(.kind(6)); check(lane(4).steps[4].chord == 6 && store.project.sounds[4][P.chord] == trackChord && lane(4).steps[6].chord < 0, "SUS 4 pour ce pas, et pour lui seul")
+                    tap(.voicing(3)); check(lane(4).steps[4].spread == 3 && store.project.sounds[4][P.voicing] == 4, "son étalement aussi"); check(v.spots.contains(.follow) && !v.spots.contains(.guess), "COMME LA PISTE apparaît")
+                    tap(.degree(4)); check(lane(4).steps[4].note % 12 == 9 && lane(4).steps[4].chord == 6, "un degré change sa note et garde sa forme"); store.undo.undo(); check(lane(4).steps[4].note == n, "et s'annule")
+                    tap(.follow); check(lane(4).steps[4].chord < 0 && lane(4).steps[4].spread < 0 && lane(4).steps[4].on, "COMME LA PISTE le rend"); store.undo.undo(); check(lane(4).steps[4].chord == 6, "et s'annule")
+                    tap(.step(4)); check(v.chosen() == nil, "un second clic : de nouveau toute la piste")
+                    // un pas vide, au milieu d'un accord
+                    let r4 = v.box(.step(4)), at = b.convert(CGPoint(x: (r4.minX + r4.width * 0.75) * k, y: r4.midY * k), to: nil); b.mouseDown(with: ev(.leftMouseDown, at, .shift)); b.mouseUp(with: ev(.leftMouseUp, at, .shift)); go(); check(v.chosen() == 5, "Majuscule-clic : le pas exact, même vide")
+                    tap(.kind(2)); tap(.degree(0)); check(lane(4).steps[5].on && lane(4).steps[5].chord == 2 && lane(4).steps[5].note % 12 == 2, "une forme, un degré : l'accord est posé"); key(53); if b.open != .chord { click(.chord) }; if v.chosen() != nil { tap(.step(5)) }; store.edit { $0.patterns[0].lanes[4].steps[5] = Step(); $0.patterns[0].lanes[4].steps[4].chord = -1; $0.patterns[0].lanes[4].steps[4].spread = -1 }; go()
+                }
                 // en enregistrant
                 if b.open != .chord { click(.chord) }; click(.rec); go(); click(.play); go(); _ = render(0.9); m.tick(); let n0 = lane(4).steps.filter(\.on).count; b.mouseDown(with: ev(.leftMouseDown, q(.degree(0)))); go(); _ = render(0.2); m.tick(); b.mouseUp(with: ev(.leftMouseUp, q(.degree(0)))); go(); _ = render(0.2); m.tick(); check(lane(4).steps.filter(\.on).count == n0 + 1, "REC : le degré joué s'écrit dans un pas"); click(.play); go(); click(.rec); go()
                 let kept = store.project.sounds[4]; m.nextSound(1); if b.open != .chord { click(.chord) }; check(store.project.sounds[4][P.chord] == kept[P.chord] && store.project.sounds[4][P.voicing] == 4, "changer de son garde l'accord")
@@ -1624,7 +1654,7 @@ enum SelfTest {
                     if rms(v[...]) < 0.002 { dull.append("\(s.name) piste \(t + 1)") }
                     let l = s.parts[t]!.lane, e = Int(s.kit![t].sound[P.engine])
                     if !l.motion.isEmpty, !random.contains(e), !l.steps.contains(where: { $0.on && $0.prob < 100 }) { let w = solo(t, still: true), d = rms(zip(v, w).map { $0 - $1 }[...]) / max(1e-5, rms(v[...])); if d < 0.05 { deaf.append("\(s.name) piste \(t + 1)") } }
-                    let c = s.kit![t].sound[P.chord]; if c > 0 { let g = Scale(on: true, root: 9, mode: s.tone!.mode); for x in l.steps where x.on { if !Chord.notes(s.kit![t].sound, g, on: x.note).allSatisfy({ g.pitches >> ($0 % 12) & 1 == 1 }) { off.append("\(s.name) piste \(t + 1)") } } }
+                    let c = s.kit![t].sound[P.chord]; if c > 0 { let g = Scale(on: true, root: 9, mode: s.tone!.mode); for x in l.steps where x.on { if !Chord.notes(Chord.worn(s.kit![t].sound, x), g, on: x.note).allSatisfy({ g.pitches >> ($0 % 12) & 1 == 1 }) { off.append("\(s.name) piste \(t + 1)") } } }
                 }
                 if CommandLine.arguments.contains("--niveaux") { print("   \(s.name) (corps/crête, dB) :" + line) }
             }
