@@ -33,6 +33,9 @@ final class MIDI {
     private let lock = NSLock()
     private var leader: Int32?, heard: UInt64 = 0           // la source dont on suit l'horloge : une seule à la fois
     private var target = MIDIEndpointRef(), sounding = Set<UInt32>(), waiting: [tr_midi] = [], running = false
+    private var controls: [(Int, Int, Int)] = []
+    /// Les boutons d'un contrôleur : canal, numéro, valeur ; appelé sur le fil principal.
+    var onControl: ((Int, Int, Int) -> Void)?
     private var track = 0, seen = 0, routed = [Int](repeating: 0, count: 128)
     var selected: Int { get { lock.lock(); defer { lock.unlock() }; return track } set { lock.lock(); track = newValue; lock.unlock() } }
     /// Compte les notes reçues, pour la lampe.
@@ -152,6 +155,10 @@ final class MIDI {
         heard = now
         _ = tr_midi_realtime(s, Int32((w >> 8) & 127 | (w & 127) << 7), Double(now))
     }
+    private func handControls() {
+        lock.lock(); let all = controls; controls = []; lock.unlock()
+        for (c, n, v) in all { onControl?(c, n, v) }
+    }
     private func receive(_ list: UnsafePointer<MIDIEventList>, _ from: Int32) {
         lock.lock(); defer { lock.unlock() }            // un seul écrivain à la fois dans la file du moteur
         for p in list.unsafeSequence() {
@@ -167,6 +174,11 @@ final class MIDI {
                         if on { seen += 1 }
                         if on, channel >= trackCount { routed[note] = track }       // le relâchement suit sa note, même si la piste a changé
                         _ = tr_midi_note(Int32(channel < trackCount ? channel : routed[note]), Int32(note), on ? vel : 0)
+                    }
+                    if kind == 2, status == 11, note < 120 {        // au-delà, des ordres de service
+                        seen += 1
+                        if controls.isEmpty { DispatchQueue.main.async { [weak self] in self?.handControls() } }
+                        controls.append((channel, note, Int(vel)))
                     }
                     i += kind < 3 ? 1 : kind < 5 ? 2 : 4
                 }

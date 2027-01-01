@@ -22,7 +22,7 @@ final class Machine: NSView {
     static let margin: CGFloat = 16, caption: CGFloat = 30
     static let design = CGSize(width: Face.size.width + 2 * margin, height: Face.size.height + 2 * margin + caption)
 
-    let store: Store, recorder = Recorder(), takes = Takes(), braid = BraidView(frame: .zero)
+    let store: Store, remote = Remote(), recorder = Recorder(), takes = Takes(), braid = BraidView(frame: .zero)
     var onTick: (() -> Void)?
     var ports = (midi: "", output: "", clock: "") { didSet { if ports != oldValue { redraw(captionBox) } } }
     var outputMenu: (() -> NSMenu)?, midiMenu: (() -> NSMenu)?, clockMenu: (() -> NSMenu)?
@@ -81,6 +81,13 @@ final class Machine: NSView {
             let k = self.braid.bounds.width / BraidView.size.width
             self.arpMenu().popUp(positioning: nil, at: CGPoint(x: 594 * k, y: 212 * k), in: self.braid)
         }
+        remote.read = { [weak self] in self?.reading($0) ?? (P.all[0], 0) }
+        remote.write = { [weak self] in self?.turned($0, $1) }
+        remote.press = { [weak self] in self?.pressed($0, $1) }
+        remote.name = { [weak self] in self?.name($0) ?? "" }
+        remote.tell = { [weak self] in if !$0.isEmpty { self?.tell($0) } }
+        remote.onChange = { [weak self] in self?.needsDisplay = true }
+        remote.load()
         braid.song.project = { [weak self] in self?.store.project ?? Project() }
         braid.song.edit = { [weak self] n, f in self?.editSong(n, f) }
         braid.song.go = { [weak self] in self?.goPart($0) }
@@ -173,6 +180,118 @@ final class Machine: NSView {
         recorder.start(store.project.name.isEmpty ? "Morceau" : store.project.name, bars: n, halt: true, tracks: split ? stemNames : [])
         if recorder.busy { _ = tr_play(true); tell("Le morceau s'enregistre : \(n) mesure\(n > 1 ? "s" : "")") }
         redraw(.take)
+    }
+
+    // MARK: le contrôleur MIDI
+
+    var currentTrack: Int { track }
+    func hushCaption() { said = nil; redraw(captionBox) }
+    @objc func toggleLearning() {
+        releaseAll(); said = nil
+        remote.learning.toggle()
+    }
+    private func dial(_ l: Link) -> Dial? { switch l.zone { case .dial(let d): return d; case .tempo: return .global(G.tempo); default: return nil } }
+    private func name(_ l: Link) -> String {
+        let whose = l.track.map { ", piste \($0 + 1)" } ?? ""
+        switch l.zone {
+        case .dial(let d): return spec(d).name + whose
+        case .tempo: return "TEMPO"
+        case .play: return "LECTURE"
+        case .rec: return "REC"
+        case .take: return "PRISE"
+        case .arp: return "ARP" + whose
+        case .level(let t): return "NIVEAU, piste \(t + 1)"
+        case .mute(let t): return "MUET, piste \(t + 1)"
+        case .solo(let t): return "SOLO, piste \(t + 1)"
+        case .track(let t): return "PISTE \(t + 1)"
+        case .pattern(let p): return "MOTIF \(p + 1)"
+        case .hold(let i): return Self.holdNames[i]
+        default: return ""
+        }
+    }
+    private func reading(_ l: Link) -> (Knob, Float) {
+        if case .level(let t) = l.zone { return (P.all[P.level], store.project.sounds[t][P.level]) }
+        guard let d = dial(l) else { return (P.all[0], 0) }
+        if case .param(let p) = d, let t = l.track, t != track { return (spec(d), store.project.sounds[t][p]) }
+        return (spec(d), value(d))
+    }
+    /// Un bouton du contrôleur a tourné. Tant qu'il tourne, c'est un seul geste à annuler.
+    private func turned(_ l: Link, _ v: Float) {
+        if l.zone == .tempo, state.sync == 1 || state.sync == 2 { return tell("Le tempo vient de l'horloge MIDI reçue") }
+        store.begin()
+        if case .level(let t) = l.zone { turnParam(t, P.level, v) }
+        else if case .dial(.param(let p)) = l.zone, let t = l.track, t != track { turnParam(t, p, v) }
+        else if let d = dial(l) { set(d, v); tell("\(name(l)) \(say(d))") }
+        endSoon(name(l))
+    }
+    /// Un réglage d'une piste précise, choisie ou non.
+    private func turnParam(_ t: Int, _ p: Int, _ v: Float) {
+        let v = P.all[p].clamp(v)
+        tell("\(P.all[p].name), piste \(t + 1) : \(Say.param(p, v, engine: engine(t)))")
+        guard v != store.project.sounds[t][p] else { return }
+        store.edit { $0.sounds[t][p] = v }
+        if p < 4, state.rec, state.playing {
+            let i = positions(tr_state())[t], q = pattern
+            if store.project.patterns[q].lanes[t].steps[i].on { store.edit { $0.patterns[q].lanes[t].steps[i].lock[p] = v }; redraw(.pad(t, i % 16)) }
+        }
+        if p == P.level { redraw(.level(t)) }
+        if t == track { redraw(.dial(.param(p))) }
+    }
+    private func endSoon(_ n: String) {
+        wheelEnd?.cancel()
+        let w = DispatchWorkItem { [weak self] in if self?.grabbed == nil { self?.store.end(n) } }
+        wheelEnd = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: w)
+    }
+    /// Une touche du contrôleur. Une touche à bascule dit l'état voulu ; les autres changent celui qui est là.
+    private func pressed(_ l: Link, _ on: Bool) {
+        if case .hold(let i) = l.zone { return on ? hold(i, "cc\(l.key)", stick: false) : letGo("cc\(l.key)") }
+        let s = tr_state(), sounds = store.project.sounds, t = l.track ?? track
+        func go(_ now: Bool) -> Bool { l.other ? now != on : on }
+        switch l.zone {
+        case .play: if go(s.playing) { state = s; togglePlay() }
+        case .rec: if go(s.rec) { state = s; toggleRec() }
+        case .take: if on { toggleTake() }
+        case .arp: if go(store.project.arps[t].on) { toggleArp(t) }
+        case .mute(let k): if go(sounds[k][P.mute] > 0.5) { mute(k); tell(name(l) + (store.project.sounds[k][P.mute] > 0.5 ? " : oui" : " : non")) }
+        case .solo(let k): if go(store.solo.contains(k)) { store.solo.formSymmetricDifference([k]); needsDisplay = true }
+        case .dial(.param(P.hold)): if go(sounds[t][P.hold] > 0.5) { store.change("TENUE") { $0.sounds[t][P.hold] = $0.sounds[t][P.hold] > 0.5 ? 0 : 1 }; redraw(.dial(.param(P.hold))) }
+        case .track(let k): if on { track = k }
+        case .pattern(let p): if on { pick(p, chain: false) }
+        default: break
+        }
+    }
+    private func mute(_ t: Int) { store.change("Muet") { $0.sounds[t][P.mute] = $0.sounds[t][P.mute] > 0.5 ? 0 : 1 }; needsDisplay = true }
+    private func pick(_ p: Int, chain far: Bool) {
+        if store.project.song.on, state.playing { editSong("Morceau") { $0.on = false; return nil } }     // la main reprend le dessus
+        if far { let a = Int(state.queued) >= 0 ? Int(state.queued) : pattern; choosePattern(min(a, p), max(a, p)) } else { choosePattern(p, p) }
+    }
+    /// Clic droit sur un réglage, pendant qu'on relie.
+    private func linkMenu(_ z: Zone) -> NSMenu? {
+        guard let l = remote.link(z) else { return nil }
+        func option(_ t: String, _ on: Bool, _ f: @escaping (inout Link) -> Void) -> NSMenuItem { let i = Item(t) { [weak self] in self?.remote.change(z, f) }; i.state = on ? .on : .off; return i }
+        var all: [NSMenuItem] = [Item("CC \(l.cc), canal \(l.channel + 1)", false) {}]
+        var owned = z == .arp; if case .dial(.param) = z { owned = true }
+        if owned {
+            let t = l.track ?? track
+            all += [.separator(), option("Suit la piste choisie", l.track == nil) { $0.track = nil }, option("Toujours la piste \(t + 1)", l.track != nil) { $0.track = t }]
+        }
+        if Remote.isKnob(z) { all += [.separator(), option("Bouton sans fin (envoie des crans)", l.other) { $0.other.toggle() }] }
+        else if Remote.isLatch(z) { all += [.separator(), option("La touche du contrôleur fait la bascule", l.other) { $0.other.toggle() }] }
+        return menu(all + [.separator(), Item("Oublier cette liaison") { [weak self] in self?.remote.forget(z) }])
+    }
+    /// Pendant qu'on relie : le numéro de chaque liaison, et le réglage qui attend.
+    private func drawLink(_ z: Zone, _ r: CGRect) {
+        let l = remote.link(z), waits = remote.target == z
+        if waits { Ink.orange.setStroke(); let o = Ink.round(r.insetBy(dx: -3, dy: -3), 8); o.lineWidth = 3; o.stroke() }
+        guard l != nil || waits else { Ink.c(0xF97316, 0.75).setStroke(); let o = Ink.round(r.insetBy(dx: -1, dy: -1), 7); o.lineWidth = 1; o.setLineDash([2, 3], count: 2, phase: 0); o.stroke(); return }
+        let t = Ink.text(waits ? "?" : l!.tag + (l!.track.map { " P\($0 + 1)" } ?? ""), 9, waits ? Ink.black : Ink.orange, bold: true), w = max(18, t.size().width + 8)
+        var named = false                                       // une touche qui porte un nom garde son nom lisible
+        switch z { case .hold, .track, .pattern, .take, .arp, .tempo: named = true; default: break }
+        let b = CGRect(x: named ? r.maxX - w + 3 : r.midX - w / 2, y: named ? r.minY - 4 : r.midY - 7, width: w, height: 14)
+        (waits ? Ink.orange : Ink.black).setFill(); Ink.round(b, 4).fill()
+        Ink.orange.setStroke(); let o = Ink.round(b, 4); o.lineWidth = 1; o.stroke()
+        Ink.center(t, b.midX, b.midY)
     }
 
     private func choosePattern(_ p: Int, _ last: Int) {
@@ -474,8 +593,8 @@ final class Machine: NSView {
     // MARK: l'arpégiateur
 
     /// Sur une percussion, un arpégiateur neuf laisse les pas tels quels : un kick ne doit pas se mettre à rouler.
-    private func editArp(_ n: String, _ f: (inout Arp) -> Void) {
-        let t = track, drum = [17, 18, 21, 22, 23].contains(engine(t))
+    private func editArp(_ n: String, on k: Int? = nil, _ f: (inout Arp) -> Void) {
+        let t = k ?? track, drum = [17, 18, 21, 22, 23].contains(engine(t))
         store.change(n) { p in
             let new = p.arps[t] == Arp()
             f(&p.arps[t])
@@ -483,8 +602,9 @@ final class Machine: NSView {
         }
         redraw(.arp); braid.needsDisplay = true }
     @objc func toggleArpPanel() { show(.arp) }
-    @objc func toggleArp() {
-        editArp("Arpège") { $0[A.on] = 1 - $0[A.on] }
+    @objc func toggleArp() { toggleArp(track) }
+    private func toggleArp(_ track: Int) {
+        editArp("Arpège", on: track) { $0[A.on] = 1 - $0[A.on] }
         let a = store.project.arps[track]
         tell(a.on ? a[A.steps] == 1 ? "Arpégiateur en marche, piste \(track + 1) : ses pas s'égrènent, et les accords que tu tiens" : "Arpégiateur en marche, piste \(track + 1) : tiens un accord" : "Arpégiateur arrêté, piste \(track + 1)")
     }
@@ -611,6 +731,10 @@ final class Machine: NSView {
             m?().popUp(positioning: nil, at: CGPoint(x: area(b).minX, y: area(b).minY), in: self); return
         }
         guard let z = Face.hit(point(e)) else { return }
+        if remote.learning {
+            if Remote.linkable.contains(z) { said = nil; remote.target = remote.target == z ? nil : z } else { tell("Ceci ne se relie pas · les réglages entourés de points, oui") }
+            return
+        }
         grabbed = z; grabY = e.locationInWindow.y; moved = false; painting = false
         let shift = e.modifierFlags.contains(.shift), opt = e.modifierFlags.contains(.option)
         switch z {
@@ -634,12 +758,11 @@ final class Machine: NSView {
             startValue = value(d)
         case .engine(let i): let t = track; store.change("Moteur") { $0.sounds[t][P.engine] = Float(i); $0.sounds[t][P.trim] = 1; $0.labels[t] = "" }; needsDisplay = true
         case .pattern(let p):
-            if store.project.song.on, state.playing { editSong("Morceau") { $0.on = false; return nil } }     // la main reprend le dessus
-            if shift { let a = Int(state.queued) >= 0 ? Int(state.queued) : pattern; choosePattern(min(a, p), max(a, p)) } else { choosePattern(p, p) }
+            pick(p, chain: shift)
         case .page(let p): page = p; follow = false; chosen = nil; needsDisplay = true
         case .follow: follow.toggle(); redraw(.follow)
         case .track(let t): track = t
-        case .mute(let t): store.change("Muet") { $0.sounds[t][P.mute] = $0.sounds[t][P.mute] > 0.5 ? 0 : 1 }; needsDisplay = true
+        case .mute(let t): mute(t)
         case .solo(let t): if store.solo.contains(t) { store.solo.remove(t) } else if shift { store.solo.insert(t) } else { store.solo = [t] }; needsDisplay = true
         case .level(let t): track = t; store.begin(); drag(level: t, point(e))
         case .pad(let t, let k):
@@ -721,6 +844,7 @@ final class Machine: NSView {
     override func rightMouseDown(with e: NSEvent) {
         window?.makeFirstResponder(self)
         guard let z = Face.hit(point(e)), grabbed == nil else { return }
+        if remote.learning { if let m = linkMenu(z) { NSMenu.popUpContextMenu(m, with: e, for: self) }; return }
         switch z {
         case .pad(let t, let k): track = t; let i = page * 16 + k; chosen = chosen == i ? nil : i
         case .arp: toggleArp()
@@ -771,13 +895,13 @@ final class Machine: NSView {
         if let n = Face.piano2[code] { return play(12 * (octave + 1) + n, shift ? 127 : 100, "t\(code)") }
         if let i = Face.holdKeys.firstIndex(of: code) { return hold(i, "t\(code)", stick: shift) }
         if let t = Face.digits.firstIndex(of: code) {
-            if shift { store.change("Muet") { $0.sounds[t][P.mute] = $0.sounds[t][P.mute] > 0.5 ? 0 : 1 }; needsDisplay = true } else { track = t }
+            if shift { mute(t) } else { track = t }
             return
         }
         switch code {
         case kVK_Space: togglePlay()
         case kVK_Return: toggleRec()
-        case kVK_Escape: if let c = braid.open { show(c) } else { chosen = nil }
+        case kVK_Escape: if remote.learning { toggleLearning() } else if let c = braid.open { show(c) } else { chosen = nil }
         case kVK_ANSI_Z, kVK_ANSI_X: octave = max(0, min(8, octave + (code == kVK_ANSI_X ? 1 : -1))); redraw(Face.piano)
         case kVK_LeftArrow, kVK_RightArrow:
             let d = code == kVK_RightArrow ? 1 : -1
@@ -840,6 +964,7 @@ final class Machine: NSView {
         if face == nil || faceScale != px { face = drawFace(px); faceScale = px }
         if let f = face { Ink.image(f, CGRect(origin: .zero, size: Face.size), g, smooth: true) }
         for (z, r) in Face.zones.reversed() where needsToDraw(area(r.insetBy(dx: -20, dy: -20))) { draw(z, r, g) }
+        if remote.learning { for z in Remote.linkable { if case .level = z { continue }; let r = Face.box[z]!; if needsToDraw(area(r.insetBy(dx: -20, dy: -20))) { drawLink(z, r) } } }
         if needsToDraw(area(Face.stepTray)) { drawStepTitle() }
         if needsToDraw(area(captionBox)) { drawCaption() }
         g.restoreGState()
@@ -975,6 +1100,7 @@ final class Machine: NSView {
             CGRect(x: r.minX + 4 + CGFloat(i) * w, y: r.minY + 7, width: w - 1.3, height: r.height - 14).fill()
         }
         Ink.orange.setFill(); Ink.round(CGRect(x: r.minX + 4 + at * (r.width - 8) - 2, y: r.minY + 2, width: 4, height: r.height - 4), 2).fill()
+        if remote.learning { drawLink(.level(t), r.insetBy(dx: 4, dy: 4)) }
     }
     private func drawPad(_ t: Int, _ k: Int, _ r: CGRect) {
         let i = page * 16 + k, l = store.project.patterns[pattern].lanes[t], s = l.steps[i], out = i >= l.length, mine = t == track, q = silent(t)
@@ -1110,7 +1236,8 @@ final class Machine: NSView {
         }
     }
     private func drawCaption() {
-        let y = captionBox.minY + 9, s = said?.0 ?? hover.map(hint)
+        let y = captionBox.minY + 9, learn = !remote.learning ? nil : remote.target != nil ? "Tourne maintenant le bouton de ton contrôleur, ou appuie sur sa touche" : "LIAISONS MIDI · clique un réglage, puis tourne un bouton · clic droit : options · Échap : finir"
+        let s = said?.0 ?? learn ?? hover.map(hint)
         var x = captionBox.maxX - 10
         /// Une étiquette cliquable, posée de droite à gauche.
         func tag(_ title: String, _ text: String) -> CGRect {

@@ -15,6 +15,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         machine.outputMenu = { [weak self] in let m = NSMenu(title: "Sortie"); self?.menuNeedsUpdate(m); return m }
         machine.midiMenu = { [weak self] in let m = NSMenu(title: "MIDI"); self?.menuNeedsUpdate(m); return m }
         machine.clockMenu = { [weak self] in let m = NSMenu(title: "Horloge"); self?.menuNeedsUpdate(m); return m }
+        midi.onControl = { [weak self] in self?.machine.remote.receive($0, $1, $2) }
         midi.tempo = { [weak self] in self?.store.project.global[G.tempo] ?? 120 }
         machine.takes.output = { [weak self] in self?.audio.device?.uid }
         machine.onTrack = { [weak self] in self?.midi.selected = $0 }
@@ -160,7 +161,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             m.addItem(.separator())
             add(midi.sync == .midi ? "L'horloge suivie n'est pas renvoyée" : "L'horloge part vers la sortie MIDI, avec départ et arrêt", nil, false, nil)
         } else {
-            let all = midi.sources()
+            let all = midi.sources(), r = machine.remote
+            add(r.learning ? "Finir de relier" : "Relier un contrôleur…", #selector(learn), r.learning, nil)
+            add("Les boutons attendent la valeur affichée", #selector(soften), r.soft, nil)
+            if !r.links.isEmpty { add(r.links.count == 1 ? "Oublier la liaison…" : "Oublier les \(r.links.count) liaisons…", #selector(forgetLinks), false, nil) }
+            m.addItem(.separator())
             add("ENTRÉE", nil, false, nil)
             var id: Int32?
             if case .one(let i, let n) = midi.choice { id = i; if !all.contains(where: { $0.id == i }) { add(n + " (débranchée)", #selector(chooseInput), true, midi.choice) } }
@@ -181,6 +186,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             add("Canaux 1 à 8 : pistes 1 à 8 ; les autres : la piste choisie", nil, false, nil)
             add("NIVEAU à zéro : la piste ne joue que dehors ; muette, elle n'envoie rien", nil, false, nil)
         }
+    }
+    @objc func learn() { machine.toggleLearning() }
+    @objc func soften() { machine.remote.soft.toggle() }
+    @objc func forgetLinks() {
+        let a = NSAlert(), n = machine.remote.links.count
+        a.messageText = n == 1 ? "Oublier la liaison MIDI ?" : "Oublier les \(n) liaisons MIDI ?"
+        a.informativeText = "Les boutons de ton contrôleur ne régleront plus rien. Cela ne s'annule pas."
+        a.addButton(withTitle: "Oublier"); a.addButton(withTitle: "Garder")
+        if a.runModal() == .alertFirstButtonReturn { machine.remote.forgetAll() }
     }
     @objc func chooseOutput(_ i: NSMenuItem) { audio.chosen = i.representedObject as? String; lastSave = 0 }
     @objc func chooseInput(_ i: NSMenuItem) { if let c = i.representedObject as? MIDI.Choice { midi.choice = c; lastSave = 0 } }

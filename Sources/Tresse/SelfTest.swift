@@ -346,6 +346,27 @@ enum SelfTest {
         }
     }
 
+    /// La façade filmée image par image : quatre mesures, soit un tour de tresse, qui bouclent. FILL est tenu pendant la dernière.
+    static func film(_ folder: String, _ count: Int = 96) -> Int32 {
+        tr_boot()
+        let store = Store(); store.replace(Factory.project); store.edit { $0.global[G.tempo] = 120 }
+        let m = Machine(store: store), bar = 2.0, step = 4 * bar / Double(count)
+        m.ports = ("toutes", "Sortie du Mac", "interne")
+        func key(_ t: NSEvent.EventType) { if let e = NSEvent.keyEvent(with: t, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, characters: "c", charactersIgnoringModifiers: "c", isARepeat: false, keyCode: UInt16(Face.holdKeys[0])) { t == .keyDown ? m.keyDown(with: e) : m.keyUp(with: e) } }
+        m.layoutSubtreeIfNeeded(); m.tick()
+        _ = render(0.1); _ = tr_pattern(2, 3); _ = tr_play(true); _ = render(4 * bar)        // un tour à vide : les échos sont installés
+        try? FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        for i in 0..<count {
+            if i == count * 3 / 4 { key(.keyDown) }
+            _ = render(step); m.tick(); m.tick()
+            guard let b = m.bitmapImageRepForCachingDisplay(in: m.bounds) else { return 1 }
+            m.cacheDisplay(in: m.bounds, to: b)
+            guard let d = b.representation(using: .png, properties: [:]), (try? d.write(to: URL(fileURLWithPath: folder + String(format: "/%03d.png", i)))) != nil else { return 1 }
+        }
+        key(.keyUp)
+        return 0
+    }
+
     /// La façade en image, en pleine lecture, sans ouvrir de fenêtre ni jouer de son.
     static func snapshot(_ path: String, _ sounds: Bool = false, _ motifs: Bool = false, shelf: Bool = false) -> Int32 {
         tr_boot()
@@ -357,6 +378,14 @@ enum SelfTest {
         if motifs { m.tick(); m.toggleMotifs(); if CommandLine.arguments.contains("--tiens") { try? Motifs.keep("MON MOTIF 1", store.project, 2); try? Motifs.keep("MA PISTE 1", store.project, 2, track: 4); m.track(4); m.braid.family = Motifs.families.count }; if CommandLine.arguments.contains("--partie") { m.track(5); m.braid.family = 6 }; if CommandLine.arguments.contains("--voix") { m.track(7); m.braid.family = Motifs.families.firstIndex { $0.name == "VOIX" }! }; if m.track == 7 { for _ in 0..<19 { m.nextMotif(1) } } else { m.nextMotif(1) } }
         if sounds { m.track(4); m.toggleSounds(); m.nextSound(1) }
         if arp { m.track(5); m.toggleArpPanel(); store.edit { $0.arps[5][A.on] = 1; $0.arps[5][A.order] = 2; $0.arps[5][A.chord] = 8; if CommandLine.arguments.contains("--transpose") { $0.arps[5][A.mode] = 1; $0.arps[5].load("École de Berlin/" + arpLibrary[3].motifs[1].name) } }; _ = tr_note(5, 57, 100); _ = render(0.4) }
+        if CommandLine.arguments.contains("--liaisons") {
+            m.toggleLearning()
+            var n = 20
+            for z in [Zone.dial(.param(P.harm)), .dial(.param(P.timbre)), .dial(.param(P.morph)), .dial(.param(P.decay)), .dial(.param(P.filter)), .dial(.param(P.delay)), .dial(.param(P.reverb)), .play, .hold(0), .hold(1), .dial(.global(G.volume))] + (0..<8).flatMap({ [Zone.level($0), .mute($0)] }) {
+                m.remote.target = z; m.remote.receive(0, n, 64, at: Double(n) * 10); n += 1
+            }
+            m.remote.target = .dial(.param(P.drive)); m.tell(""); m.hushCaption()
+        }
         if CommandLine.arguments.contains("--morceau") {
             store.edit { $0.song = Song(parts: [SongPart(pattern: 0, turns: 4, mutes: [1, 4, 5]), SongPart(pattern: 1, turns: 4, mutes: [5]), SongPart(pattern: 2, turns: 8), SongPart(pattern: 3, turns: 2, mutes: [0, 1, 2]), SongPart(pattern: 2, turns: 8), SongPart(pattern: 1, turns: 4, mutes: [1]), SongPart(pattern: 0, turns: 4, mutes: [1, 2, 3])], on: true) }
             _ = tr_play(false); _ = render(0.1); _ = tr_song_go(2); _ = tr_play(true); _ = render(5.5); m.tick(); m.toggleSongPanel()
@@ -484,12 +513,50 @@ enum SelfTest {
             click(.hold(2), .shift); check(m.holds(2), "Majuscule-clic : FILTRE reste enfoncé"); click(.hold(2)); check(!m.holds(2), "un clic le relâche")
             key(Face.holdKeys[4], .shift); check(m.holds(4), "au clavier aussi"); key(Face.holdKeys[4]); check(!m.holds(4), "et pareil pour le lâcher")
             m.mouseDown(with: ev(.leftMouseDown, at(.hold(1)))); m.releaseAll(); check(!m.holds(1), "la fenêtre perd la main : tout est lâché"); m.mouseUp(with: ev(.leftMouseUp, at(.hold(1))))
+            // le contrôleur MIDI
+            do {
+                let was = store.project, r = m.remote
+                func cc(_ n: Int, _ v: Int, _ c: Int = 0) { r.receive(c, n, v) }
+                func rest() { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.6)) }
+                func sound(_ t: Int, _ p: Int) -> Float { store.project.sounds[t][p] }
+                var now = 1000.0
+                func link(_ z: Zone, _ n: Int, _ c: Int = 0) { click(z); now += 1; r.receive(c, n, 64, at: now) }
+                if tr_state().playing { click(.play); go() }
+                m.track(0); store.edit { for t in 0..<8 { $0.sounds[t][P.timbre] = 0.3; $0.sounds[t][P.level] = 0.5; $0.sounds[t][P.filter] = 0; $0.sounds[t][P.mute] = 0; $0.sounds[t][P.hold] = 0 }; $0.global[G.tempo] = 120 }
+                let before = store.project
+                m.toggleLearning(); check(r.learning && r.links.isEmpty, "relier un contrôleur : la façade attend")
+                click(.dial(.param(P.timbre))); r.receive(0, 74, 10, at: now); click(.dial(.param(P.morph))); r.receive(0, 74, 12, at: now + 0.1)
+                check(r.links == [Link(channel: 0, cc: 74, zone: .dial(.param(P.timbre)))] && r.target == .dial(.param(P.morph)), "cliquer TIMBRE, tourner : relié ; le bouton qui finit sa course ne prend pas le suivant")
+                r.receive(0, 75, 12, at: now + 0.2)
+                link(.level(2), 7, 2); link(.mute(3), 20); link(.hold(0), 64); link(.play, 21); link(.tempo, 22); link(.dial(.param(P.filter)), 76); link(.pattern(2), 23); link(.track(5), 24); link(.dial(.param(P.hold)), 25)
+                click(.engine(3)); check(r.target == nil && store.project == before, "relier ne change rien à la musique, et un moteur ne se relie pas")
+                key(53); check(!r.learning && r.links.count == 11, "Échap : fini, onze liaisons")
+                cc(74, 127); check(sound(0, P.timbre) == 0.3, "loin de la valeur : le bouton attend, rien ne saute")
+                cc(74, 60); cc(74, 30); check(abs(sound(0, P.timbre) - 30 / 127) < 0.001, "il passe par la valeur : il la prend"); cc(74, 90); check(abs(sound(0, P.timbre) - 90 / 127) < 0.001, "et la garde, même tourné vite")
+                m.track(1); cc(74, 91); check(sound(1, P.timbre) == 0.3 && abs(sound(0, P.timbre) - 90 / 127) < 0.001, "autre piste : il attend de nouveau"); cc(74, 20); check(abs(sound(1, P.timbre) - 20 / 127) < 0.001, "puis règle celle-là")
+                rest(); let t1 = sound(1, P.timbre); store.undo.undo(); check(sound(1, P.timbre) == 0.3 && t1 != 0.3, "tout le geste s'annule d'un coup"); store.undo.redo()
+                cc(7, 64, 2); check(abs(sound(2, P.level) - 64 / 127) < 0.001 && m.currentTrack == 1, "niveau de la piste 3, sans la choisir"); cc(7, 127); check(abs(sound(2, P.level) - 64 / 127) < 0.001, "le même numéro sur un autre canal ne fait rien")
+                cc(76, 64); check(sound(1, P.filter) == 0, "64 : le milieu juste d'un FILTRE"); cc(76, 0); check(sound(1, P.filter) == -1, "0 : tout à gauche")
+                cc(22, 51); check(store.project.global[G.tempo] == 120, "TEMPO, au battement près : \(store.project.global[G.tempo])"); cc(22, 52); check(store.project.global[G.tempo] == 122, "puis il suit")
+                cc(20, 127); cc(20, 0); check(sound(3, P.mute) == 1, "une touche : MUET, une pression"); cc(20, 127); cc(20, 0); check(sound(3, P.mute) == 0, "une autre : il joue")
+                r.change(.mute(3)) { $0.other = true }; cc(20, 127); cc(20, 127); check(sound(3, P.mute) == 1, "touche à bascule : 127, muet"); cc(20, 0); check(sound(3, P.mute) == 0, "0, il joue")
+                cc(64, 127); check(m.holds(0), "FILL tenu au pied"); cc(64, 0); check(!m.holds(0), "et lâché")
+                cc(25, 127); cc(25, 0); check(sound(1, P.hold) == 1, "TENUE")
+                cc(21, 127); go(); check(tr_state().playing, "LECTURE"); cc(21, 0); go(); check(tr_state().playing, "relâcher ne l'arrête pas"); cc(21, 127); go(); check(!tr_state().playing, "de nouveau : arrêt"); cc(21, 0)
+                cc(23, 127); cc(23, 0); go(); check(tr_state().pattern == 2, "MOTIF 3"); cc(24, 127); cc(24, 0); check(m.currentTrack == 5, "PISTE 6")
+                r.change(.dial(.param(P.timbre))) { $0.track = 0; $0.other = true }
+                let t0 = sound(0, P.timbre); cc(74, 3); cc(74, 127); check(abs(sound(0, P.timbre) - t0 - 2 / 128) < 0.001 && sound(5, P.timbre) == 0.3, "bouton sans fin, toujours la piste 1 : trois crans, puis un en arrière")
+                r.soft = false; cc(75, 127); check(sound(5, P.morph) == 1, "sans attente : il saute tout de suite")
+                let again = Remote(); again.load(); check(again.links == r.links && !again.soft, "les liaisons se relisent sur le disque")
+                m.toggleLearning(); link(.dial(.param(P.decay)), 75); check(r.links.count == 11 && r.link(.dial(.param(P.morph))) == nil && r.link(.dial(.param(P.decay)))?.cc == 75, "un bouton ne règle qu'une chose : la dernière"); m.toggleLearning()
+                r.forgetAll(); r.soft = true; rest(); store.edit { $0 = was }; m.track(0); click(.pattern(0)); go()
+            }
             // le morceau
             do {
                 let was = store.project, b = m.braid, k = b.bounds.width / BraidView.size.width
                 func tape(_ t: NSEvent.EventType, _ q: CGPoint) -> NSEvent { ev(t, b.convert(CGPoint(x: q.x * k, y: q.y * k), to: nil)) }
                 func tap(_ s: SongPanel.Spot) { let r = b.song.box(s), q = CGPoint(x: r.midX, y: s == .part(0) || s == .part(1) || s == .part(2) ? r.minY + 45 : r.midY); b.mouseDown(with: tape(.leftMouseDown, q)); b.mouseUp(with: tape(.leftMouseUp, q)); go() }
-                func see() { b.layoutSubtreeIfNeeded(); if let i = b.bitmapImageRepForCachingDisplay(in: b.bounds) { b.cacheDisplay(in: b.bounds, to: i) } }
+                func see() { m.tick(); m.tick(); b.layoutSubtreeIfNeeded(); if let i = b.bitmapImageRepForCachingDisplay(in: b.bounds) { b.cacheDisplay(in: b.bounds, to: i) } }
                 if tr_state().playing { click(.play); go() }
                 store.edit { $0.song = Song(); $0.global[G.tempo] = 120 }; click(.pattern(0)); go(); click(.song); see(); check(b.open == .song, "MORCEAU : l'écran des parties")
                 tap(.add); click(.pattern(1)); go(); see(); tap(.add); tap(.add)

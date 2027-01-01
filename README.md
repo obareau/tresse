@@ -2,7 +2,7 @@
 
 Une groovebox native pour Mac : huit pistes, et pour chacune l'un des 24 oscillateurs de **Plaits**, le module de Mutable Instruments.
 
-![La façade](docs/facade.png)
+![Tresse en pleine lecture](docs/tresse.gif)
 
 ## Installer
 
@@ -31,12 +31,17 @@ Au premier lancement, Espace fait jouer un projet de départ.
 - **L'étagère** : une cassette par prise, à écouter (en boucle ou non), renommer, ou tirer vers le Finder ou un autre logiciel ; tirée par son coin PISTES, elle donne toutes ses pistes d'un coup. Les fichiers vont dans `~/Musique/Tresse`, ou dans le dossier de ton choix (DOSSIER DES PRISES).
 - **La sortie son** : la carte de ton choix, dans le menu Sortie ou en bas à droite de la façade. Débranchée, elle reprend à son retour. Toujours en stéréo, sur les voies 1 et 2.
 - **Le MIDI** : en entrée, canaux 1 à 8 vers les pistes, les autres vers la piste choisie. En sortie, chaque piste joue sur son canal, arpèges compris, vers l'appareil choisi et vers le port « Tresse », ouvert aux autres apps. NIVEAU à zéro : la piste ne joue que dehors.
+- **Un contrôleur MIDI** : menu MIDI, puis RELIER UN CONTRÔLEUR. On clique un réglage, on tourne un bouton : c'est relié. Réglages de la piste choisie ou d'une piste précise, niveaux, muets, solos, tempo, motifs, lecture, REC, prise, FILL et effets à tenir. Un bouton attend de passer par la valeur affichée avant de la prendre, pour que rien ne saute en changeant de piste. En REC, HARMONICS, TIMBRE, MORPH et DECAY tournés au contrôleur s'écrivent dans les pas. Les liaisons restent d'un projet à l'autre.
 - **L'horloge MIDI** : envoyée, avec départ et arrêt, ou suivie. Tresse prend alors le tempo, le départ, l'arrêt et la position de la machine qui mène.
 - **Ableton Link** : tempo et début de mesure partagés avec les autres apps Link du réseau ; le départ et l'arrêt aussi, si l'on veut. Menu Horloge, ou en bas à droite de la façade.
+
+![La façade](docs/facade.png)
 
 ![Le catalogue des motifs](docs/motifs.png)
 
 ![Le morceau](docs/morceau.png)
+
+![Relier un contrôleur](docs/liaisons.png)
 
 ![L'étagère des prises](docs/etagere.png)
 
@@ -67,7 +72,7 @@ En REC pendant la lecture, tourner HARMONICS, TIMBRE, MORPH ou DECAY écrit le m
 
 ## À savoir
 
-- Pas de réglages pilotés en MIDI (CC).
+- Un contrôleur se relie par ses CC à 7 bits. Les pads qui envoient des notes jouent les pistes. Tresse ne renvoie pas les valeurs vers les voyants du contrôleur. Un bouton sans fin doit envoyer 1 dans un sens et 127 dans l'autre.
 - Avec Link, charger un ensemble ou un projet dans une session à plusieurs garde le tempo de la session.
 - macOS demande l'accès au réseau local la première fois qu'on allume Link.
 - Chaque piste joue une note à la fois ; les accords viennent des oscillateurs ACCORD, CORDES et PUCE.

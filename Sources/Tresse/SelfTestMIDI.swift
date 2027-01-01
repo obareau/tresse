@@ -97,8 +97,11 @@ extension SelfTest {
             guardian.lock(); let on = got.filter { $0.1 >> 20 == 0x209 }.map { Double($0.0) / Audio.second }, off = got.filter { $0.1 >> 20 == 0x208 }.count; guardian.unlock()
             let worst = zip(on, on.dropFirst()).map { abs($1 - $0 - 0.125) }.max() ?? 1
             check((16...17).contains(on.count) && off == on.count && worst < 0.001, String(format: "le port « Tresse » : %d notes, intervalles justes à %.2f ms", on.count, worst * 1000))
+            var heard: [[Int]] = []; m.onControl = { heard.append([$0, $1, $2]) }
             m.sync = .midi; real(0.1)
             func say(_ w: UInt32) { var list = MIDIEventList(), w = w; let p = MIDIEventListInit(&list, ._1_0); _ = MIDIEventListAdd(&list, MemoryLayout<MIDIEventList>.size, p, mach_absolute_time(), 1, &w); MIDISendEventList(talk, sink, &list) }
+            say(0x20B2_4A40); say(0x20BF_0701); say(0x20B0_7B00); RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.2))
+            check(heard == [[2, 74, 64], [15, 7, 1]], "les boutons d'un contrôleur arrivent, avec leur canal ; les ordres de service, non : \(heard)")
             say(0x10FA_0000); let began = mach_absolute_time(); for _ in 0..<48 { say(0x10F8_0000); real(0.020) }
             let bpm = 48 * 2.5 / (Double(mach_absolute_time() - began) / Audio.second)
             check(tr_state().playing && tr_state().sync == 2 && abs(Double(tr_state().tempo) - bpm) < bpm * 0.03, "l'horloge reçue par le port « Tresse » le fait partir (\(tr_state().tempo) BPM lus, \(bpm) envoyés)")
