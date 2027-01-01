@@ -26,15 +26,19 @@ enum {
     TR_CHORD,                                               // 0 : une note ; sinon la forme de l'accord, bâti dans la gamme
     TR_VOICING,                                             // serré, deux renversements, ouvert, au plus près
     TR_STRUM,                                               // 0 à 1 : jusqu'à 80 ms d'une note à la suivante
+    TR_CRUSH,                                               // BROYER : moins de bits et moins d'échantillons
+    TR_STUTTER,                                             // BÉGAYER : 0 rien ; sinon la taille du morceau répété, tr_stutter_steps
     TR_PARAMS
 };
 enum { TR_TEMPO, TR_SWING, TR_DLY_TIME, TR_DLY_FEED, TR_ROOM, TR_PUMP, TR_SATUR, TR_VOLUME, TR_GLOBALS };
 /// La vitesse d'un LFO va de -TR_LFO_LONG (16 mesures) à TR_LFO_RATES - 1 - TR_LFO_LONG ; 0 vaut 4 mesures depuis la première version, et y reste.
-enum { TR_LFO_RATES = 13, TR_LFO_LONG = 2, TR_LFO_SHAPES = 7, TR_DLY_TIMES = 11, TR_LFO_DESTS = 7 };
+enum { TR_LFO_RATES = 13, TR_LFO_LONG = 2, TR_LFO_SHAPES = 7, TR_DLY_TIMES = 11, TR_LFO_DESTS = 9, TR_STUTTERS = 8 };
 /// Un LFO, de -1 à 1, au tour `turn` et à la phase `phase` (0 à 1). Le hasard est le même à chaque PLAY.
 /// 0 sinus, 1 triangle, 2 rampe qui monte, 3 rampe qui tombe, 4 carré, 5 hasard par paliers, 6 hasard lisse.
 float tr_lfo(int shape, int turn, double phase, int track, int which);
-extern const float tr_lfo_steps[TR_LFO_RATES], tr_dly_steps[TR_DLY_TIMES];
+extern const float tr_lfo_steps[TR_LFO_RATES], tr_dly_steps[TR_DLY_TIMES], tr_stutter_steps[TR_STUTTERS];   // en pas
+/// BROYER : combien d'échantillons restent, de 1 (tous) à 1/32, et le nombre de paliers de chaque côté de zéro.
+void tr_crush(float amount, float *keep, float *levels);
 
 /// À appeler une fois avant tout, ou pour repartir de zéro quand rien ne joue.
 void tr_boot(void);
@@ -51,7 +55,7 @@ bool tr_set_length(int pattern, int track, int length);
 #define TR_NO_POINT -100
 /// Les réglages qui peuvent bouger : un bit chacun.
 #define TR_MOVING (1 << TR_HARM | 1 << TR_TIMBRE | 1 << TR_MORPH | 1 << TR_DECAY | 1 << TR_COLOR | 1 << TR_FM_AMT | 1 << TR_TIMBRE_AMT | 1 << TR_MORPH_AMT | 1 << TR_AUX | 1 << TR_GLIDE \
-    | 1 << TR_FILTER | 1 << TR_DRIVE | 1 << TR_PAN | 1 << TR_DELAY | 1 << TR_REVERB | 1 << TR_LEVEL | 1 << TR_LFO_AMT | 1 << TR_LFO2_AMT)
+    | 1 << TR_FILTER | 1 << TR_DRIVE | 1 << TR_PAN | 1 << TR_DELAY | 1 << TR_REVERB | 1 << TR_LEVEL | 1 << TR_LFO_AMT | 1 << TR_LFO2_AMT | 1ull << TR_CRUSH | 1ull << TR_STUTTER)
 bool tr_motion(int pattern, int track, int param, int step, float v);       // TR_NO_POINT : enlève le point
 bool tr_motion_length(int pattern, int track, int param, int length);       // en pas, 64 au départ
 /// Une main tient ce réglage : il obéit à tr_set, et non à sa ligne, jusqu'à ce qu'elle lâche.

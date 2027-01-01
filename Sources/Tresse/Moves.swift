@@ -15,7 +15,7 @@ struct Motion: Equatable {
 }
 extension P {
     /// Les réglages qui peuvent bouger, dans l'ordre de l'écran.
-    static let moves = [harm, timbre, morph, decay, color, fmAmt, timbreAmt, morphAmt, aux, filter, drive, pan, delay, reverb, level, glide, lfoAmt, lfo2Amt]
+    static let moves = [harm, timbre, morph, decay, color, fmAmt, timbreAmt, morphAmt, aux, glide, filter, drive, crush, stutter, pan, delay, reverb, level, lfoAmt, lfo2Amt]
 }
 extension Lane {
     /// Change le mouvement d'un réglage ; un mouvement sans point n'existe plus.
@@ -24,7 +24,7 @@ extension Lane {
     }
 }
 
-/// L'écran des mouvements : la ligne que suit un bouton, à dessiner à la souris, et les dix-huit boutons qui peuvent bouger.
+/// L'écran des mouvements : la ligne que suit un bouton, à dessiner à la souris, et les vingt boutons qui peuvent bouger.
 final class MovesPanel {
     enum Spot: Hashable { case curve, knob(Int), span(Int), wipe, wipeAll }
     var lane: () -> Lane = { Lane() }, base: (Int) -> Float = { _ in 0 }, edit: (String, (inout Lane) -> Void) -> Void = { _, _ in }, hold: (Bool) -> Void = { _ in }
@@ -40,7 +40,7 @@ final class MovesPanel {
     static func box(_ s: Spot) -> CGRect {
         switch s {
         case .curve: return area
-        case .knob(let i): return CGRect(x: 12 + CGFloat(i % 9) * 77.1, y: 174 + CGFloat(i / 9) * 33, width: 74.5, height: 30)
+        case .knob(let i): return CGRect(x: 12 + CGFloat(i % 10) * 69.4, y: 174 + CGFloat(i / 10) * 33, width: 67, height: 30)
         case .span(let i): return i < 3 ? CGRect(x: 250 + CGFloat(i) * 47, y: 5, width: 44, height: 18) : CGRect(x: 391, y: 5, width: 62, height: 18)
         case .wipe: return CGRect(x: 460, y: 5, width: 92, height: 18)
         case .wipeAll: return CGRect(x: 558, y: 5, width: 146, height: 18)
@@ -55,7 +55,7 @@ final class MovesPanel {
     private func read(_ q: CGPoint) -> (Int, Float) {
         let k = P.all[param], n = motion.length, i = max(0, min(n - 1, Int((q.x - Self.area.minX) / Self.area.width * CGFloat(n))))
         var v = k.clamp(k.low + Float((Self.low - q.y) / Self.tall) * (k.high - k.low))
-        if k.bipolar, abs(v) < 0.04 { v = 0 }
+        if k.bipolar, abs(v) < 0.04 { v = 0 }; if k.steps != nil { v = v.rounded() }
         return (i, v)
     }
 

@@ -43,7 +43,11 @@ final class BraidView: NSView {
     private var count: Int { open == .motifs ? Motifs.all[family].motifs.count : catalog[family].presets.count }
     private static let columns = 4, rows = 6
     private let keepBox = CGRect(x: 562, y: 5, width: 142, height: 18), arrows = [CGRect(x: 676, y: 202, width: 28, height: 22), CGRect(x: 470, y: 202, width: 28, height: 22)]
-    private func tab(_ i: Int) -> CGRect { let w = 693.6 / CGFloat(max(12, names.count)); return CGRect(x: 12 + CGFloat(i) * w, y: 30, width: w - 2.8, height: 20) }
+    /// Les onglets se partagent la largeur, les noms longs en ayant plus.
+    private func tab(_ i: Int) -> CGRect {
+        let n = names, air = (690.8 - 5.15 * CGFloat(n.reduce(0) { $0 + $1.count })) / CGFloat(n.count)
+        return CGRect(x: 12 + 5.15 * CGFloat(n[..<i].reduce(0) { $0 + $1.count }) + air * CGFloat(i), y: 30, width: 5.15 * CGFloat(n[i].count) + air - 2.8, height: 20)
+    }
     func cell(_ i: Int) -> CGRect { CGRect(x: 12 + CGFloat(i % 4) * 173.5, y: 58 + CGFloat(i / 4) * 28, width: 169, height: 24) }
     func revealTake(_ i: Int) { let r = i / 4; if r < first { first = r } else if r > first + 1 { first = r - 1 } }
     /// Montre la page où se trouve ce son.

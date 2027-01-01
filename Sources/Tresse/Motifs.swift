@@ -540,7 +540,7 @@ enum Motifs {
         set("GRILLE-PAIN", 134, 0, "PRESSE | BÉGAYÉE | ÉTINCELLE | BIT CASSÉ | TRANSFORMATEUR | TAMPON PLEIN | STAB SOMBRE | ARC ÉLECTRIQUE",
             "FONDERIE | COUPURES | MOUCHES | BITS | TECHNO | CIRCUIT OUVERT | . | NÉON"),
     ]
-    static let families: [Shelf] = [Shelf(name: "ENSEMBLES", motifs: sets)] + shelves.map { n, p in Shelf(name: n, motifs: p.map { x in Motif(name: x.name, parts: [x], kit: voice(n, x.name).map { [$0] }) }) } + [Shelf(name: "VIVANTS", motifs: living)]
+    static let families: [Shelf] = [Shelf(name: "ENSEMBLES", motifs: sets)] + shelves.map { n, p in Shelf(name: n, motifs: p.map { x in Motif(name: x.name, parts: [x], kit: voice(n, x.name).map { [$0] }) }) } + [Shelf(name: "VIVANTS", motifs: living), Shelf(name: "CASSÉS", motifs: broken)]
     static var all: [Shelf] { families + [Shelf(name: "LES TIENS", motifs: mine)] }
 
     // MARK: les tiens — un fichier .tresse par motif, avec ses sons et son tempo

@@ -163,7 +163,7 @@ final class Machine: NSView {
     private func point(_ e: NSEvent) -> CGPoint { let p = convert(e.locationInWindow, from: nil); return CGPoint(x: (p.x - origin.x) / scale, y: (p.y - origin.y) / scale) }
     private let captionBox = CGRect(x: 0, y: Face.size.height + 4, width: Face.size.width, height: 34)
     private func redraw(_ r: CGRect) { setNeedsDisplay(area(r).insetBy(dx: -2, dy: -2)) }
-    private func redraw(_ z: Zone) { if case .level(let t) = z { meters[t].needsDisplay = true } else if let b = Face.box[z] { if case .dial = z { redraw(b.insetBy(dx: -22, dy: -20)) } else { redraw(b.insetBy(dx: -4, dy: -5)) } } }
+    private func redraw(_ z: Zone) { if case .level(let t) = z { meters[t].needsDisplay = true } else if let b = Face.box[z] { if case .dial = z { redraw(b.insetBy(dx: -22, dy: -20)); if z == .dial(.param(P.crush)) || z == .dial(.param(P.stutter)) { redraw(Face.broken) } } else { redraw(b.insetBy(dx: -4, dy: -5)) } } }
     override func layout() { super.layout(); braid.frame = area(Face.screen); for m in meters { m.frame = area(m.design) }; needsDisplay = true }
 
     // MARK: la musique
@@ -432,7 +432,7 @@ final class Machine: NSView {
         endSoon(name(l))
     }
     /// Un réglage d'une piste précise, choisie ou non.
-    private func turnParam(_ t: Int, _ p: Int, _ v: Float) {
+    func turnParam(_ t: Int, _ p: Int, _ v: Float) {
         let v = P.all[p].clamp(v)
         tell("\(P.all[p].name), piste \(t + 1) : \(Say.param(p, v, engine: engine(t)))")
         guard v != store.project.sounds[t][p] else { return }
@@ -683,8 +683,8 @@ final class Machine: NSView {
             func lane(_ x: Part?, _ i: Int) -> Lane { x?.fitted(engine: Int(p.sounds[i][P.engine]), root: roots[i]) ?? Lane() }
             if m.whole { for i in 0..<trackCount {
                 p.patterns[q].lanes[i] = lane(m.parts[i], i)
-                // sur d'autres sons que les siens, seuls gardent un sens le filtre, la place et les envois
-                if kit == nil, m.tone != nil { p.patterns[q].lanes[i].motion = p.patterns[q].lanes[i].motion.filter { [P.filter, P.pan, P.delay, P.reverb].contains($0.key) } }
+                // sur d'autres sons que les siens, seuls gardent un sens le filtre, la casse, la place et les envois
+                if kit == nil, m.tone != nil { p.patterns[q].lanes[i].motion = p.patterns[q].lanes[i].motion.filter { [P.filter, P.pan, P.delay, P.reverb, P.crush, P.stutter].contains($0.key) } }
             } } else { p.patterns[q].lanes[t] = lane(m.parts[0], t) }
         }
         if kit != nil { if m.whole { lastNote = lastNote.map { _ in nil } } else { lastNote[t] = nil } }
@@ -1188,6 +1188,7 @@ final class Machine: NSView {
         for (z, r) in Face.zones.reversed() where needsToDraw(area(r.insetBy(dx: -20, dy: -20))) { draw(z, r, g) }
         if remote.learning { for z in Remote.linkable { if case .level = z { continue }; let r = Face.box[z]!; if needsToDraw(area(r.insetBy(dx: -20, dy: -20))) { drawLink(z, r) } } }
         if needsToDraw(area(Face.stepTray)) { drawStepTitle() }
+        if needsToDraw(area(Face.broken)) { drawBroken() }
         if needsToDraw(area(captionBox)) { drawCaption() }
         g.restoreGState()
     }
@@ -1431,6 +1432,21 @@ final class Machine: NSView {
         if case .param(let p) = d, lane.motion[p] != nil { let e: CGFloat = small ? 2 : 3; Ink.orange.setFill(); NSBezierPath(ovalIn: CGRect(x: c.x - e, y: c.y - e, width: 2 * e, height: 2 * e)).fill() }       // il bouge tout seul
     }
 
+    /// Une onde qui s'éteint, passée dans BROYER et BÉGAYER tels qu'ils sont réglés en ce moment.
+    private func drawBroken() {
+        let r = Face.broken, crush = shown(.param(P.crush)), cut = Int(shown(.param(P.stutter)).rounded()), on = crush > 0.003 || cut > 0
+        Ink.c(0x0A0A0A).setFill(); Ink.round(r, 6).fill()
+        let a = r.insetBy(dx: 6, dy: 6), n = 88, loops = [1, 2, 3, 4, 5, 6, 8, 11][max(0, min(7, cut))]; var keep: Float = 1, levels: Float = 1; tr_crush(crush, &keep, &levels)
+        let hold = crush > 0.003 ? max(1, Int((Float(n) / 88 * (1 + 11 * crush)).rounded())) : 1, rungs = CGFloat(crush > 0.003 ? max(2, 14 - 12 * crush) : 200), p = NSBezierPath(); var last: CGPoint?
+        for i in 0...n {
+            let j = i / hold * hold, x = Double(j) / Double(n), u = cut > 0 ? (x * Double(loops)).truncatingRemainder(dividingBy: 1) / Double(loops) * 1.6 : x
+            let w = CGFloat(exp(-2.6 * u) * sin(u * 2 * .pi * 5)), v = (w * rungs).rounded() / rungs, q = CGPoint(x: a.minX + a.width * CGFloat(i) / CGFloat(n), y: a.midY - v * a.height / 2)
+            if let l = last { if hold > 1, l.y != q.y { p.line(to: CGPoint(x: q.x, y: l.y)) }; p.line(to: q) } else { p.move(to: q) }
+            last = q
+        }
+        p.lineWidth = 1.4; p.lineJoinStyle = .round; (on ? Ink.orange : Ink.c(0xE8E4DC, 0.35)).setStroke(); p.stroke()
+        if cut > 0 { for i in 1..<loops { Ink.c(0xE8E4DC, 0.3).setFill(); CGRect(x: a.minX + a.width * CGFloat(i) / CGFloat(loops), y: a.minY, width: 0.8, height: a.height).fill() } }
+    }
     private func drawStepTitle() {
         let r = Face.stepTray, s = step
         let t = chosen.map { "PAS \($0 + 1) · " + (s!.on ? Say.note(max(0, store.project.heard(track, s!.note))) : "vide") } ?? "AUCUN PAS CHOISI"

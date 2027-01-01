@@ -15,6 +15,7 @@
 #include "rings/dsp/fx/reverb.h"
 
 const float tr_lfo_steps[TR_LFO_RATES] = {256, 128, 64, 32, 16, 12, 8, 6, 4, 3, 2, 1, 0.5f};
+const float tr_stutter_steps[TR_STUTTERS] = {0, 2, 1, 2 / 3.f, 0.5f, 1 / 3.f, 0.25f, 0.125f};
 const float tr_dly_steps[TR_DLY_TIMES] = {0.5f, 2 / 3.f, 1, 4 / 3.f, 1.5f, 2, 8 / 3.f, 3, 4, 6, 8};
 
 static float chance(int turn, int track, int which) {       // -1 à 1
@@ -125,7 +126,12 @@ struct Track {
     double lfo[2]; int turns[2];
     float gain, panL, panR, sendD, sendR, drive, aux, cut, trim;
     Svf lp, hp;
+    // BROYER : le dernier échantillon gardé. BÉGAYER : la boucle part de `from` et dure `size` ; à `turn`, autre chose prend la suite
+    float crush, grain, stuck;
+    bool loop, fresh, was; int chop; int64_t cell, from, anchor, turn; double size, size2, born; float caught;
 };
+const int kGrab = 1 << 18, kFade = 60;      // le raccord tient dans l'avance qu'on a sur l'attaque
+static float grab[TR_TRACKS][kGrab], grabGain[TR_TRACKS][kGrab / 8];
 
 /// L'horloge MIDI reçue, 24 impulsions par noire. Les instants sont ceux du Mac ; `phase` est celui, lissé, de la dernière impulsion.
 struct Follow {
@@ -145,7 +151,7 @@ struct Engine {
     uint8_t len[TR_PATTERNS][TR_TRACKS];
     // les mouvements : un point par pas, et la valeur du bouton là où il n'y en a pas
     float path[TR_PATTERNS][TR_TRACKS][TR_PARAMS][TR_STEPS]; uint8_t span[TR_PATTERNS][TR_TRACKS][TR_PARAMS];
-    uint32_t moves[TR_PATTERNS][TR_TRACKS], touched[TR_TRACKS];     // un bit par réglage : il a des points ; une main le tient
+    uint64_t moves[TR_PATTERNS][TR_TRACKS], touched[TR_TRACKS];     // un bit par réglage : il a des points ; une main le tient
     const float *moved(int k, float *q);
 
     bool playing, rec;
@@ -193,6 +199,8 @@ struct Engine {
     void boot(); void block(); void drain(); void handle(const Cmd &);
     void sequence(); void fireStep(int, int64_t); void fire(int, float note, float vel, float gateBlocks, bool slide, const float *lock);
     void voice(int, float *, float *, float *, float *);
+    double seen;                        // le pas où commence ce bloc, en lecture ou non
+    void stammer(int k, float sway); float caught(Track &x, int k, int i, float y, float gain);
     int chordal, tonic;                 // la gamme des accords
     void spell(int k, bool tie); bool chord(int k, const float *p, plaits::Patch a, plaits::Modulations m, bool own, float *out, float *aux);
     bool rings(int k, int n) const { if (sent[k] == n) return true; for (const Extra &c : t[k].more) if (c.sent == n) return true; return false; }
@@ -246,6 +254,7 @@ void Engine::boot() {
         x.again = 0; x.held = -1; x.heldStep = -1; x.skip = -1; x.lfo[0] = x.lfo[1] = 0; x.turns[0] = x.turns[1] = 0;
         x.trim = x.chip = x.gain = x.sendD = x.sendR = x.drive = x.aux = x.cut = 0; x.panL = x.panR = 0.7f;
         x.lp = Svf(); x.hp = Svf();
+        x.crush = x.grain = x.stuck = x.caught = 0; x.loop = x.fresh = x.was = false; x.chop = 0; x.cell = -1; x.from = x.anchor = 0; x.turn = -1; x.size = x.size2 = 1; x.born = 0;
         for (int q = 0; q < TR_PATTERNS; q++) {
             len[q][k] = 16;
             for (auto &s : steps[q][k]) s = tr_step{0, 48, 100, 100, 1, 0, 4, 0, {-1, -1, -1, -1}};
@@ -260,7 +269,7 @@ void Engine::boot() {
     }
     std::fill(hold, hold + TR_HOLDS, false); roll = tape = tapeN = 0; rollAt = 0; rollStep = 6000; tapePos = 0; rollMix = tapeMix = sweep = thrown = 0;
     lent = passage = remain = cuts = 0; rolls = -1; openTo = openFor = 0; ending = false; rest = 0;
-    freePos = 0;
+    freePos = seen = 0;
     outNotes = outClock = false; outTick = 0; host = hostNext = 0; perFrame = 1; inc = 0;
     link = announce = others = false; shift = 0;
     std::memset(static_cast<void *>(&f), 0, sizeof f); f.spp = -1;
@@ -287,6 +296,7 @@ void Engine::fire(int k, float note, float vel, float gateBlocks, bool slide, co
     for (int i = 0; i < TR_LOCKS; i++) x.nextLock[i] = lock ? lock[i] : -1.f;
     if (!tie) x.low = 2;
     x.gate = true; x.gateLeft = gateBlocks < 0 ? -1 : std::max(4.f, gateBlocks) + (tie ? 0 : 2);
+    if (!playing && !tie && !arp[k].playing()) { x.born = freePos; x.cell = -1; }       // à l'arrêt, c'est la note jouée qui donne le temps
     spell(k, tie);
     hits[k].fetch_add(1, std::memory_order_relaxed);
 }
@@ -525,7 +535,7 @@ void Engine::sequence() {
     }
     inc = playing ? pull() : perBlock();
     if (!playing && lent && clock >= rest) lend(0);
-    if (!playing) { arps(freePos); ticks(freePos); freePos += inc; return; }
+    if (!playing) { arps(freePos); ticks(freePos); seen = freePos; freePos += inc; return; }
     for (;;) {
         double at = double(next) + ((next - start) & 1 ? g[TR_SWING] * 0.5 : 0);
         if (pos < at) break;
@@ -563,7 +573,7 @@ void Engine::sequence() {
     }
     arps(pos);
     ticks(pos);
-    pos += inc;
+    seen = pos; pos += inc;
 }
 
 /// Le swing de la grille, étendu à tout instant : un pas sur deux s'étire, le suivant se resserre.
@@ -846,12 +856,12 @@ void Engine::handle(const Cmd &c) {
         break;
     case MOTION: {
         float *v = path[c.a >> 3][c.a & 7][c.b]; v[c.c] = c.f;
-        uint32_t &m = moves[c.a >> 3][c.a & 7], bit = 1u << c.b;
+        uint64_t &m = moves[c.a >> 3][c.a & 7], bit = 1ull << c.b;
         m = std::any_of(v, v + TR_STEPS, [](float x) { return x > TR_NO_POINT / 2; }) ? m | bit : m & ~bit;
         break;
     }
     case MOTION_LENGTH: span[c.a >> 3][c.a & 7][c.b] = uint8_t(c.c); break;
-    case TOUCH: touched[c.a] = c.c ? touched[c.a] | 1u << c.b : touched[c.a] & ~(1u << c.b); break;
+    case TOUCH: touched[c.a] = c.c ? touched[c.a] | 1ull << c.b : touched[c.a] & ~(1ull << c.b); break;
     case CHORDAL: chordal = c.a; tonic = c.b; break;
     case SCALE: pitches = c.a; unscaled = c.b; break;
     case SONG_MOVED: songAt = c.a; songFrom = c.b; break;
@@ -871,7 +881,7 @@ void Engine::drain() {
 
 /// Les réglages de la piste en cet instant : ceux de la façade, ou ceux que le motif fait bouger.
 const float *Engine::moved(int k, float *q) {
-    uint32_t m = playing ? moves[pattern][k] & ~touched[k] : 0;
+    uint64_t m = playing ? moves[pattern][k] & ~touched[k] : 0;
     if (!m) return t[k].p;
     std::copy(t[k].p, t[k].p + TR_PARAMS, q);
     double at = std::max(0.0, pos - double(start));
@@ -936,6 +946,50 @@ bool Engine::chord(int k, const float *p, plaits::Patch a, plaits::Modulations m
     return many;
 }
 
+/// BÉGAYER, à chaque pas : faut-il attraper un morceau, en changer la taille, ou rendre la main ?
+/// Un nouveau morceau est pris à chaque temps, ou dès que le précédent s'avère muet. `sway` : ce qu'ajoutent les LFO.
+void Engine::stammer(int k, float sway) {
+    Track &x = t[k];
+    int64_t at = clock + kTakeLead;
+    if (playing != x.was) { x.was = playing; x.cell = -1; if (x.loop) { x.turn = at; x.chop = 0; } if (!playing) { x.born = freePos; return; } }
+    int64_t cell = int64_t(std::floor(playing ? seen : seen - x.born)), base = playing ? cell - start : cell;
+    if (cell == x.cell) return;
+    x.cell = cell;
+    // la valeur écrite pour ce pas, sans glisser vers la suivante
+    float v = x.p[TR_STUTTER];
+    if (playing && base >= 0 && moves[pattern][k] & ~touched[k] & 1ull << TR_STUTTER) { float w = path[pattern][k][TR_STUTTER][base % span[pattern][k][TR_STUTTER]]; if (w > TR_NO_POINT / 2) v = w; }
+    int want = std::max(0, std::min(TR_STUTTERS - 1, int(std::lround(v + sway * (TR_STUTTERS - 1)))));
+    if (!want) { if (x.loop) { x.turn = at; x.chop = 0; } return; }
+    double step = B / std::max(1e-9, inc > 0 ? inc : perBlock()), size = std::max(3.0 * kFade, std::min(kGrab / 5.0, step * tr_stutter_steps[want]));
+    double had = double(at - x.from);
+    bool grabs = !x.loop || (base % 4 + 4) % 4 == 0 || (had >= x.size - 2 * B && x.caught < 1e-3f) || (want != x.chop && size > had + 2 * B);
+    if (!grabs && want == x.chop) return;
+    x.turn = at; x.fresh = grabs; x.size2 = size; x.chop = want;
+}
+/// Un échantillon du bégaiement : `y` est le son en direct, gardé de côté au passage.
+float Engine::caught(Track &x, int k, int i, float y, float gain) {
+    const int M = kGrab - 1; int64_t now = clock + i;
+    float *b = grab[k];
+    if (now == x.turn) {
+        x.turn = -1; x.loop = x.chop != 0;
+        if (x.loop) { if (x.fresh) { x.from = now; x.caught = 0; } x.anchor = now; x.size = x.size2; }
+    }
+    b[now & M] = y;
+    float s = y;
+    if (x.loop) {
+        if (double(now - x.from) < x.size) x.caught = std::max(x.caught, std::fabs(y * gain));
+        int n = int(x.size), j = int(std::fmod(double(now - x.anchor), x.size));
+        s = b[(x.from + j) & M];
+        // la fin du morceau rejoint ce qui précède son début : la boucle ne claque pas
+        if (j > n - kFade) { float a = std::min(1.f, float(j - n + kFade) / kFade); s += (b[(x.from + j - n) & M] - s) * a; }
+    }
+    if (x.turn >= 0 && now >= x.turn - kFade && x.loop) {
+        float to = x.chop && !x.fresh ? b[(x.from + now - x.turn) & M] : y, a = float(now - x.turn + kFade + 1) / (kFade + 1);
+        s += (to - s) * a;
+    }
+    return s;
+}
+
 void Engine::voice(int k, float *l, float *r, float *dl, float *rv) {
     Track &x = t[k];
     float q[TR_PARAMS]; const float *p = moved(k, q);
@@ -981,8 +1035,9 @@ void Engine::voice(int k, float *l, float *r, float *dl, float *rv) {
         float w = tr_lfo(int(p[at[i][3]] + 0.5f), x.turns[i], x.lfo[i], k, i) * amt;
         int dest = std::max(0, std::min(TR_LFO_DESTS - 1, int(p[at[i][2]] + 0.5f)));
         if (dest == 5) swell *= 1 - 0.5f * amt + 0.5f * w;
-        else mod[dest] += dest == 3 ? w * std::fabs(amt) * 12 : dest == 4 ? w * 0.6f : dest == 6 ? w : w * 0.5f;
+        else mod[dest] += dest == 3 ? w * std::fabs(amt) * 12 : dest == 4 ? w * 0.6f : dest == 6 || dest == 8 ? w : w * 0.5f;
     }
+    stammer(k, mod[8]);
     auto val = [&](int i) { return x.lock[i] >= 0 ? x.lock[i] : p[i]; };
     auto unit = [](float v) { return std::max(0.f, std::min(1.f, v)); };
 
@@ -1018,6 +1073,18 @@ void Engine::voice(int k, float *l, float *r, float *dl, float *rv) {
     float yo[plaits::kMaxBlockSize], ya[plaits::kMaxBlockSize], n0 = x.norm;
     bool many = chord(k, p, a, m, enveloped(engine), yo, ya);
 
+    bool stammers = x.loop || x.turn >= 0;
+    float voiced = gain;
+    if (stammers) {                     // le morceau répété garde la force de la note qui l'a fait
+        const int G = kGrab / 8 - 1;
+        grabGain[k][(clock / B) & G] = gain;
+        if (x.loop && x.turn != clock) gain = grabGain[k][((x.from + int(std::fmod(double(clock - x.anchor), x.size))) / B) & G];
+        else if (x.turn == clock && x.chop && !x.fresh) gain = grabGain[k][(x.from / B) & G];
+    }
+    x.crush += (unit(p[TR_CRUSH] + mod[7]) - x.crush) * 0.1f;
+    bool crushes = x.crush > 0.003f; float keep = 1, levels = 1, blend = std::min(1.f, x.crush * 20), loud = 1.5f * std::max(0.05f, x.trim);
+    if (crushes) tr_crush(x.crush, &keep, &levels);
+
     float lv = p[TR_LEVEL], wantGain = quiet(k) ? 0 : lv * lv * 1.6f * gain;
     wantGain *= swell;
     float pan = std::max(-1.f, std::min(1.f, p[TR_PAN] + mod[6]));
@@ -1039,6 +1106,12 @@ void Engine::voice(int k, float *l, float *r, float *dl, float *rv) {
     for (int i = 0; i < B; i++) {
         float z = float(i + 1) / B, y = (f[i].out + (f[i].aux - f[i].out) * x.aux) / 32768.f;
         if (many) y = (y + (yo[i] + (ya[i] - yo[i]) * x.aux) / 32768.f) * (n0 + (x.norm - n0) * z);
+        if (stammers) y = caught(x, k, i, y, voiced);
+        if (crushes) {                  // des paliers serrés près de zéro, comme les vieux échantillonneurs : ce qui est faible garde son grain
+            x.grain += keep;
+            if (x.grain >= 1) { x.grain -= 1; float u = y * loud, c = std::round(std::log1p(40 * std::fabs(u)) / 3.7136f * levels) / levels; x.stuck = std::copysign(std::expm1(c * 3.7136f) / 40, u) / loud; }
+            y += (x.stuck - y) * blend;
+        }
         if (x.drive > 0.005f) { float h = std::tanh(y * pre) * post; y += (h - y) * std::min(1.f, x.drive * 8); }
         float lo, hi, u;
         x.lp.run(y, lo, u); x.hp.run(lo, u, hi);
@@ -1186,7 +1259,7 @@ bool tr_set_step(int p, int t, int s, tr_step v) {
     if (!in(p, TR_PATTERNS) || !in(t, TR_TRACKS) || !in(s, TR_STEPS)) return false;
     return uiQ.push({STEP, int16_t(p), int16_t(t), int16_t(s), 0, v});
 }
-static bool moving(int p) { return in(p, TR_PARAMS) && TR_MOVING >> p & 1; }
+static bool moving(int p) { return in(p, TR_PARAMS) && (unsigned long long)(TR_MOVING) >> p & 1; }
 bool tr_motion(int q, int t, int p, int i, float v) { return in(q, TR_PATTERNS) && in(t, TR_TRACKS) && moving(p) && in(i, TR_STEPS) && std::isfinite(v) && ui(MOTION, q << 3 | t, p, i, v); }
 bool tr_motion_length(int q, int t, int p, int n) { return in(q, TR_PATTERNS) && in(t, TR_TRACKS) && moving(p) && n >= 1 && n <= TR_STEPS && ui(MOTION_LENGTH, q << 3 | t, p, n); }
 bool tr_touch(int t, int p, bool on) { return in(t, TR_TRACKS) && moving(p) && ui(TOUCH, t, p, on); }
@@ -1237,6 +1310,7 @@ int tr_chord(int kind, int voicing, int p, int root, int note, int *out) {
     n = int(std::unique(out + 1, out + n) - out);           // au bout du clavier, deux notes ramenées d'une octave peuvent se rejoindre
     return int(std::remove(out + 1, out + n, note) - out);
 }
+void tr_crush(float a, float *keep, float *levels) { *keep = std::pow(2.f, -5 * a); *levels = std::pow(2.f, 9.5f - 7.5f * a); }
 int tr_snap(int p, int n) {
     if (!(p & 4095)) return n;
     for (int d = 0; d < 12; d++) for (int m : {n - d, n + d}) if (m >= 0 && m < 128 && p >> m % 12 & 1) return m;

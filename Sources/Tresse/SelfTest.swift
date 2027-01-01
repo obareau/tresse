@@ -399,7 +399,7 @@ enum SelfTest {
             }
             func line(_ p: Int, _ n: Int, _ f: (Int) -> Float) { _ = tr_motion_length(0, 0, Int32(p), Int32(n)); for i in 0..<n { _ = tr_motion(0, 0, Int32(p), Int32(i), f(i)) } }
             func loud(_ v: [Float], _ a: Double, _ b: Double) -> Float { rms(v[Int(a * 96_000)..<Int(b * 96_000)]) }
-            check((0..<Int(TR_PARAMS)).allSatisfy { tr_motion(0, 0, Int32($0), 0, Motion.none) == P.moves.contains($0) }, "dix-huit réglages peuvent bouger, les mêmes pour l'écran et le moteur")
+            check((0..<Int(TR_PARAMS)).allSatisfy { tr_motion(0, 0, Int32($0), 0, Motion.none) == P.moves.contains($0) }, "vingt réglages peuvent bouger, les mêmes pour l'écran et le moteur")
             let flat = play(4) {}
             check(play(4) { line(P.filter, 64) { _ in 0.5 }; line(P.filter, 64) { _ in Motion.none } } == flat, "un mouvement effacé ne laisse rien : le son est le même au bit près")
             let up = play(4) { line(P.level, 64) { Float($0) / 63 } }
@@ -410,13 +410,51 @@ enum SelfTest {
             check(abs(loud(hole, 1.2, 1.8) / loud(flat, 1.2, 1.8) - 1) < 0.05 && loud(hole, 0.2, 0.8) < 0.7 * loud(flat, 0.2, 0.8), "sans point, le bouton garde la main")
             let held = play(2) { line(P.filter, 32) { _ in -0.8 }; _ = tr_touch(0, Int32(P.filter), true) }; check(abs(loud(held, 0.2, 1.8) / loud(flat, 0.2, 1.8) - 1) < 0.05, "un bouton tenu passe avant son mouvement")
             _ = tr_touch(0, Int32(P.filter), false); let freed = render(1).0; check(loud(freed, 0.1, 0.5) < 0.7 * loud(flat, 0.2, 0.8), "lâché, le mouvement reprend")
-            let wild = play(4) { for (n, p) in P.moves.enumerated() where p != P.level { let k = P.all[p]; line(p, 64) { ($0 * 7 + n) % 5 < 2 ? k.low : k.high } } }; check(wild.allSatisfy(\.isFinite) && peak(wild[...]) <= 0.96, "dix-sept réglages secoués d'un bout à l'autre : rien ne s'emballe")
+            let wild = play(4) { for (n, p) in P.moves.enumerated() where p != P.level { let k = P.all[p]; line(p, 64) { ($0 * 7 + n) % 5 < 2 ? k.low : k.high } } }; check(wild.allSatisfy(\.isFinite) && peak(wild[...]) <= 0.96, "dix-neuf réglages secoués d'un bout à l'autre : rien ne s'emballe")
             // la ligne dessinée est celle qu'on entend
             var m = Motion(length: 16); m.points[0] = 0; m.points[1] = 1; check(m.at(0.5, 0.2) == 0.5 && abs(m.at(1.5, 0.2) - 0.6) < 1e-5 && m.at(8, 0.2) == 0.2 && abs(m.at(15.5, 0.2) - 0.1) < 1e-5 && m.at(16.5, 0.2) == 0.5, "une droite d'un point au suivant, et le retour au bouton")
             // le fichier
             var p = Project(); p.patterns[3].lanes[2].motion = [P.filter: { var x = Motion(length: 32); x.points[5] = -0.25; x.points[31] = 1; return x }(), P.lfo2Amt: { var x = Motion(); x.points[0] = 0.5; return x }()]
             check((try? Project(data: p.encoded())) == p, "gardés dans le fichier"); check(!String(data: (try? Factory.project.encoded()) ?? Data(), encoding: .utf8)!.contains("mouvements"), "un projet sans mouvement s'écrit comme avant")
             p = Project(); p.patterns[0].lanes[0].steps[0] = Step(on: true); p.patterns[0].lanes[0].steps[0].len = 238; check((try? Project(data: p.encoded())) == p, "une note de trente pas garde sa durée")
+        }
+        print("— la casse")
+        do {
+            // à 120 BPM, un pas dure 6000 échantillons, un temps 24 000
+            func play(_ bars: Int, _ sound: [Int: Float] = [:], at: [Int32] = [0], len: UInt8 = 4, _ prepare: () -> Void = {}) -> [Float] {
+                tr_boot(); set(0, [P.engine: 8, P.timbre: 0.5, P.morph: 0.5, P.decay: 0.2, P.level: 0.4, P.filter: 0, P.pan: 0]); set(0, sound)
+                for i in at { _ = tr_set_step(0, 0, i, tr_step(on: 1, note: 60, vel: 110, prob: 100, ratchet: 1, slide: 0, len: len, spare: 0, lock: (-1, -1, -1, -1))) }
+                prepare(); _ = render(0.1); _ = tr_play(true); _ = render(60.0 / 48_000); return render(Double(bars) * 2).0
+            }
+            func step(_ v: [Float], _ i: Int) -> Float { rms(v[(i * 6000)..<(i * 6000 + 6000)]) }
+            func jump(_ v: [Float]) -> Float { zip(v, v.dropFirst()).map { abs($0 - $1) }.max()! }
+            let dry = play(1)
+            check(play(1) { set(0, [P.crush: 0.7, P.stutter: 4]); set(0, [P.crush: 0, P.stutter: 0]) } == dry, "à zéro, le son est le même au bit près")
+            let one = play(1, [P.stutter: 2]); check((1..<4).allSatisfy { abs(step(one, $0) / step(one, 0) - 1) < 0.1 } && step(dry, 2) < 0.2 * step(dry, 0), "BÉGAYER 1/16 : le coup revient à chaque pas du temps")
+            check(step(one, 5) < 0.05 * step(one, 0) && one[0..<5900] == dry[0..<5900], "l'attaque est intacte, et le temps suivant reprend un morceau neuf")
+            for (k, n) in [(3, 4000), (4, 3000), (5, 2000), (6, 1500), (7, 750)] {
+                let v = play(1, [P.stutter: Float(k), P.hold: 1, P.decay: 0.8], len: 32), d = rms(zip(v[n..<(20_000 - n)], v[(2 * n)..<20_000]).map { $0 - $1 }[...]) / rms(v[n..<20_000]); check(d < 0.02, "\(Say.stutters[k]) : le même morceau toutes les \(n * 1000 / 48_000) ms \(String(format: "(écart %.3f)", d))")
+            }
+            let late = play(1, [P.stutter: 4], at: [2]); check(step(late, 0) < 1e-4 && step(late, 2) > 0.01, "une note après le temps s'entend aussi")
+            let end = play(1, at: [0, 4, 8, 12]) { for (i, k) in [(12, 2), (13, 4), (14, 6), (15, 7)] as [(Int32, Float)] { _ = tr_motion(0, 0, Int32(P.stutter), i, k) } }, plain = play(1, at: [0, 4, 8, 12])
+            check(end[0..<71_900] == plain[0..<71_900] && end[72_000..<78_000 - 60] != end[78_000..<84_000 - 60] && step(end, 15) > 0.5 * step(end, 12), "un mouvement le lance sur un seul temps, de plus en plus serré, sans toucher au reste")
+            let sine: [Int: Float] = [P.engine: 10, P.hold: 1, P.harm: 0, P.timbre: 0, P.morph: 0.5, P.decay: 0.9], calm = play(1, sine, len: 120)
+            for k in 1..<8 { let v = play(1, sine.merging([P.stutter: Float(k)]) { $1 }, len: 120); check(jump(Array(v[5000...])) < 2.5 * jump(Array(calm[5000...])), "\(Say.stutters[k]) ne claque pas \(String(format: "(%.4f contre %.4f)", jump(Array(v[5000...])), jump(Array(calm[5000...]))))") }
+            for k in 1..<8 { let v = play(1, [P.stutter: Float(k)], at: [0, 3, 6, 8, 11, 14]); check(peak(v[...]) < 1.3 * peak(play(1, at: [0, 3, 6, 8, 11, 14])[...]), "\(Say.stutters[k]) ne monte pas le niveau") }
+            _ = play(1, [P.stutter: 7, P.hold: 1, P.decay: 0.3], len: 120); _ = tr_play(false); _ = render(3); check(rms(render(1).0[...]) < 1e-3, "STOP : il se tait")
+            tr_boot(); set(0, [P.engine: 8, P.decay: 0.2, P.stutter: 2]); _ = render(0.33); _ = tr_note(0, 60, 110); let free = render(0.5).0; _ = tr_note(0, 60, 0); check(rms(free[18_100..<23_900]) > 0.7 * rms(free[100..<5900]), "à l'arrêt, le clavier bégaie aussi, depuis la note jouée")
+            _ = tr_set_global(Int32(G.tempo), 30); _ = tr_play(true); _ = render(5); _ = tr_set_global(Int32(G.tempo), 300); let fast = render(3).0; check(fast.allSatisfy(\.isFinite) && peak(fast[...]) <= 0.96, "de 30 à 300 BPM, rien ne s'emballe")
+            // BROYER
+            func values(_ v: [Float]) -> Int { Set(v).count }
+            let sharp = play(1, sine.merging([P.crush: 1]) { $1 }, len: 120), soft = play(1, sine.merging([P.crush: 0.25]) { $1 }, len: 120)
+            func still(_ v: [Float]) -> Float { Float(zip(v[24_000..<72_000], v[24_001..<72_001]).filter { $0 == $1 }.count) / 48_000 }
+            func drift(_ v: [Float]) -> Float { let a = Array(v[24_000..<72_000]), b = Array(calm[24_000..<72_000]); return rms(zip(a, b).map { $0 - $1 }[...]) / rms(b[...]) }
+            check(drift(soft) > 0.02 && drift(soft) < 0.25 && drift(sharp) > 0.3, String(format: "BROYER : du grain au quart de course, la bouillie au bout (%.2f, %.2f)", drift(soft), drift(sharp)))
+            var mute: [String] = []
+            for e in 0..<24 { for c in [0.3, 0.6, 1] as [Float] { let v = play(1, [P.engine: Float(e), P.decay: 0.6, P.crush: c], len: 16), w = play(1, [P.engine: Float(e), P.decay: 0.6], len: 16), g = 20 * log10(rms(v[...]) / rms(w[...])); if !(abs(g) < 5) || !v.allSatisfy(\.isFinite) { mute.append(String(format: "%@ à %.1f : %+.1f dB", EngineInfo.all[e].short, c, g)) } } }
+            check(mute.isEmpty, "24 oscillateurs broyés : ni muets ni plus forts " + mute.joined(separator: ", "))
+            _ = play(1, [P.crush: 1]); _ = tr_play(false); _ = render(3); check(rms(render(0.5).0[...]) < 1e-4, "broyé, le silence reste du silence")
+            var p = Project(); p.sounds[2][P.crush] = 0.4; p.sounds[2][P.stutter] = 5; p.sounds[2][P.lfoDest] = 8; check((try? Project(data: p.encoded())) == p, "gardés dans le fichier")
         }
         print("— les passages")
         do {
@@ -573,9 +611,10 @@ enum SelfTest {
         m.ports = ("toutes", "Sortie du Mac", "interne")
         if motifs { m.tick(); m.toggleMotifs(); if CommandLine.arguments.contains("--tiens") { try? Motifs.keep("MON MOTIF 1", store.project, 2); try? Motifs.keep("MA PISTE 1", store.project, 2, track: 4); m.track(4); m.braid.family = Motifs.families.count }; if CommandLine.arguments.contains("--partie") { m.track(5); m.braid.family = 6 }; if CommandLine.arguments.contains("--voix") { m.track(7); m.braid.family = Motifs.families.firstIndex { $0.name == "VOIX" }! }; if m.track == 7 { for _ in 0..<19 { m.nextMotif(1) } } else { m.nextMotif(1) } }
         if sounds { m.track(4); m.toggleSounds(); m.nextSound(1) }
+        if motifs, CommandLine.arguments.contains("--casses") { m.braid.family = Motifs.families.count - 1; m.loadMotif(Motifs.broken[14]); m.track(4); m.tick() }
         if arp { m.track(5); m.toggleArpPanel(); store.edit { $0.arps[5][A.on] = 1; $0.arps[5][A.order] = 2; $0.arps[5][A.chord] = 8; if CommandLine.arguments.contains("--transpose") { $0.arps[5][A.mode] = 1; $0.arps[5].load("École de Berlin/" + arpLibrary[3].motifs[1].name) } }; _ = tr_note(5, 57, 100); _ = render(0.4) }
         if motifs, CommandLine.arguments.contains("--fin") { m.braid.family = 0; m.braid.reveal(Motifs.families[0].motifs.count - 1) }
-        if motifs, CommandLine.arguments.contains("--vivants") { m.braid.family = Motifs.families.count - 1; m.loadMotif(Motifs.living[11]); m.track(6); m.tick() }
+        if motifs, CommandLine.arguments.contains("--vivants") { m.braid.family = Motifs.families.count - 2; m.loadMotif(Motifs.living[11]); m.track(6); m.tick() }
         if sounds, let i = CommandLine.arguments.firstIndex(of: "--famille"), let f = Int(CommandLine.arguments[i + 1]) { m.braid.family = f; m.braid.reveal(Presets.families[f].presets.count - 1) }
         if CommandLine.arguments.contains("--accords") {
             store.edit { $0.sounds[4][P.engine] = 1; $0.sounds[4][P.chord] = 2; $0.sounds[4][P.hold] = 1; $0.scale = Scale(on: false, root: 9, mode: 1); for q in 0..<4 { $0.patterns[q].lanes[4] = Lane(); for (i, n) in [57, 53, 60, 55].enumerated() { var x = Step(on: true, note: n); x.len = 16; $0.patterns[q].lanes[4].steps[i * 4] = x } } }
@@ -801,12 +840,21 @@ enum SelfTest {
             // les ensembles vivants
             do {
                 let was = store.project; if m.braid.browsing { key(53) }; store.edit { $0.scale = Scale() }; click(.pattern(0)); go(); store.undo.removeAllActions(); let before = store.project
-                click(.motifs); let f = Motifs.families.count - 1; m.braid.family = f; m.braid.withKit = true; m.braid.tap(m.braid.cell(0)); go(); let s = Motifs.living[0], q = m.braid.family
+                click(.motifs); let f = Motifs.families.count - 2; m.braid.family = f; m.braid.withKit = true; m.braid.tap(m.braid.cell(0)); go(); let s = Motifs.living[0], q = m.braid.family
                 check(q == f && store.project.sounds[6][P.chord] == s.kit![6].sound[P.chord] && lane(6).motion == s.parts[6]!.lane.motion && store.project.scale == Scale(on: false, root: 9, mode: 4), "VIVANTS : un clic amène accords, mouvements et la gamme des accords, sans allumer GAMME")
                 store.undo.undo(); check(store.project == before, "⌘Z rend tout"); let mine = Scale(on: true, root: 2, mode: 0)
                 store.edit { $0.scale = mine }; m.braid.tap(m.braid.cell(1)); check(store.project.scale == mine, "GAMME en marche : la tienne reste")
                 store.edit { $0.sounds = before.sounds }; m.braid.withKit = false; m.braid.tap(m.braid.cell(3)); check(store.project.sounds == before.sounds && !lane(6).motion.isEmpty && lane(6).motion[P.timbre] == nil && lane(6).motion[P.filter] != nil, "NOTES SEULES : tes sons restent, le filtre bouge, TIMBRE non")
-                m.braid.withKit = true; click(.motifs); store.edit { $0 = was }; m.track(0); go()
+                // les ensembles cassés, et leurs deux boutons
+                store.edit { $0.patterns = before.patterns }; m.braid.family = f + 1; m.braid.withKit = true; m.braid.tap(m.braid.cell(0)); check(store.project.sounds[2][P.crush] == 0.4 && lane(6).motion[P.crush] != nil, "CASSÉS : un clic amène les sons broyés")
+                store.edit { $0.sounds = before.sounds }; m.braid.withKit = false; m.braid.tap(m.braid.cell(6)); check(store.project.sounds == before.sounds && lane(6).motion[P.stutter] != nil, "NOTES SEULES : tes sons bégaient")
+                m.braid.withKit = true; click(.motifs); store.edit { $0 = was; $0.patterns[0].lanes[6].motion = [:]; $0.sounds[6][P.crush] = 0; $0.sounds[6][P.stutter] = 0 }; m.track(6); go()
+                for (p, top) in [(P.crush, Float(0.15)), (P.stutter, 1)] {
+                    let b = Face.box[.dial(.param(p))]!, c = CGPoint(x: b.midX, y: b.midY); check(Face.hit(c) == .dial(.param(p)) && !b.intersects(Face.broken), "\(P.all[p].name) répond à sa place")
+                    m.turnParam(6, p, top); let v = store.project.sounds[6][p]; check(v == top, "il tourne")
+                }
+                let mv = m.braid.moves; mv.param = P.stutter; let a = MovesPanel.area; mv.down(CGPoint(x: a.minX + 3, y: a.midY + 7), erase: false); mv.up(); let o = lane(6).motion[P.stutter]?.points[0] ?? -1; check(o >= 1 && o == o.rounded(), "dessiné, BÉGAYER va de cran en cran (\(o))")
+                store.edit { $0 = was }; m.track(0); go()
             }
             // les accords
             do {
@@ -1153,7 +1201,7 @@ enum SelfTest {
         do {
             var deaf: [String] = [], dull: [String] = [], off: [String] = []
             let random: Set<Int> = [15, 16, 17, 18, 19, 20, 22, 23]                 // leur hasard change à chaque écoute : rien à comparer
-            for s in Motifs.living {
+            for s in Motifs.living + Motifs.broken {
                 func solo(_ t: Int, still: Bool = false) -> [Float] {
                     tr_boot(); let st = Store(), m = Machine(store: st); _ = render(0.05); m.tick(); m.toggleMotifs(); m.loadMotif(s)
                     st.edit { for i in 0..<trackCount where i != t { $0.patterns[0].lanes[i] = Lane() }; if still { $0.patterns[0].lanes[t].motion = [:] } }; m.tick(); _ = tr_play(true); let v = render(64 * 15 / Double(s.tempo)); return zip(v.0, v.1).map { $0 + $1 }
@@ -1170,6 +1218,7 @@ enum SelfTest {
             }
             let moving = Motifs.living.allSatisfy { $0.parts.contains { !($0?.lane.motion.isEmpty ?? true) } }, chords = Motifs.living.allSatisfy { $0.kit!.contains { $0.sound[P.chord] > 0 } }
             check(moving && Motifs.living.filter { $0.kit!.contains { $0.sound[P.chord] > 0 } }.count >= Motifs.living.count - 1, "\(Motifs.living.count) ensembles : des mouvements dans tous, des accords \(chords ? "aussi" : "dans tous sauf un")")
+            check(Motifs.broken.allSatisfy { s in (0..<trackCount).contains { t in [P.crush, P.stutter].contains { s.parts[t]?.lane.motion[$0] != nil || s.kit![t].sound[$0] > 0 } || P.lfos.contains { s.kit![t].sound[$0.amt] > 0 && s.kit![t].sound[$0.dest] > 6 } } }, "\(Motifs.broken.count) ensembles cassés : BROYER ou BÉGAYER dans tous")
             check(deaf.isEmpty, "chaque piste qui bouge s'entend bouger \(deaf.joined(separator: ", "))"); check(dull.isEmpty, "aucune piste inaudible \(dull.joined(separator: ", "))"); check(off.isEmpty, "chaque accord est dans sa gamme \(Set(off).sorted().joined(separator: ", "))")
         }
         print("— les variations")

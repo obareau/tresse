@@ -15,7 +15,7 @@ final class LfoPanel {
         switch s {
         case .curve(let l): return CGRect(x: 12, y: top(l), width: 348, height: 99)
         case .shape(let l, let i): return CGRect(x: x + CGFloat(i) * 47.6, y: top(l), width: 45.5, height: 27)
-        case .dest(let l, let i): return CGRect(x: x + CGFloat(i) * 47.6, y: top(l) + 31, width: 45.5, height: 19)
+        case .dest(let l, let i): return CGRect(x: x + CGFloat(i) * 37, y: top(l) + 31, width: 35, height: 19)
         case .rate(let l, let i): return CGRect(x: x + 24 + CGFloat(i) * 23.8, y: top(l) + 54, width: 22.2, height: 19)
         case .force(let l): return CGRect(x: x, y: top(l) + 78, width: 332, height: 20)
         }
@@ -50,6 +50,8 @@ final class LfoPanel {
         case 3: to = 0.5 + x * amt / 2
         case 4: to = (v[P.filter] + x * 0.6 + 1) / 2
         case 5: to = v[P.level] * (1 - amt / 2 + x / 2)
+        case 7: to = v[P.crush] + x / 2
+        case 8: to = v[P.stutter] / P.all[P.stutter].high + x
         default: to = (v[P.pan] + x + 1) / 2
         }
         return max(0, min(1, to))
@@ -63,7 +65,8 @@ final class LfoPanel {
         case 2: return Say.param(P.harm, y, engine: e)
         case 3: return String(format: "%+.1f", (y - 0.5) * 24)
         case 4: return Say.param(P.filter, y * 2 - 1, engine: e)
-        case 5: return name + " " + Say.percent(y)
+        case 5, 7: return name + " " + Say.percent(y)
+        case 8: return name + " " + Say.param(P.stutter, y * P.all[P.stutter].high, engine: e)
         default: return "PAN " + Say.param(P.pan, y * 2 - 1, engine: e)
         }
     }
@@ -75,7 +78,7 @@ final class LfoPanel {
         case .shape(_, let i): return Say.lfoShapes[i] + " : " + ["va et vient, tout en rondeur", "va et vient, tout droit", "monte, puis retombe d'un coup", "saute en haut, puis descend", "deux positions, moitié-moitié",
                                                                   "une position au hasard à chaque tour ; la même suite à chaque PLAY", "glisse d'un hasard à l'autre ; la même suite à chaque PLAY"][i]
         case .rate(_, let i): return "Un tour en \(i < 5 ? "\(16 >> i) mesure\(i < 4 ? "s" : "")" : Say.lfoRates[i] + " de ronde") · chaque PLAY repart du début"
-        case .dest(_, let i): return "Fait bouger " + ["TIMBRE", "MORPH" + (Int(v[P.engine]) == Speech.engine ? " : la voyelle, ou le mot" : ""), "HARMONICS", "la hauteur, jusqu'à une octave de chaque côté", "le filtre", "le niveau, vers le bas", "la place dans la stéréo"][i]
+        case .dest(_, let i): return "Fait bouger " + ["TIMBRE", "MORPH" + (Int(v[P.engine]) == Speech.engine ? " : la voyelle, ou le mot" : ""), "HARMONICS", "la hauteur, jusqu'à une octave de chaque côté", "le filtre", "le niveau, vers le bas", "la place dans la stéréo", "BROYER", "BÉGAYER, pas après pas"][i]
         case nil: return "Deux LFO qui visent la même chose s'ajoutent · les réglages de la façade restent le centre du balayage"
         }
     }
@@ -98,7 +101,7 @@ final class LfoPanel {
             }
             p.lineWidth = 1.6; p.lineJoinStyle = .round; (on ? Ink.black : Ink.orange).setStroke(); p.stroke()
         }
-        for i in 0..<Self.dests { let b = fill(.dest(l, i), i == dest); Ink.center(Ink.text(Say.dests[i], 8.5, i == dest ? Ink.black : ink, bold: true), b.midX, b.midY) }
+        for i in 0..<Self.dests { let b = fill(.dest(l, i), i == dest); Ink.center(Ink.text(Say.dests[i], 7.5, i == dest ? Ink.black : ink, bold: true), b.midX, b.midY) }
         for i in 0..<Self.rates { let b = fill(.rate(l, i), i == rate); Ink.center(Ink.text(i < 5 ? "\(16 >> i)" : Say.lfoRates[i], i < 5 ? 9.5 : 7.5, i == rate ? Ink.black : ink, bold: true), b.midX, b.midY) }
         Ink.text("MES", 8.5, soft, bold: true).draw(at: CGPoint(x: 373, y: Self.box(.rate(l, 0)).midY - 6))
         let f = Self.box(.force(l)), b = Self.bar(l), x = b.minX + b.width * CGFloat(amt)

@@ -2,16 +2,17 @@ import Foundation
 
 /// Les ensembles vivants : des accords bâtis dans la gamme, et des boutons qui bougent tout seuls.
 extension Motifs {
-    /// La ligne que suit un bouton : des points reliés, des paliers, ou une vague qui part du bas.
-    private enum Shape { case line([Float]), steps([Float]), wave(Float, Float, Float) }
-    private struct Move { let t: Int, p: Int, n: Int, shape: Shape }
-    private static func go(_ t: Int, _ p: Int, _ n: Int, _ s: Shape) -> Move { Move(t: t - 1, p: p, n: n, shape: s) }
-    private static func drawn(_ m: Move) -> Motion {
+    /// La ligne que suit un bouton : des points reliés, des paliers, une vague qui part du bas, ou zéro partout sauf à ces pas.
+    enum Shape { case line([Float]), steps([Float]), wave(Float, Float, Float), at([Int: Float]) }
+    struct Move { let t: Int, p: Int, n: Int, shape: Shape }
+    static func go(_ t: Int, _ p: Int, _ n: Int, _ s: Shape) -> Move { Move(t: t - 1, p: p, n: n, shape: s) }
+    static func drawn(_ m: Move) -> Motion {
         var o = Motion(length: m.n); let k = P.all[m.p]
         for i in 0..<m.n {
             let x = Float(i) / Float(max(1, m.n - 1)); var v: Float
             switch m.shape {
             case .line(let a): let at = x * Float(a.count - 1), j = min(a.count - 2, Int(at)); v = a[j] + (a[j + 1] - a[j]) * (at - Float(j))
+            case .at(let a): v = a[i] ?? 0
             case .steps(let a): v = a[i * a.count / m.n]
             case .wave(let low, let high, let turns): v = low + (high - low) * (0.5 - 0.5 * cos(2 * .pi * turns * Float(i) / Float(m.n)))
             }
@@ -22,7 +23,7 @@ extension Motifs {
     }
     /// Comme `set`, avec en plus des notes écrites sur place : « =A2!+31 F2+31 », où +n tient la note n pas de plus (ou le silence).
     /// `lift` : des décibels de plus pour les pistes à accords. `chords` : piste → forme, disposition, égrené. `tune` : des réglages changés dans le son d'une piste. Pistes de 1 à 8.
-    private static func live(_ name: String, _ tempo: Float, _ swing: Float, _ mode: Int, _ k: String, _ s: String, chords: [Int: (Int, Int, Float)] = [:], tune: [Int: [Int: Float]] = [:], _ moves: [Move], _ loud: Float = 1, lift: Float = 0) -> Motif {
+    static func live(_ name: String, _ tempo: Float, _ swing: Float, _ mode: Int, _ k: String, _ s: String, chords: [Int: (Int, Int, Float)] = [:], tune: [Int: [Int: Float]] = [:], _ moves: [Move], _ loud: Float = 1, lift: Float = 0) -> Motif {
         let w = s.split(separator: "|").map { $0.trimmingCharacters(in: .whitespaces) }
         let plain = w.map { $0.hasPrefix("=") ? "." : $0 }.joined(separator: " | ")
         var m = set(name, tempo, swing, k, plain, loud)
@@ -47,9 +48,9 @@ extension Motifs {
         return m
     }
 
-    private static let TRI = 1, SEPT = 2, NEUF = 3, SIX = 4, SUS2 = 5, SUS4 = 6, QUINTE = 7, OCT = 8, QUARTES = 9, GRAPPE = 10
-    private static let SERRE = 0, RENV1 = 1, RENV2 = 2, OUVERT = 3, PRES = 4
-    private static let MINEUR = 1, HARMO = 2, DORIEN = 3, PHRYGIEN = 4
+    static let TRI = 1, SEPT = 2, NEUF = 3, SIX = 4, SUS2 = 5, SUS4 = 6, QUINTE = 7, OCT = 8, QUARTES = 9, GRAPPE = 10
+    static let SERRE = 0, RENV1 = 1, RENV2 = 2, OUVERT = 3, PRES = 4
+    static let MINEUR = 1, HARMO = 2, DORIEN = 3, PHRYGIEN = 4
 
     static let living: [Motif] = [
         // dark ambient

@@ -23,7 +23,7 @@ enum Presets {
     private static func ac(_ i: Int) -> Float { (Float(i) + 0.5) / 11 }
     private static func dx(_ i: Int) -> Float { (Float(i) + 0.5) / 32 / 1.02 }
     private static let HT = P.fmAmt, TI = P.timbreAmt, MO = P.morphAmt, AUX = P.aux, FI = P.filter, DR = P.drive, EC = P.delay, RV = P.reverb, HO = P.hold, GL = P.glide,
-                       LR = P.lfoRate, LA = P.lfoAmt, LD = P.lfoDest, LS = P.lfoShape, R2 = P.lfo2Rate, A2 = P.lfo2Amt, D2 = P.lfo2Dest, S2 = P.lfo2Shape
+                       LR = P.lfoRate, LA = P.lfoAmt, LD = P.lfoDest, LS = P.lfoShape, R2 = P.lfo2Rate, A2 = P.lfo2Amt, D2 = P.lfo2Dest, S2 = P.lfo2Shape, CR = P.crush, BG = P.stutter
 
     static let families: [Family] = [
         Family(name: "KICKS", presets: [
@@ -189,6 +189,14 @@ enum Presets {
             p("RADIO MORTE", 17, 69, 0.5, 0.6, 0.7, 0.9, 0.5, [HO: 1, DR: 0.4, FI: 0.25, LR: 4, LA: 0.8, LD: 2, LS: 5, A2: 0.5, R2: 7, D2: 5, S2: 5]),
             p("DONNÉES PERDUES", 10, 69, 0.5, 0.5, 0.7, 0.5, 0.6, [HO: 1, LR: 9, LA: 1, LD: 2, LS: 5, A2: 0.9, R2: 8, D2: 5, S2: 5]),
             p("SIGNAL PERDU", 12, 69, 0.5, 0.4, 0.3, 0.8, 0.4, [HO: 1, RV: 0.7, EC: 0.5, LR: 8, LA: 0.9, LD: 0, LS: 5, A2: 0.9, R2: 2, D2: 6, S2: 6]),
+        ]),
+        // ce que font BROYER (CR) et BÉGAYER (BG)
+        Family(name: "CASSE", presets: [
+            p("SAMPLER USÉ", 2, 45, dx(10), 0.5, 0.5, 0.5, 0.5, [CR: 0.35]), p("JEU VIDÉO", 7, 57, 0.3, 0.5, 0.5, 0.35, 0.5, [CR: 0.45]), p("BASSE PIXEL", 10, 33, 0.3, 0.6, 0.3, 0.5, 0.6, [CR: 0.65, DR: 0.2]), p("ÉCRAN GELÉ", 13, 57, 0.4, 0.4, 0.5, 0.8, 0.5, [HO: 1, CR: 0.6, RV: 0.3]),
+            p("ROULEAU", 8, 45, 0.4, 0.5, 0.5, 0.4, 0.5, [BG: 2, RV: 0.2]), p("MITRAILLEUSE", 9, 33, 0.3, 0.6, 0.5, 0.3, 0.6, [BG: 4, DR: 0.5]), p("TRIOLETS FOUS", 10, 57, 0.3, 0.4, 0.5, 0.4, 0.5, [BG: 3, EC: 0.3]), p("BOURDON NUMÉRIQUE", 8, 33, 0.6, 0.5, 0.5, 0.6, 0.5, [HO: 1, BG: 7]),
+            p("MODEM", 10, 69, 0.6, 0.7, 0.6, 0.5, 0.7, [HO: 1, CR: 0.7, LR: 9, LA: 1, LD: 2, LS: 5]), p("ROBOT EN PANNE", 15, 45, 0.18, 0.5, 0.4, 0.5, 0.6, [CR: 0.5, BG: 4]), p("VOIX DE FER", 15, 45, 0.889, 0.5, 0.25, 0.5, 0.5, [CR: 0.75]), p("MOT COINCÉ", 15, 45, 0.788, 0.5, 0.4, 0.5, 0.5, [BG: 2, EC: 0.25]),
+            p("CD QUI SAUTE", 14, 57, ac(3), 0.4, 0.3, 0.8, 0.5, [HO: 1, LR: 6, LA: 0.8, LD: 8, LS: 5, RV: 0.3]), p("NAPPE RONGÉE", 6, 45, ac(3), 0.3, 0.3, 0.9, 0.4, [HO: 1, RV: 0.6, LR: 1, LA: 0.9, LD: 7]), p("ORGUE CASSÉ", 12, 45, 0.3, 0.4, 0.4, 0.8, 0.5, [HO: 1, CR: 0.55, DR: 0.3]), p("BITS AU HASARD", 8, 45, 0.5, 0.6, 0.5, 0.5, 0.6, [HO: 1, LR: 8, LA: 1, LD: 7, LS: 5, A2: 0.7, R2: 6, D2: 8, S2: 5]),
+            p("SCIE ROUILLÉE", 8, 45, 0.55, 0.9, 0.9, 0.6, 0.6, [HO: 1, CR: 0.8, DR: 0.4, FI: -0.1]), p("TRANSISTOR", 9, 57, 0.4, 0.5, 0.4, 0.5, 0.5, [CR: 0.6, FI: 0.35, DR: 0.3]), p("CLOCHE EN MORCEAUX", 20, 69, 0.5, 0.4, 0.6, 0.6, 0.5, [CR: 0.5, BG: 5, RV: 0.4]), p("FIN DE TRANSMISSION", 17, 57, 0.5, 0.6, 0.7, 0.9, 0.5, [HO: 1, CR: 0.7, LR: 4, LA: 0.8, LD: 8, LS: 5, RV: 0.4]),
         ]),
     ]
     /// Ce que visent les niveaux d'une famille : une crête pour ce qui frappe, un corps pour ce qui dure.

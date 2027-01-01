@@ -14,6 +14,8 @@ enum Face {
     static let screen = CGRect(x: 40, y: 84, width: 716, height: 270)
     static let grid = CGRect(x: 26, y: 372, width: 1112, height: 352), mix = CGRect(x: 1152, y: 372, width: 182, height: 352)
     static let stepTray = CGRect(x: 26, y: 738, width: 282, height: 94), piano = CGRect(x: 322, y: 738, width: 500, height: 94), holds = CGRect(x: 836, y: 738, width: 186, height: 94), master = CGRect(x: 1036, y: 738, width: 298, height: 94)
+    /// Ce que CASSE fait au son, à côté de ses deux boutons.
+    static let broken = CGRect(x: 1273, y: 486, width: 56, height: 44)
     static let vu = CGRect(x: 1263, y: 754, width: 60, height: 62)
     static let whites = 15, keyCount = 25                         // deux octaves, d'un do à l'autre
     static let blackIn: Set<Int> = [1, 3, 6, 8, 10]
@@ -27,8 +29,8 @@ enum Face {
         for (i, p) in [P.fmAmt, P.timbreAmt, P.morphAmt].enumerated() { d.append((.param(p), CGPoint(x: 828 + CGFloat(i) * 106, y: 327), 17)) }
         for (i, p) in [P.decay, P.color, P.tune].enumerated() { d.append((.param(p), CGPoint(x: 1142 + CGFloat(i) * 74, y: 238), 22)) }
         for (i, p) in [P.aux, P.glide, P.hold].enumerated() { d.append((.param(p), CGPoint(x: 1142 + CGFloat(i) * 74, y: 327), 17)) }
-        for (i, p) in [P.filter, P.drive, P.pan, P.delay, P.reverb, P.level, P.lfoRate, P.lfoAmt, P.lfoDest].enumerated() {
-            d.append((.param(p), CGPoint(x: 1185 + CGFloat(i % 3) * 58, y: 442 + CGFloat(i / 3) * 105), 20))
+        for (i, p) in [P.filter, P.drive, P.pan, P.crush, P.stutter, nil, P.delay, P.reverb, P.level, P.lfoRate, P.lfoAmt, P.lfoDest].enumerated() {
+            if let p = p { d.append((.param(p), CGPoint(x: 1185 + CGFloat(i % 3) * 58, y: 438 + CGFloat(i / 3) * 71), 18)) }
         }
         for i in 0..<5 { d.append((.step(i), CGPoint(x: 58 + CGFloat(i) * 54.5, y: 797), 17)) }
         for (i, p) in [G.swing, G.dlyTime, G.dlyFeed, G.room, G.pump, G.satur, G.volume].enumerated() {

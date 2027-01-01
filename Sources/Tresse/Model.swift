@@ -48,7 +48,7 @@ struct Knob {
 enum P {
     static let harm = 0, timbre = 1, morph = 2, decay = 3, color = 4, fmAmt = 5, timbreAmt = 6, morphAmt = 7, engine = 8, tune = 9, aux = 10, hold = 11,
                glide = 12, filter = 13, drive = 14, delay = 15, reverb = 16, pan = 17, level = 18, mute = 19, lfoRate = 20, lfoAmt = 21, lfoDest = 22, trim = 23,
-               lfoShape = 24, lfo2Rate = 25, lfo2Amt = 26, lfo2Dest = 27, lfo2Shape = 28, chord = 29, voicing = 30, strum = 31
+               lfoShape = 24, lfo2Rate = 25, lfo2Amt = 26, lfo2Dest = 27, lfo2Shape = 28, chord = 29, voicing = 30, strum = 31, crush = 32, stutter = 33
     /// Les réglages de chaque LFO.
     static let lfos = [(rate: lfoRate, amt: lfoAmt, dest: lfoDest, shape: lfoShape), (rate: lfo2Rate, amt: lfo2Amt, dest: lfo2Dest, shape: lfo2Shape)]
     private static let slow = -Float(TR_LFO_LONG), fast = Float(TR_LFO_RATES - 1 - TR_LFO_LONG)
@@ -85,6 +85,8 @@ enum P {
         Knob(29, "harmonie", "ACCORD", 0, Float(TR_CHORDS - 1), 0, steps: Int(TR_CHORDS), "l'accord que joue chaque note de la piste"),
         Knob(30, "position", "POSITION", 0, Float(TR_VOICINGS - 1), 0, steps: Int(TR_VOICINGS), "comment s'étalent les notes de l'accord"),
         Knob(31, "egrene", "ÉGRENÉ", 0, 1, 0, "les notes de l'accord partent l'une après l'autre"),
+        Knob(32, "broyer", "BROYER", 0, 1, 0, "moins de bits, moins d'échantillons : du grain de vieux sampler à la bouillie numérique"),
+        Knob(33, "begayer", "BÉGAYER", 0, Float(TR_STUTTERS - 1), 0, steps: Int(TR_STUTTERS), "à chaque temps, attrape un morceau du son et le répète ; plus loin, plus serré"),
     ]
 }
 enum G {
@@ -278,7 +280,8 @@ enum Say {
     static func note(_ n: Int) -> String { notes[n % 12] + "\(n / 12 - 1)" }
     static let lfoRates = ["16 MES", "8 MES", "4 MES", "2 MES", "1 MES", "3/4", "1/2", "3/8", "1/4", "3/16", "1/8", "1/16", "1/32"]
     static let lfoShapes = ["SINUS", "TRIANGLE", "RAMPE QUI MONTE", "RAMPE QUI TOMBE", "CARRÉ", "HASARD PAR PALIERS", "HASARD LISSE"]
-    static let dests = ["TIMBRE", "MORPH", "HARMO", "HAUTEUR", "FILTRE", "NIVEAU", "PAN"]
+    static let dests = ["TIMBRE", "MORPH", "HARMO", "HAUTEUR", "FILTRE", "NIVEAU", "PAN", "BROYER", "BÉGAYER"]
+    static let stutters = ["—", "1/8", "1/16", "1/16T", "1/32", "1/32T", "1/64", "1/128"]
     static let echoes = ["1/32", "1/16T", "1/16", "1/8T", "1/16.", "1/8", "1/4T", "1/8.", "1/4", "1/4.", "1/2"]
     static func percent(_ v: Float) -> String { "\(Int((v * 100).rounded()))" }
     static func param(_ p: Int, _ v: Float, engine: Int) -> String {
@@ -289,6 +292,7 @@ enum Say {
         case P.lfoDest, P.lfo2Dest: return dests[Int(v)]
         case P.lfoShape, P.lfo2Shape: return lfoShapes[Int(v)]
         case P.engine: return EngineInfo.all[Int(v)].short
+        case P.stutter: return stutters[max(0, min(stutters.count - 1, Int(v.rounded())))]
         case P.chord: return Chord.kinds[Int(v)].name
         case P.voicing: return Chord.voicings[Int(v)].name
         case P.pan: return abs(v) < 0.01 ? "C" : (v < 0 ? "G" : "D") + percent(abs(v))
