@@ -1185,6 +1185,19 @@ enum SelfTest {
                 func heardNow() -> Int { Int(withUnsafeBytes(of: tr_state().heard) { $0.bindMemory(to: Int32.self)[4] }) }
                 b.mouseDown(with: ev(.leftMouseDown, q(.degree(3)))); go(); let h = heardNow(); b.mouseDragged(with: ev(.leftMouseDragged, q(.degree(4)))); go(); let h2 = heardNow(); b.mouseUp(with: ev(.leftMouseUp, q(.degree(4)))); go(); check(h % 12 == 7 && h2 % 12 == 9, "le quatrième degré joue SOL mineur, puis LA mineur en glissant"); tap(.key(65)); check(heardNow() == 65, "le clavier de l'écran joue")
                 right(.pad(4, 2)); tap(.degree(5)); check(lane(4).steps[2].note % 12 == 10, "pas choisi : le degré devient sa note"); key(53)
+                // PROPOSER
+                do {
+                    if b.open != .chord { click(.chord) }; if let c = v.chosen() { tap(.step(c)) }; let before = store.project, l0 = lane(4), rhythm = l0.steps.prefix(l0.length).map(\.on)
+                    tap(.propose); let a = lane(4); check(a != l0 && a.length == (l0.length <= 16 ? l0.length * 4 : l0.length) && (0..<a.length).allSatisfy { a.steps[$0].on == rhythm[$0 % l0.length] } && a.steps.contains { $0.chord > 0 }, "PROPOSER écrit une suite sur le rythme de la piste")
+                    check((0..<trackCount).allSatisfy { $0 == 4 || lane($0) == before.patterns[0].lanes[$0] } && store.project.sounds == before.sounds, "les autres pistes et les sons ne bougent pas")
+                    let g = store.project.scale; tap(.propose); check(lane(4) != a && lane(4).length == a.length && store.project.scale == g, "un second clic en donne une autre, dans la même gamme"); store.undo.undo(); check(lane(4) == a, "⌘Z rend la première"); store.undo.undo(); check(store.project == before, "et encore : tout comme avant")
+                    let first = v.mood; for _ in 0..<Propose.moods.count { tap(.mood) }; check(v.mood == first && store.project == before, "le caractère tourne sans rien écrire"); tap(.bass); check(v.bass, "+ BASSE s'allume"); store.edit { $0.sounds[5][P.engine] = 8; $0.patterns[0].lanes[5] = Motifs.notes("", "A1! . . A1 . . A2 . A1 . . C2 . . E2 .").lane }; go(); let bass0 = lane(5)
+                    tap(.propose); let c = lane(4), k = lane(5); check(Propose.bass(store.project, 0, besides: 4) == 5 && k != bass0 && k.length >= c.length, "+ BASSE : la basse suit"); tap(.propose); check((0..<16).allSatisfy { lane(5).steps[$0].on == bass0.steps[$0].on } && lane(5).length == k.length, "et garde son rythme d'un clic à l'autre"); tap(.bass); check(!v.bass, "et s'éteint")
+                    let kept = lane(4), i = (0..<kept.length).first { kept.steps[$0].on }!; tap(.step(i)); tap(.propose); let one = lane(4); check((0..<stepCount).filter { one.steps[$0] != kept.steps[$0] } == [i], "un pas choisi : lui seul change"); tap(.step(i))
+                    store.edit { $0.patterns[0].lanes[4] = Lane() }; go(); tap(.propose); check(lane(4).length == 64 && (4...5).contains(lane(4).steps.filter(\.on).count), "une piste vide reçoit quatre accords")
+                    let e = store.project.sounds[4][P.engine]; store.edit { $0.sounds[4][P.engine] = 21 }; go(); let still = store.project; tap(.propose); check(store.project == still, "un kick refuse"); store.edit { $0.sounds[4][P.engine] = e }
+                    store.edit { $0 = before }; go()
+                }
                 // un accord par pas
                 do {
                     if b.open != .chord { click(.chord) }; let trackChord = store.project.sounds[4][P.chord], n = lane(4).steps[4].note
@@ -1692,6 +1705,51 @@ enum SelfTest {
             check(calm.isEmpty && Set(Motifs.ridden.map { $0.macro?.name }) == Set(Recipe.all.map(\.name)), "MACROS : les douze macros y sont, et leur tracé s'entend \(calm.joined(separator: ", "))")
             check(Motifs.broken.allSatisfy { s in (0..<trackCount).contains { t in [P.crush, P.stutter].contains { s.parts[t]?.lane.motion[$0] != nil || s.kit![t].sound[$0] > 0 } || P.lfos.contains { s.kit![t].sound[$0.amt] > 0 && s.kit![t].sound[$0.dest] > 6 } } }, "\(Motifs.broken.count) ensembles cassés : BROYER ou BÉGAYER dans tous")
             check(deaf.isEmpty, "chaque piste qui bouge s'entend bouger \(deaf.joined(separator: ", "))"); check(dull.isEmpty, "aucune piste inaudible \(dull.joined(separator: ", "))"); check(off.isEmpty, "chaque accord est dans sa gamme \(Set(off).sorted().joined(separator: ", "))")
+        }
+        print("— PROPOSER")
+        do {
+            var bad: [String] = [], total = 0, seen = Set<String>(), dull = 0
+            let shapes: [(String, Lane)] = [("vide", Lane()), ("une mesure", Motifs.notes("", "A3! . . A3, . . A3 . . . A3 . . . . .").lane), ("douze pas", Motifs.notes("", "A3! . . A3 . . A3, . . A3 . .").lane),
+                                            ("deux mesures", Motifs.notes("", "A4! - - - . . A4 - . . C5 - . . . . A4! - - - . . G4 - . . E4 - . . . .").lane), ("quatre mesures", Motifs.families.first { $0.name == "SUITES" }!.motifs.first { $0.name == "FEU DE CAMP" }!.parts[0]!.lane)]
+            let riff = Motifs.notes("", "A1! . . A1 . . A2 . A1 . . C2 . . E2 .").lane
+            for mode in Scale.modes.indices { for root in [0, 5, 9] { for mood in Propose.moods.indices { for (name, l) in shapes { for seed in 0..<12 {
+                var p = Project(); p.sounds[5][P.engine] = 10; p.sounds[4][P.engine] = 8; p.sounds[5][P.tune] = seed % 3 == 0 ? 5 : 0; p.scale = Scale(on: seed % 2 == 0, root: root, mode: mode)
+                let o = Propose.make(p, 5, from: l, mood: mood, seed: seed), tag = "\(Scale.modes[mode].name) \(Propose.moods[mood].name) \(name) \(seed)", heads = (0..<o.length).filter { o.steps[$0].on }, up = Int(p.sounds[5][P.tune]), g = p.scale
+                total += 1; if o != Propose.make(p, 5, from: l, mood: mood, seed: seed) { bad.append(tag + " : pas reproductible") }
+                if !l.isEmpty { let k = l.length <= 16 ? l.length * 4 : l.length; if o.length != k || !(0..<k).allSatisfy({ let a = o.steps[$0], b = l.steps[$0 % l.length]; return a.on == b.on && a.vel == b.vel && a.len == b.len && a.ratchet == b.ratchet }) { bad.append(tag + " : rythme changé") } }
+                else if o.length != 64 || !(4...5).contains(heads.count) { bad.append(tag + " : \(heads.count) accords") }
+                for i in heads {
+                    let x = o.steps[i], n = Chord.notes(Chord.worn(p.sounds[5], x), g, on: p.heard(5, x.note) + up)
+                    if !n.allSatisfy({ g.pitches >> ($0 % 12) & 1 == 1 && (36...96).contains($0) }) { bad.append(tag + " : pas \(i + 1) hors gamme ou hors du clavier \(n)") }
+                    if x.chord < 1 || x.strum < 0 || mood != 2 && Chord.name(x.chord, n).contains("sus#4") { bad.append(tag + " : pas \(i + 1) sans accord, ou une quarte qui grince") }
+                    if mood != 2, Scale.modes[mode].steps.count == 7, mode != 8, x.chord < 3, Set(n.map { ($0 - n[0] + 120) % 12 }).isSuperset(of: [3, 6]) { bad.append(tag + " : accord diminué") }
+                }
+                if Set(heads.map { o.steps[$0].note }).count < 2, name != "deux mesures" { dull += 1 }; seen.insert(Propose.spelled(p, 5, o))
+                // la basse
+                p.patterns[0].lanes[4] = riff; p.patterns[0].lanes[5] = o; let b = Propose.follow(p, 4, from: riff, chords: o, of: 5); var was = -1
+                if Propose.bass(p, 0, besides: 5) != 4 { bad.append(tag + " : basse introuvable") }
+                for i in 0..<b.length where b.steps[i].on {
+                    let x = o.steps[heads.last { $0 <= i % o.length } ?? heads.last!], n = Chord.notes(Chord.worn(p.sounds[5], x), g, on: p.heard(5, x.note) + up), low = n[0] % 12
+                    if low != was, b.steps[i].note % 12 != low { bad.append(tag + " : la basse n'est pas sur la fondamentale au pas \(i + 1)") }; was = low
+                    if !n.contains(where: { $0 % 12 == b.steps[i].note % 12 }) || b.steps[i].note > 60 || b.steps[i].note < 21 { bad.append(tag + " : la basse joue \(b.steps[i].note)") }
+                }
+                if b.length != max(16, o.length) || !(0..<b.length).allSatisfy({ b.steps[$0].on == riff.steps[$0 % 16].on }) { bad.append(tag + " : rythme de la basse") }
+                // un seul pas
+                let i = heads[seed % heads.count], one = Propose.one(p, 5, o, at: i, mood: mood, seed: seed); if Scale.modes[mode].steps.count > 3, one.note % 12 == o.steps[i].note % 12 { bad.append(tag + " : le même accord") }
+                if one.len != o.steps[i].len || one.vel != o.steps[i].vel { bad.append(tag + " : le pas a changé de rythme") }
+            } } } } }
+            check(bad.isEmpty, "\(total) suites, \(seen.count) différentes : gamme, rythme, basse \(bad.prefix(5).joined(separator: ", "))\(bad.count > 5 ? " et \(bad.count - 5) autres" : "")")
+            check(dull == 0, "aucune ne reste sur un seul accord (\(dull))")
+            var p = Project(); p.sounds[5][P.engine] = 14; let lone = Propose.make(p, 5, from: Lane(), mood: 0, seed: 1); check(lone.steps[0].lock[P.harm] >= 0 && lone.steps[0].lock[P.harm] < 1 / 11, "un son qui jouait déjà des accords ne les double pas")
+            for s in Propose.moods.indices { print("      \(Propose.moods[s].name) : " + (0..<3).map { Propose.spelled(p, 5, Propose.make(p, 5, from: Lane(), mood: s, seed: $0)) }.joined(separator: "  |  ")) }
+            // elles sonnent
+            var mute: [String] = []; let sounds = ["VANGELIS", "RHODES", "HARPE", "CORDES 2", "PIANO DX", "GUITARE"]
+            for (i, name) in sounds.enumerated() {
+                tr_boot(); let st = Store(), m = Machine(store: st); _ = render(0.05); let f = Presets.families.flatMap(\.presets).first { $0.name == name }!
+                st.edit { $0.put(f, on: 5); $0.patterns[0] = Pattern(); $0.patterns[0].lanes[5] = Propose.make($0, 5, from: Lane(), mood: i % 4, seed: i) }; m.tick(); _ = tr_play(true); let v = render(8).0
+                if !v.allSatisfy(\.isFinite) || peak(v[...]) > 0.96 || (0..<4).contains(where: { rms(v[($0 * 96_000 + 4800)..<($0 * 96_000 + 48_000)]) < 0.003 }) { mute.append(name) }
+            }
+            check(mute.isEmpty, "elles sonnent sur \(sounds.count) sons, à chaque accord \(mute.joined(separator: ", "))")
         }
         print("— les variations")
         var faults: [String] = [], moved = [0, 0, 0], total = 0, thin = 0

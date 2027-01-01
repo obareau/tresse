@@ -109,6 +109,7 @@ final class Machine: NSView {
         braid.chord.lane = { [weak self] in self?.lane ?? Lane() }
         braid.chord.choose = { [weak self] in self?.chooseChord($0) }
         braid.chord.follow = { [weak self] in self?.followChord() }
+        braid.chord.propose = { [weak self] in self?.propose() }
         braid.chord.octave = { [weak self] in self?.octave ?? 3 }
         braid.chord.openScale = { [weak self] in self?.show(.scale) }
         braid.chord.guess = { [weak self] in self?.guessChordScale() }
@@ -345,6 +346,29 @@ final class Machine: NSView {
         guard let i = chosen else { return }
         let t = track, q = pattern; store.change("Accord du pas") { $0.patterns[q].lanes[t].steps[i].chord = -1; $0.patterns[q].lanes[t].steps[i].spread = -1; $0.patterns[q].lanes[t].steps[i].strum = -1 }
         pushHand(); tell("Pas \(i + 1) : comme la piste"); redraw(.pad(t, i % 16))
+    }
+    /// Les pistes que PROPOSER a écrites, et ce qu'elles jouaient avant : d'un clic à l'autre, on repart du même rythme.
+    private var proposed: [Int: (q: Int, from: Lane, out: Lane)] = [:], idea = Int.random(in: 0..<1_000_000)
+    @objc func propose() {
+        let t = track, q = pattern, panel = braid.chord
+        guard Propose.can(store.project, t) else { return tell("Piste \(t + 1) : choisis un son qui joue des notes pour lui proposer des accords") }
+        func source(_ k: Int) -> Lane { let l = store.project.patterns[q].lanes[k]; if let m = proposed[k], m.q == q, m.out == l { return m.from }; return l }
+        func was(_ k: Int) -> Bool { proposed[k].map { $0.q == q && $0.out == store.project.patterns[q].lanes[k] } ?? false }
+        var p = store.project, l = source(t), b: Int?
+        if p.scale == Scale(), !was(t), let g = p.guessScale() { p.scale.root = g.root; p.scale.mode = g.mode }       // comme au premier accord d'un projet
+        let from = l, old = lane
+        if let i = chosen { l = old; l.steps[i] = Propose.one(p, t, old, at: i, mood: panel.mood, seed: idea); idea += 1; l.length = max(l.length, i + 1) } else {
+            for _ in 0..<20 { l = Propose.make(p, t, from: from, mood: panel.mood, seed: idea); idea += 1; if l != old { break } }
+        }
+        if panel.bass { b = Propose.bass(p, q, besides: t) }
+        let low = b.map(source), deep = b.map { Propose.follow(p, $0, from: low!, chords: l, of: t) }
+        store.change("Suite d'accords") { $0.scale.root = p.scale.root; $0.scale.mode = p.scale.mode; $0.patterns[q].lanes[t] = l; if let b = b { $0.patterns[q].lanes[b] = deep! } }
+        if chosen == nil { proposed[t] = (q, from, l) }
+        if let b = b { proposed[b] = (q, low!, deep!) }
+        pushHand()
+        let tail = !panel.bass ? "" : b.map { " · basse : piste \($0 + 1)" } ?? " · aucune basse à faire suivre"
+        if let i = chosen { tell("Pas \(i + 1) : " + Chord.name(l.steps[i].chord, chordOf(l.steps[i], t)) + tail); if !state.playing { taste(l.steps[i].note, 0.6) } } else { tell(Propose.spelled(store.project, t, l) + tail) }
+        redraw(.chord); needsDisplay = true
     }
     private func endStrum() {
         store.end("Égrené"); pushHand()
