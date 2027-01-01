@@ -46,7 +46,7 @@ template <typename T, uint32_t N> struct Ring {     // un seul qui écrit, un se
     void clear() { w = 0; r = 0; }
 };
 
-enum Kind : uint8_t { SET, GLOBAL, STEP, LENGTH, PLAY, REC, PATTERN, NOTE, TAKE, TAKE_END, TASTE, ARP, ARPSTEP, MIDI_MODE, REALTIME, LINK, HOLD, SONG_PART, SONG_SET, SONG_GO, SONG_MOVED };
+enum Kind : uint8_t { SET, GLOBAL, STEP, LENGTH, PLAY, REC, PATTERN, NOTE, TAKE, TAKE_END, TASTE, ARP, ARPSTEP, MIDI_MODE, REALTIME, LINK, HOLD, SONG_PART, SONG_SET, SONG_GO, SONG_MOVED, SCALE };
 struct Cmd { Kind kind; int16_t a, b, c; float f; tr_step s; double host = 0; };
 
 struct Svf {                            // filtre à état variable, forme topologique
@@ -90,7 +90,7 @@ struct Track {
     float note, target, glide, vel, velNow, lock[TR_LOCKS];
     bool gate; float gateLeft;          // en blocs ; négatif : tenue à la main
     int low;                            // blocs de silence du TRIG avant une nouvelle attaque
-    int wait; float nextNote, nextVel, nextLock[TR_LOCKS]; bool nextSlide;
+    int wait, nextOut; float nextNote, nextVel, nextLock[TR_LOCKS]; bool nextSlide;
     float gates[kLead], chip;
     // les répétitions d'un pas
     int again; double againAt, againEvery; tr_step againStep;
@@ -121,6 +121,9 @@ struct Engine {
     bool playing, rec;
     int pattern, queued, chainFrom, chainTo, queuedTo;
     double pos;                         // en pas, depuis PLAY
+    int pitches, unscaled;              // la gamme commune, et les pistes qui n'y vont pas
+    bool scaled(int k) const { int g = int(t[k].p[TR_ENGINE] + 0.5f); return pitches && !(unscaled >> k & 1) && g != 17 && g != 18 && g < 21; }
+    int tuned(int k, int note) const { int up = int(std::lround(t[k].p[TR_TUNE])); return scaled(k) ? tr_snap(pitches, note + up) - up : note; }
     // le morceau
     struct { uint8_t pattern, turns, mutes; } song[TR_SONG];
     int songLen, songAt, songTurn, songNext, songFrom; bool songOn, songLoop, songIn; uint8_t hush;     // hush : les pistes que la partie fait taire
@@ -175,7 +178,7 @@ std::atomic<double> sTakeAt{0};
 std::atomic<float> peaks[10], scope[TR_TRACKS][TR_SCOPE];
 std::atomic<uint32_t> scopeAt{0}, hits[TR_TRACKS];
 std::atomic<float> sTempo; std::atomic<int> sSync;
-std::atomic<int> sPattern, sQueued, sStep[TR_TRACKS], sArp[TR_TRACKS], sNote[TR_TRACKS];
+std::atomic<int> sPattern, sQueued, sStep[TR_TRACKS], sArp[TR_TRACKS], sNote[TR_TRACKS], sHeard[TR_TRACKS];
 std::atomic<bool> sPlaying, sRec;
 std::atomic<double> sPos; std::atomic<int> sSong{-1}, sTurn{0}, sSongNext{-1}, sSongFrom{0};
 std::atomic<float> sDuck;
@@ -217,6 +220,7 @@ void Engine::boot() {
     std::memset(static_cast<void *>(&f), 0, sizeof f); f.spp = -1;
     for (int &n : sent) n = -1;
     playing = rec = false; pattern = 0; queued = -1; chainFrom = chainTo = queuedTo = 0;
+    pitches = unscaled = 0;
     songLen = songAt = songTurn = songFrom = 0; songNext = -1; songOn = songLoop = songIn = false; hush = 0;
     pos = 0; next = start = 0; seed = 1;
     std::memset(dly, 0, sizeof dly); dw = 0; dtime = 12000; dlp[0] = dlp[1] = dhp[0] = dhp[1] = 0;
@@ -231,7 +235,7 @@ void Engine::boot() {
 void Engine::fire(int k, float note, float vel, float gateBlocks, bool slide, const float *lock) {
     Track &x = t[k];
     bool tie = slide && x.gate;         // lié : la hauteur glisse sans nouvelle attaque
-    x.nextNote = note; x.nextVel = vel; x.nextSlide = slide; x.wait = kLead;
+    x.nextNote = float(tuned(k, int(note))); x.nextOut = scaled(k) ? tr_snap(pitches, int(note)) : int(note); x.nextVel = vel; x.nextSlide = slide; x.wait = kLead;
     for (int i = 0; i < TR_LOCKS; i++) x.nextLock[i] = lock ? lock[i] : -1.f;
     if (!tie) x.low = 2;
     x.gate = true; x.gateLeft = gateBlocks < 0 ? -1 : std::max(4.f, gateBlocks) + (tie ? 0 : 2);
@@ -552,7 +556,7 @@ void Engine::arpFire(int k, double at) {
     }
     sArp[k].store(here, std::memory_order_relaxed);
     if (!sounds) { a.tied = false; return; }
-    sNote[k].store(note, std::memory_order_relaxed);
+    sNote[k].store(tuned(k, note), std::memory_order_relaxed);
     double rate = a.rate();
     int r = std::max(1, std::min(4, int(s.ratchet)));
     double gate = s.len / 100.0 * std::pow(4.0, a.p[TR_ARP_GATE] * 2 - 1);
@@ -724,6 +728,7 @@ void Engine::handle(const Cmd &c) {
         else if (songOn) songNext = c.a;
         else handle({PATTERN, song[c.a].pattern, song[c.a].pattern, 0, 0, {}});
         break;
+    case SCALE: pitches = c.a; unscaled = c.b; break;
     case SONG_MOVED: songAt = c.a; songFrom = c.b; break;
     case PATTERN:
         if (!playing) { pattern = chainFrom = c.a; chainTo = c.b; queued = -1; }
@@ -744,10 +749,11 @@ void Engine::voice(int k, float *l, float *r, float *dl, float *rv) {
     const float *p = x.p;
     if (x.wait > 0 && --x.wait == 0) {
         x.target = x.nextNote; x.vel = x.nextVel;
+        sHeard[k].store(int(std::lround(x.target + p[TR_TUNE])), std::memory_order_relaxed);
         if (!x.nextSlide) x.note = x.target;
         std::copy(x.nextLock, x.nextLock + TR_LOCKS, x.lock);
         x.chip = 1;
-        int n = std::max(0, std::min(127, int(x.target + 0.5f))), was = sent[k];
+        int n = std::max(0, std::min(127, x.nextOut)), was = sent[k];
         bool out = outNotes && !quiet(k), tie = x.nextSlide && was >= 0;
         if (was >= 0 && !(tie && out)) { emit(0, 3, 0x80 | k, was); sent[k] = -1; }
         if (out && !(tie && was == n)) {
@@ -929,7 +935,7 @@ void tr_boot(void) {
     lost = false; sTake = 0; sTakeBars = 0; sTakeCut = false; sTakeAt = 0; scopeAt = 0;
     for (auto &p : peaks) p = 0;
     for (auto &s : scope) for (auto &v : s) v = 0;
-    for (int k = 0; k < TR_TRACKS; k++) { hits[k] = 0; sStep[k] = 0; sArp[k] = sNote[k] = -1; }
+    for (int k = 0; k < TR_TRACKS; k++) { hits[k] = 0; sStep[k] = 0; sArp[k] = sNote[k] = sHeard[k] = -1; }
     sSong = sSongNext = -1; sTurn = sSongFrom = 0;
     sPlaying = sRec = false; sPattern = 0; sQueued = -1; sPos = 0; sDuck = 1;
     e.boot();
@@ -982,6 +988,12 @@ bool tr_song_part(int i, int p, int n, int m) { return in(i, TR_SONG) && in(p, T
 bool tr_song(int n, bool on, bool loop) { return n >= 0 && n <= TR_SONG && ui(SONG_SET, n, on, loop); }
 bool tr_song_go(int i) { return in(i, TR_SONG) && ui(SONG_GO, i, 0, 0); }
 bool tr_song_moved(int a, int f) { return in(a, TR_SONG) && in(f, TR_SONG) && ui(SONG_MOVED, a, f, 0); }
+bool tr_scale(int p, int f) { return in(p, 4096) && in(f, 256) && ui(SCALE, p, f, 0); }
+int tr_snap(int p, int n) {
+    if (!(p & 4095)) return n;
+    for (int d = 0; d < 12; d++) for (int m : {n - d, n + d}) if (m >= 0 && m < 128 && p >> m % 12 & 1) return m;
+    return n;
+}
 bool tr_note(int t, int n, int v) { return in(t, TR_TRACKS) && in(n, 128) && in(v, 128) && ui(NOTE, t, n, v); }
 bool tr_taste(int t, int n, int v) { return in(t, TR_TRACKS) && in(n, 128) && in(v, 128) && ui(TASTE, t, n, v); }
 bool tr_arp(int t, int p, float v) { return in(t, TR_TRACKS) && in(p, TR_ARP_PARAMS) && std::isfinite(v) && ui(ARP, t, p, 0, v); }
@@ -1002,7 +1014,7 @@ tr_state_t tr_state(void) {
     tr_state_t s;
     s.song = sSong; s.turn = sTurn; s.songNext = sSongNext; s.songFrom = sSongFrom;
     s.playing = sPlaying; s.rec = sRec; s.pattern = sPattern; s.queued = sQueued; s.pos = sPos; s.duck = sDuck; s.tempo = sTempo; s.sync = sSync;
-    for (int k = 0; k < TR_TRACKS; k++) { s.step[k] = sStep[k]; s.hits[k] = hits[k]; s.arp[k] = sArp[k]; s.note[k] = sNote[k]; }
+    for (int k = 0; k < TR_TRACKS; k++) { s.step[k] = sStep[k]; s.hits[k] = hits[k]; s.arp[k] = sArp[k]; s.note[k] = sNote[k]; s.heard[k] = sHeard[k]; }
     return s;
 }
 void tr_peaks(float *o) { for (int i = 0; i < 10; i++) o[i] = peaks[i].exchange(0); }

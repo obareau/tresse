@@ -88,6 +88,9 @@ final class Machine: NSView {
         remote.tell = { [weak self] in if !$0.isEmpty { self?.tell($0) } }
         remote.onChange = { [weak self] in self?.needsDisplay = true }
         remote.load()
+        braid.scale.project = { [weak self] in self?.store.project ?? Project() }
+        braid.scale.edit = { [weak self] n, f in self?.editScale(n, f) }
+        braid.scale.guess = { [weak self] in self?.guessScale() }
         braid.song.project = { [weak self] in self?.store.project ?? Project() }
         braid.song.edit = { [weak self] n, f in self?.editSong(n, f) }
         braid.song.go = { [weak self] in self?.goPart($0) }
@@ -182,6 +185,21 @@ final class Machine: NSView {
         redraw(.take)
     }
 
+    // MARK: la gamme
+
+    @objc func toggleScalePanel() { show(.scale) }
+    private func editScale(_ n: String, _ f: (inout Scale) -> Void) {
+        store.change(n) { f(&$0.scale) }
+        let s = store.project.scale
+        tell(s.on ? "Gamme : \(s.name)" : "Gamme arrêtée : chaque piste rejoue ses notes telles quelles")
+        needsDisplay = true; braid.needsDisplay = true
+    }
+    private func guessScale() {
+        guard let g = store.project.guessScale() else { return tell("Aucune note à écouter : pose d'abord une mélodie") }
+        editScale("Gamme d'après les pas") { $0 = g }
+        tell("D'après tes pas : \(g.name)")
+    }
+
     // MARK: le contrôleur MIDI
 
     var currentTrack: Int { track }
@@ -200,6 +218,7 @@ final class Machine: NSView {
         case .rec: return "REC"
         case .take: return "PRISE"
         case .arp: return "ARP" + whose
+        case .scale: return "GAMME"
         case .level(let t): return "NIVEAU, piste \(t + 1)"
         case .mute(let t): return "MUET, piste \(t + 1)"
         case .solo(let t): return "SOLO, piste \(t + 1)"
@@ -253,6 +272,7 @@ final class Machine: NSView {
         case .rec: if go(s.rec) { state = s; toggleRec() }
         case .take: if on { toggleTake() }
         case .arp: if go(store.project.arps[t].on) { toggleArp(t) }
+        case .scale: if go(store.project.scale.on) { editScale("Gamme") { $0.on.toggle() } }
         case .mute(let k): if go(sounds[k][P.mute] > 0.5) { mute(k); tell(name(l) + (store.project.sounds[k][P.mute] > 0.5 ? " : oui" : " : non")) }
         case .solo(let k): if go(store.solo.contains(k)) { store.solo.formSymmetricDifference([k]); needsDisplay = true }
         case .dial(.param(P.hold)): if go(sounds[t][P.hold] > 0.5) { store.change("TENUE") { $0.sounds[t][P.hold] = $0.sounds[t][P.hold] > 0.5 ? 0 : 1 }; redraw(.dial(.param(P.hold))) }
@@ -287,7 +307,7 @@ final class Machine: NSView {
         guard l != nil || waits else { Ink.c(0xF97316, 0.75).setStroke(); let o = Ink.round(r.insetBy(dx: -1, dy: -1), 7); o.lineWidth = 1; o.setLineDash([2, 3], count: 2, phase: 0); o.stroke(); return }
         let t = Ink.text(waits ? "?" : l!.tag + (l!.track.map { " P\($0 + 1)" } ?? ""), 9, waits ? Ink.black : Ink.orange, bold: true), w = max(18, t.size().width + 8)
         var named = false                                       // une touche qui porte un nom garde son nom lisible
-        switch z { case .hold, .track, .pattern, .take, .arp, .tempo: named = true; default: break }
+        switch z { case .hold, .track, .pattern, .take, .arp, .scale, .tempo: named = true; default: break }
         let b = CGRect(x: named ? r.maxX - w + 3 : r.midX - w / 2, y: named ? r.minY - 4 : r.midY - 7, width: w, height: 14)
         (waits ? Ink.orange : Ink.black).setFill(); Ink.round(b, 4).fill()
         Ink.orange.setStroke(); let o = Ink.round(b, 4); o.lineWidth = 1; o.stroke()
@@ -419,7 +439,7 @@ final class Machine: NSView {
         braid.open = braid.open == c ? nil : c
         showPlace()
         redraw(.sounds); redraw(.motifs); redraw(.shelf); redraw(.split); redraw(.arp)
-        redraw(.song)
+        redraw(.song); redraw(.scale)
         if braid.open == .takes { takes.reload(except: recorder.writing) }
     }
     /// Ouvre le catalogue là où la piste a son son ; sinon à la famille qui ressemble à son moteur.
@@ -450,7 +470,7 @@ final class Machine: NSView {
         loadSound(all[f].presets[k])
     }
     /// Suivant, précédent : dans le catalogue ouvert, celui des sons par défaut.
-    func next(_ d: Int) { if braid.open == .song { let n = store.project.song.parts.count; if n > 0 { goPart((Int(tr_state().songFrom) + d + n) % n) } } else if braid.open == .takes { nextTake(d) } else if braid.open == .arp { braid.arp.next(d); braid.needsDisplay = true } else if braid.open == .motifs { nextMotif(d) } else { nextSound(d) } }
+    func next(_ d: Int) { if braid.open == .scale { let n = Scale.modes.count; editScale("Mode") { $0.mode = ($0.mode + d + n) % n } } else if braid.open == .song { let n = store.project.song.parts.count; if n > 0 { goPart((Int(tr_state().songFrom) + d + n) % n) } } else if braid.open == .takes { nextTake(d) } else if braid.open == .arp { braid.arp.next(d); braid.needsDisplay = true } else if braid.open == .motifs { nextMotif(d) } else { nextSound(d) } }
 
     // MARK: les motifs
 
@@ -594,7 +614,7 @@ final class Machine: NSView {
 
     /// Sur une percussion, un arpégiateur neuf laisse les pas tels quels : un kick ne doit pas se mettre à rouler.
     private func editArp(_ n: String, on k: Int? = nil, _ f: (inout Arp) -> Void) {
-        let t = k ?? track, drum = [17, 18, 21, 22, 23].contains(engine(t))
+        let t = k ?? track, drum = EngineInfo.drums.contains(engine(t))
         store.change(n) { p in
             let new = p.arps[t] == Arp()
             f(&p.arps[t])
@@ -748,6 +768,7 @@ final class Machine: NSView {
         case .motifs: toggleMotifs()
         case .song: if shift { editSong("Morceau") { $0.on.toggle(); return nil } } else { toggleSongPanel() }
         case .arp: if shift { toggleArp() } else { toggleArpPanel() }
+        case .scale: if shift { editScale("Gamme") { $0.on.toggle() } } else { toggleScalePanel() }
         case .tempo where state.sync == 1 || state.sync == 2: tell("Le tempo vient de l'horloge MIDI reçue · Horloge, en bas à droite, pour reprendre la main")
         case .tempo: store.begin(); startValue = store.project.global[G.tempo]
         case .dial(let d):
@@ -848,6 +869,7 @@ final class Machine: NSView {
         switch z {
         case .pad(let t, let k): track = t; let i = page * 16 + k; chosen = chosen == i ? nil : i
         case .arp: toggleArp()
+        case .scale: editScale("Gamme") { $0.on.toggle() }
         case .dial(let d): if locked(d) { store.begin(); unlock(d); store.end("Verrou") }
         case .track(let t), .level(let t): track = t; NSMenu.popUpContextMenu(trackMenu(), with: e, for: self)
         case .pattern(let p): NSMenu.popUpContextMenu(patternMenu(p), with: e, for: self)
@@ -887,7 +909,14 @@ final class Machine: NSView {
         if code == kVK_UpArrow || code == kVK_DownArrow {
             guard let i = chosen else { return }
             let d = (code == kVK_UpArrow ? 1 : -1) * (shift ? 12 : 1)
-            store.change("Note du pas") { let n = $0.patterns[pattern].lanes[track].steps[i].note; $0.patterns[pattern].lanes[track].steps[i].note = max(0, min(127, n + d)) }
+            let old = lane.steps[i].note
+            var n = max(0, min(127, old + d))
+            if store.project.scaled(track) {            // d'un degré de la gamme à l'autre
+                let was = store.project.heard(track, old)
+                while store.project.heard(track, n) == was, (1...126).contains(n) { n += d.signum() }
+                n = max(0, min(127, store.project.heard(track, n)))
+            }
+            store.change("Note du pas") { $0.patterns[pattern].lanes[track].steps[i].note = n }
             lastNote[track] = lane.steps[i].note
             redraw(.pad(track, i % 16)); redraw(Face.stepTray); return
         }
@@ -1078,6 +1107,9 @@ final class Machine: NSView {
             let on = store.solo.contains(t), k = Ink.key(r, 5, down: on, on ? Ink.orange : Ink.cap)
             Ink.center(Ink.text("S", 11, on ? Ink.black : Ink.c(0xE8E4DC, 0.7), bold: true), k.midX, k.midY)
         case .pad(let t, let k): drawPad(t, k, r)
+        case .scale:
+            let open = braid.open == .scale, s = store.project.scale, k = Ink.key(r, 6, down: down || open, open ? Ink.orange : Ink.cap)
+            Ink.center(Ink.text(s.on ? Say.notes[s.root] : "GAMME", s.on ? 11 : 9, open ? Ink.black : s.on ? Ink.orange : Ink.paper, bold: true), k.midX, k.midY)
         case .octave(let d):
             let k = Ink.key(r, 6, down: down, Ink.cap)
             Ink.center(Ink.text(d > 0 ? "+" : "−", 15, Ink.paper, bold: true), k.midX, k.midY)
@@ -1123,7 +1155,7 @@ final class Machine: NSView {
             if engine(t) == Speech.engine, s.lock[P.morph] >= 0 {               // un pas qui parle montre son mot
                 let w = Speech.word(s.lock[P.harm] >= 0 ? s.lock[P.harm] : store.project.sounds[t][P.harm], s.lock[P.morph])
                 Ink.center(Ink.text(String(w.prefix(8)), w.count > 6 ? 7.5 : 9.5, ink, bold: true), r.midX, r.maxY - 10)
-            } else { Ink.center(Ink.text(Say.note(s.note), 9.5, ink, bold: true), r.midX, r.maxY - 10) }
+            } else { Ink.center(Ink.text(Say.note(max(0, store.project.heard(t, s.note))), 9.5, ink, bold: true), r.midX, r.maxY - 10) }
             ink.setFill()
             if s.ratchet > 1 { for j in 0..<s.ratchet { CGRect(x: r.minX + 6 + CGFloat(j) * 6, y: r.minY + 8, width: 4, height: 4).fill() } }
             if s.locked { let p = NSBezierPath(); p.move(to: CGPoint(x: r.maxX - 12, y: r.minY + 2)); p.line(to: CGPoint(x: r.maxX - 2, y: r.minY + 2)); p.line(to: CGPoint(x: r.maxX - 2, y: r.minY + 12)); p.close(); (mine ? Ink.paper : Ink.orange).setFill(); p.fill() }
@@ -1145,8 +1177,10 @@ final class Machine: NSView {
         let note = 12 * (octave + 1) + n, black = Face.blackIn.contains(n % 12)
         let held = heard(state) >= 0 ? heard(state) == note : sounding.values.contains { $0.0 == track && $0.1 == note }, marked = step.map { $0.on && $0.note == note } ?? false
         if note > 127 { return }
-        let k = Ink.key(r, 4, down: held, held || marked ? Ink.orange : black ? Ink.slot : Ink.paper)
-        let ink = held || marked ? Ink.black : black ? Ink.c(0xE8E4DC, 0.7) : Ink.c(0x0A0A0A, 0.6)
+        let outside = store.project.heard(track, note) != note        // hors de la gamme : la touche joue sa voisine
+        let k = Ink.key(r, 4, down: held, held || marked ? Ink.orange : black ? Ink.slot : outside ? Ink.c(0x8C867C) : Ink.paper)
+        let ink = held || marked ? Ink.black : black ? Ink.c(0xE8E4DC, outside ? 0.25 : 0.7) : Ink.c(0x0A0A0A, 0.6)
+        if black, store.project.scaled(track), !outside { (held || marked ? Ink.black : Ink.orange).setFill(); NSBezierPath(ovalIn: CGRect(x: k.midX - 2.5, y: k.minY + 5, width: 5, height: 5)).fill() }
         if let l = legends[n] { Ink.center(Ink.text(l, 10, ink, bold: true), k.midX, k.maxY - (n % 12 == 0 ? 24 : 12)) }
         if n % 12 == 0 { Ink.center(Ink.text("DO\(octave + n / 12)", 8.5, ink), k.midX, k.maxY - 9) }
     }
@@ -1184,7 +1218,7 @@ final class Machine: NSView {
 
     private func drawStepTitle() {
         let r = Face.stepTray, s = step
-        let t = chosen.map { "PAS \($0 + 1) · " + (s!.on ? Say.note(s!.note) : "vide") } ?? "AUCUN PAS CHOISI"
+        let t = chosen.map { "PAS \($0 + 1) · " + (s!.on ? Say.note(max(0, store.project.heard(track, s!.note))) : "vide") } ?? "AUCUN PAS CHOISI"
         Ink.text(t, 10, s == nil ? Ink.c(0xE8E4DC, 0.4) : Ink.orange, bold: true, kern: 1).draw(at: CGPoint(x: r.minX + 14, y: r.minY + 8))
     }
     private func drawVU() {
@@ -1208,6 +1242,7 @@ final class Machine: NSView {
         case .sounds: return "SONS — \(Presets.families.reduce(0) { $0 + $1.presets.count }) presets par famille, et les tiens"
         case .motifs: return "MOTIFS — \(Motifs.families[0].motifs.count) ensembles pour les huit pistes, \(Motifs.families.dropFirst().reduce(0) { $0 + $1.motifs.count }) parties pour la piste choisie, et les tiens"
         case .song: return "MORCEAU — poser les motifs dans l'ordre, avec leurs tours et leurs pistes muettes · Majuscule-clic : le jouer, ou non"
+        case .scale: return "GAMME — " + (store.project.scale.on ? store.project.scale.name : "arrêtée") + " · accorde les pistes mélodiques entre elles · Majuscule-clic ou clic droit : marche, arrêt"
         case .tempo: return "TEMPO — glisser de haut en bas ; Majuscule : plus fin"
         case .engine(let i): let e = EngineInfo.all[i]; return "\(e.name) — H : \(e.h) · T : \(e.t) · M : \(e.m)"
         case .pattern(let i): return "MOTIF \(i + 1) — clic : à la mesure suivante · Majuscule-clic : enchaîner jusqu'ici · clic droit : garder, copier, coller, vider"

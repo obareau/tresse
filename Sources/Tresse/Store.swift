@@ -90,6 +90,11 @@ final class Store {
             }
             for k in A.all.indices.reversed() where fresh || was.v[k] != to.v[k] { guard tr_arp(Int32(t), Int32(k), to.v[k]) else { return }; sent.arps[t].v[k] = to.v[k] }
         }
+        if fresh || sent.scale != project.scale {
+            let s = project.scale
+            guard tr_scale(s.on ? Int32(s.pitches) : 0, Int32(s.free.reduce(0) { $0 | 1 << $1 })) else { return }
+            sent.scale = s
+        }
         fresh = false                   // les pas du moteur partent du même vide que Project()
         for q in 0..<patternCount where sent.patterns[q] != project.patterns[q] {
             for t in 0..<trackCount where sent.patterns[q].lanes[t] != project.patterns[q].lanes[t] {

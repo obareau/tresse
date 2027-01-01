@@ -32,7 +32,7 @@ final class Remote {
 
     static func isKnob(_ z: Zone) -> Bool { switch z { case .dial(let d): return !Face.isSwitch(d); case .level, .tempo: return true; default: return false } }
     /// Une touche qui a deux états, et que le contrôleur peut donc tenir lui-même.
-    static func isLatch(_ z: Zone) -> Bool { switch z { case .play, .rec, .arp, .mute, .solo, .dial(.param(P.hold)): return true; default: return false } }
+    static func isLatch(_ z: Zone) -> Bool { switch z { case .play, .rec, .arp, .scale, .mute, .solo, .dial(.param(P.hold)): return true; default: return false } }
 
     func receive(_ channel: Int, _ cc: Int, _ v: Int, at now: Double = CFAbsoluteTimeGetCurrent()) {
         let key = channel << 7 | cc
@@ -85,6 +85,7 @@ final class Remote {
         case .rec: return ("rec", nil)
         case .take: return ("prise", nil)
         case .arp: return ("arpege", nil)
+        case .scale: return ("gamme", nil)
         case .level(let t): return ("piste-niveau", t)
         case .mute(let t): return ("piste-muette", t)
         case .solo(let t): return ("piste-solo", t)

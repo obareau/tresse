@@ -240,6 +240,30 @@ enum SelfTest {
         check(edge(dark, end) < edge(plain, end) * 0.05 && abs(edge(dark, back) / edge(plain, back) - 1) < 0.02, String(format: "FILTRE : les aigus tombent à %.0f %%, puis reviennent à %.0f %%", 100 * edge(dark, end) / edge(plain, end), 100 * edge(dark, back) / edge(plain, back)))
         let thrown = pass(Int32(TR_THROW), 1, 2, 4, bright: true), dub = pass(Int32(TR_THROW), 1, 2, 4)
         check(gap(plain, thrown, (sec * 2)..<(sec * 4)) > 0.02 && gap(clear, dub, 0..<(sec * 4)) < 1e-4, "ÉCHO : les notes y partent, pas le kick")
+        print("— la gamme")
+        do {
+            let la = Scale(on: true, root: 9, mode: 1), mask = Int32(la.pitches)
+            check((48..<60).map { Int(tr_snap(mask, Int32($0))) } == [48, 48, 50, 50, 52, 53, 53, 55, 55, 57, 57, 59], "LA MINEUR : chaque note va à la plus proche, celle du dessous à égalité")
+            check(Scale.modes.allSatisfy { m in m.steps.first == 0 && Set(m.steps).count == m.steps.count } && (0..<12).allSatisfy { r in Scale.modes.indices.allSatisfy { k in let s = Scale(on: true, root: r, mode: k); return (0...127).allSatisfy { let n = Int(tr_snap(Int32(s.pitches), Int32($0))); return (0...127).contains(n) && s.pitches >> (n % 12) & 1 == 1 } } }, "les 18 modes, sur 12 toniques : jamais une note dehors")
+            func heard(_ t: Int) -> Int { let s = tr_state(); return withUnsafeBytes(of: s.heard) { Int($0.bindMemory(to: Int32.self)[t]) } }
+            func play(_ t: Int32, _ n: Int32) -> Int { _ = tr_note(t, n, 100); _ = render(0.05); let h = heard(Int(t)); _ = tr_note(t, n, 0); _ = render(0.05); return h }
+            tr_boot(); set(0, [P.engine: 21]); set(1, [P.engine: 8]); set(2, [P.engine: 8, P.tune: 3]); set(3, [P.engine: 8]); _ = render(0.05)
+            check(play(1, 61) == 61, "sans gamme : DO# reste DO#"); _ = tr_scale(mask, 1 << 3); _ = render(0.05)
+            check(play(1, 61) == 60 && play(1, 64) == 64, "avec : DO# devient DO, MI reste MI"); check(play(0, 61) == 61, "une grosse caisse n'y va pas"); check(play(3, 61) == 61, "une piste libre non plus")
+            check(play(2, 60) == 62, "TON compris : DO + 3 tombe sur RÉ, pas sur RÉ#")
+            _ = tr_set_step(0, 1, 0, Step(on: true, note: 66).c); _ = tr_play(true); _ = render(0.1); check(heard(1) == 65, "les pas aussi"); _ = tr_play(false)
+            _ = tr_scale(0, 0); _ = tr_play(true); _ = render(0.1); check(heard(1) == 66, "gamme arrêtée : le pas retrouve sa note"); _ = tr_play(false); _ = render(0.1)
+            var a = Arp(); a[A.on] = 1; a[A.chord] = 3; a[A.octaves] = 1; for (k, v) in a.v.enumerated() { _ = tr_arp(5, Int32(k), v) }; set(5, [P.engine: 8]); _ = tr_scale(mask, 0)
+            _ = tr_note(5, 57, 100); var set1 = Set<Int>(); for _ in 0..<40 { _ = render(0.05); set1.insert(heard(5)) }; _ = tr_note(5, 57, 0)
+            check(set1.subtracting([-1]) == [57, 60, 64], "l'arpège d'un accord MAJ de LA se plie : \(set1.sorted())")
+            var p = Project(); for t in 0..<8 { p.sounds[t][P.engine] = 8 }; p.sounds[0][P.engine] = 21
+            check(p.guessScale() == nil, "rien à deviner sans notes")
+            for (i, n) in [38, 38, 41, 45, 43, 38, 36, 40].enumerated() { p.patterns[0].lanes[1].steps[i * 2] = Step(on: true, note: n) }; for (i, n) in [62, 65, 69, 70, 67].enumerated() { p.patterns[0].lanes[2].steps[i * 3] = Step(on: true, note: n) }; p.patterns[0].lanes[0].steps[0] = Step(on: true, note: 37)
+            let g = p.guessScale(); check(g?.name == "RÉ MINEUR", "une ligne en RÉ mineur est reconnue : \(g?.name ?? "—")")
+            p.scale = Scale(on: true, root: 2, mode: 12, free: [3]); check((try? Project(data: p.encoded())) == p, "gardée dans le fichier")
+            check((try? Project(data: Project().encoded())) == Project() && !String(data: (try? Project().encoded()) ?? Data(), encoding: .utf8)!.contains("gamme"), "un projet sans gamme s'écrit comme avant")
+            if let f = Optional(Factory.project) { print("  (projet de départ : \(f.guessScale()?.name ?? "—"))") }
+        }
         print("— le morceau")
         do {
             /// Motif 1 : 4 kicks et 2 caisses en une mesure. Motif 2 : 1 kick, deux mesures. À 120 BPM, une mesure dure deux secondes.
@@ -378,6 +402,7 @@ enum SelfTest {
         if motifs { m.tick(); m.toggleMotifs(); if CommandLine.arguments.contains("--tiens") { try? Motifs.keep("MON MOTIF 1", store.project, 2); try? Motifs.keep("MA PISTE 1", store.project, 2, track: 4); m.track(4); m.braid.family = Motifs.families.count }; if CommandLine.arguments.contains("--partie") { m.track(5); m.braid.family = 6 }; if CommandLine.arguments.contains("--voix") { m.track(7); m.braid.family = Motifs.families.firstIndex { $0.name == "VOIX" }! }; if m.track == 7 { for _ in 0..<19 { m.nextMotif(1) } } else { m.nextMotif(1) } }
         if sounds { m.track(4); m.toggleSounds(); m.nextSound(1) }
         if arp { m.track(5); m.toggleArpPanel(); store.edit { $0.arps[5][A.on] = 1; $0.arps[5][A.order] = 2; $0.arps[5][A.chord] = 8; if CommandLine.arguments.contains("--transpose") { $0.arps[5][A.mode] = 1; $0.arps[5].load("École de Berlin/" + arpLibrary[3].motifs[1].name) } }; _ = tr_note(5, 57, 100); _ = render(0.4) }
+        if CommandLine.arguments.contains("--gamme") { m.track(5); store.edit { $0.scale = Scale(on: true, root: 9, mode: 9, free: [7]) }; m.tick(); _ = render(0.1); m.toggleScalePanel(); m.tick(); _ = render(0.08); m.tick(); m.tick() }
         if CommandLine.arguments.contains("--liaisons") {
             m.toggleLearning()
             var n = 20
@@ -513,6 +538,21 @@ enum SelfTest {
             click(.hold(2), .shift); check(m.holds(2), "Majuscule-clic : FILTRE reste enfoncé"); click(.hold(2)); check(!m.holds(2), "un clic le relâche")
             key(Face.holdKeys[4], .shift); check(m.holds(4), "au clavier aussi"); key(Face.holdKeys[4]); check(!m.holds(4), "et pareil pour le lâcher")
             m.mouseDown(with: ev(.leftMouseDown, at(.hold(1)))); m.releaseAll(); check(!m.holds(1), "la fenêtre perd la main : tout est lâché"); m.mouseUp(with: ev(.leftMouseUp, at(.hold(1))))
+            // la gamme
+            do {
+                let was = store.project, b = m.braid, k = b.bounds.width / BraidView.size.width
+                func tap(_ s: ScalePanel.Spot) { let r = ScalePanel.box(s), q = b.convert(CGPoint(x: r.midX * k, y: r.midY * k), to: nil); b.mouseDown(with: ev(.leftMouseDown, q)); b.mouseUp(with: ev(.leftMouseUp, q)); go() }
+                check(ScalePanel.spots.allSatisfy { s in let r = ScalePanel.box(s); return b.scale.at(CGPoint(x: r.midX, y: r.midY)) == s }, "chaque note, mode et piste de l'écran répond")
+                if b.browsing { key(53) }; click(.scale); check(b.open == .scale, "GAMME : l'écran des douze notes")
+                store.edit { $0.sounds[4][P.engine] = 8; $0.sounds[0][P.engine] = 21; $0.sounds[4][P.tune] = 0 }
+                tap(.note(4)); tap(.mode(4)); check(store.project.scale == Scale(on: true, root: 4, mode: 4), "MI, PHRYGIEN : et elle est en marche")
+                check(store.project.heard(4, 54) == 53 && store.project.heard(0, 54) == 54, "FA# s'affiche FA ; le kick garde sa note")
+                tap(.track(4)); tap(.track(0)); check(store.project.scale.free == [4] && store.project.heard(4, 54) == 54, "piste 5 libre ; une percussion ne se coche pas"); tap(.track(4))
+                m.track(4); store.edit { $0.patterns[0].lanes[4].steps[0] = Step(on: true, note: 52) }; click(.pattern(0)); go(); click(.page(0)); right(.pad(4, 0)); key(126); check(lane(4).steps[0].note == 53, "flèche du haut : le degré suivant, FA"); key(126); check(lane(4).steps[0].note == 55, "puis SOL"); key(125); check(lane(4).steps[0].note == 53, "et retour"); key(53); if b.open == nil { click(.scale) }
+                click(.scale, .shift); check(!store.project.scale.on && b.open == .scale, "Majuscule-clic : arrêtée"); right(.scale); check(store.project.scale.on, "clic droit : en marche"); tap(.on); check(!store.project.scale.on, "le bouton de l'écran aussi")
+                tap(.guess); check(store.project.scale.on, "D'APRÈS MES PAS : \(store.project.scale.name)"); store.undo.undo(); check(!store.project.scale.on, "et ça s'annule")
+                if b.open == .scale { click(.scale) }; check(!b.browsing, "GAMME de nouveau : la tresse revient"); store.edit { $0 = was }; m.track(0); go()
+            }
             // le contrôleur MIDI
             do {
                 let was = store.project, r = m.remote

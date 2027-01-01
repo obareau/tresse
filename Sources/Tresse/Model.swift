@@ -97,7 +97,7 @@ struct Project: Equatable {
     var global = G.all.map(\.start)
     var patterns = [Pattern](repeating: Pattern(), count: patternCount)
     var arps = [Arp](repeating: Arp(), count: trackCount)
-    var song = Song()
+    var song = Song(), scale = Scale()
     /// La durée d'une partie, en pas.
     func steps(_ p: SongPart) -> Int { patterns[p.pattern].longest * p.turns }
     var songSteps: Int { song.parts.reduce(0) { $0 + steps($1) } }
@@ -113,8 +113,9 @@ private struct FilePattern: Codable { var motif: Int, pistes: [FileLane] }
 private struct FileArp: Codable { var piste: Int, motif: String, reglages: [String: Float] }
 private struct FilePart: Codable { var motif: Int, tours: Int?, muettes: [Int]? }
 private struct FileSong: Codable { var joue: Bool?, boucle: Bool?, parties: [FilePart] }
+private struct FileScale: Codable { var joue: Bool?, tonique: String, mode: String, libres: [Int]? }
 private struct FileProject: Codable {
-    var format = "tresse", version = 1, nom: String, sons: [String]?, general: [String: Float], pistes: [[String: Float]], motifs: [FilePattern], arpeges: [FileArp]?, morceau: FileSong?
+    var format = "tresse", version = 1, nom: String, sons: [String]?, general: [String: Float], pistes: [[String: Float]], motifs: [FilePattern], arpeges: [FileArp]?, morceau: FileSong?, gamme: FileScale?
 }
 
 extension Project {
@@ -141,9 +142,10 @@ extension Project {
             let parties = song.parts.map { p -> FilePart in FilePart(motif: p.pattern + 1, tours: p.turns, muettes: p.mutes.isEmpty ? nil : p.mutes.map { $0 + 1 }.sorted()) }
             morceau = FileSong(joue: song.on, boucle: song.loop, parties: parties)
         }
+        let gamme = scale == Scale() ? nil : FileScale(joue: scale.on, tonique: Say.notes[scale.root], mode: Scale.modes[scale.mode].name, libres: scale.free.isEmpty ? nil : scale.free.map { $0 + 1 }.sorted())
         let e = JSONEncoder()
         e.outputFormatting = [.prettyPrinted, .sortedKeys]
-        return try e.encode(FileProject(nom: name, sons: labels, general: named(global, G.all), pistes: sounds.map { named($0, P.all) }, motifs: motifs, arpeges: arpeges.isEmpty ? nil : arpeges, morceau: morceau))
+        return try e.encode(FileProject(nom: name, sons: labels, general: named(global, G.all), pistes: sounds.map { named($0, P.all) }, motifs: motifs, arpeges: arpeges.isEmpty ? nil : arpeges, morceau: morceau, gamme: gamme))
     }
 
     init(data: Data) throws {
@@ -163,6 +165,9 @@ extension Project {
                 song.parts.append(SongPart(pattern: p.motif - 1, turns: fit(p.tours, 1, 1...64), mutes: Set(quiet)))
             }
             song.on = m.joue == true && !song.parts.isEmpty; song.loop = m.boucle == true
+        }
+        if let g = f.gamme, let r = Say.notes.firstIndex(of: g.tonique), let m = Scale.modes.firstIndex(where: { $0.name == g.mode }) {       // un mode inconnu ne s'invente pas
+            scale = Scale(on: g.joue == true, root: r, mode: m, free: Set((g.libres ?? []).filter { (1...trackCount).contains($0) }.map { $0 - 1 }))
         }
         for p in f.motifs where patterns.indices.contains(p.motif - 1) {
             for l in p.pistes where (1...trackCount).contains(l.piste) {
@@ -211,6 +216,8 @@ struct EngineInfo {
         .init(short: "CAISSE", name: "CAISSE CLAIRE", h: "de la peau au timbre", t: "équilibre des modes", m: "durée"),
         .init(short: "HAT", name: "CHARLESTON", h: "du métal au bruit", t: "coupure du passe-haut", m: "durée"),
     ]
+    /// Bruit, particules et percussions : leur hauteur n'est pas une note.
+    static let drums: Set<Int> = [17, 18, 21, 22, 23]
     /// Ceux qui ont leur propre enveloppe : DECAY et COULEUR n'y règlent que les ENV.
     static func enveloped(_ e: Int) -> Bool { (2...4).contains(e) || e >= 19 }
     static let chords = ["OCTAVE", "QUINTE", "SUS4", "MIN", "MIN7", "MIN9", "MIN11", "69", "MAJ9", "MAJ7", "MAJ"]

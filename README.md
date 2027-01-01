@@ -20,6 +20,7 @@ Au premier lancement, Espace fait jouer un projet de départ.
 - **La voix** : l'oscillateur VOIX dit 92 mots anglais (couleurs, chiffres, lettres, alphabet radio, vocabulaire de synthé) et des voyelles. Chaque pas peut dire le sien, et l'affiche : clic droit sur le pas, HARMONICS choisit la banque, MORPH le mot. 31 motifs parlés sont fournis.
 - **Les tiens** : GARDER CE SON, GARDER CE MOTIF (huit pistes, sons et tempo) ou GARDER LA PISTE (ses notes seules), dans les catalogues ou au clic droit. Ils restent d'un projet à l'autre, dans `~/Library/Application Support/Tresse`.
 - **Un séquenceur** de 16 motifs, 1 à 64 pas par piste, chaque piste à sa longueur. Par pas : note, force, durée, chance, répétitions, liaison, et des réglages verrouillés.
+- **La gamme commune** : une tonique et l'un des 18 modes, de MINEUR à HIRAJOSHI, pour toutes les pistes mélodiques. Pas, arpèges, clavier et MIDI jouent la note la plus proche dans la gamme ; les percussions n'y vont jamais, et chaque piste peut rester libre. Les pas ne sont pas réécrits : gamme arrêtée, ils retrouvent leurs notes. D'APRÈS MES PAS devine la gamme des motifs déjà posés.
 - **Le morceau** : des parties posées dans l'ordre, chacune avec son motif, son nombre de tours et ses pistes muettes. PLAY les joue à la suite, une fois ou en boucle. Cliquer une partie y va à la mesure suivante ; PRISE DU MORCEAU l'enregistre du début à la fin. Jusqu'à 64 parties, gardées dans le projet.
 - **L'écran** : une tresse à huit brins. Chaque brin vibre avec le son de sa piste, chaque perle est un pas.
 - **Les effets** : filtre et saturation par piste, écho calé sur le tempo, réverbération (celle de Rings), LFO, et la POMPE, où la piste 1 creuse les autres.
@@ -38,6 +39,8 @@ Au premier lancement, Espace fait jouer un projet de départ.
 ![La façade](docs/facade.png)
 
 ![Le catalogue des motifs](docs/motifs.png)
+
+![La gamme commune](docs/gamme.png)
 
 ![Le morceau](docs/morceau.png)
 
@@ -60,6 +63,7 @@ Au premier lancement, Espace fait jouer un projet de départ.
 | ⌘B, ⌘G | parcourir les sons, garder celui de la piste |
 | ⇧⌘B, ⇧⌘G | parcourir les motifs, garder celui en cours |
 | ⌘↓, ⌘↑ | le suivant, le précédent, dans le catalogue ouvert |
+| ⇧⌘K | la gamme commune ; Majuscule-clic sur GAMME : marche ou arrêt |
 | ⇧⌘M | composer le morceau ; Majuscule-clic sur MORCEAU : le jouer, ou non |
 | ⌘E, ⇧⌘E | arpégiateur : marche ou arrêt, réglages |
 | ⌘R, ⇧⌘R | prise, étagère des prises |
@@ -75,6 +79,7 @@ En REC pendant la lecture, tourner HARMONICS, TIMBRE, MORPH ou DECAY écrit le m
 - Un contrôleur se relie par ses CC à 7 bits. Les pads qui envoient des notes jouent les pistes. Tresse ne renvoie pas les valeurs vers les voyants du contrôleur. Un bouton sans fin doit envoyer 1 dans un sens et 127 dans l'autre.
 - Avec Link, charger un ensemble ou un projet dans une session à plusieurs garde le tempo de la session.
 - macOS demande l'accès au réseau local la première fois qu'on allume Link.
+- La gamme accorde les notes jouées, pas l'intérieur des oscillateurs ACCORD, CORDES et PUCE : leur accord garde ses intervalles.
 - Chaque piste joue une note à la fois ; les accords viennent des oscillateurs ACCORD, CORDES et PUCE.
 - Les sons appartiennent au projet, pas au motif : changer de motif garde les mêmes sons.
 

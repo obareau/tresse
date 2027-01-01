@@ -4,7 +4,7 @@ import Carbon.HIToolbox
 /// Ce qui se règle : un bouton de piste, un bouton général, ou une qualité du pas choisi.
 enum Dial: Hashable { case param(Int), global(Int), step(Int) }
 enum Zone: Hashable {
-    case play, rec, take, bars, split, shelf, hold(Int), when, tempo, sounds, motifs, song, arp, dial(Dial), engine(Int), pattern(Int), page(Int), follow
+    case play, rec, take, bars, split, shelf, hold(Int), when, tempo, sounds, motifs, song, scale, arp, dial(Dial), engine(Int), pattern(Int), page(Int), follow
     case track(Int), mute(Int), solo(Int), level(Int), pad(Int, Int), octave(Int), key(Int)
 }
 
@@ -56,7 +56,7 @@ enum Face {
                   (.mute(t), CGRect(x: 249, y: y + 3, width: 27, height: 26)), (.solo(t), CGRect(x: 280, y: y + 3, width: 27, height: 26))]
             for i in 0..<16 { z.append((.pad(t, i), pad(t, i))) }
         }
-        z += [(.octave(1), CGRect(x: 332, y: 748, width: 30, height: 34)), (.octave(-1), CGRect(x: 332, y: 788, width: 30, height: 34))]
+        z += [(.scale, CGRect(x: 329, y: 746, width: 37, height: 22)), (.octave(1), CGRect(x: 329, y: 774, width: 37, height: 22)), (.octave(-1), CGRect(x: 329, y: 802, width: 37, height: 21))]
         let w = (piano.width - 60) / CGFloat(whites)
         var white = 0, blacks: [(Zone, CGRect)] = [], ivory: [(Zone, CGRect)] = []
         for n in 0..<keyCount where white <= whites {

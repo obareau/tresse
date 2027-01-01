@@ -46,6 +46,11 @@ enum { TR_FILL, TR_ROLL, TR_SWEEP, TR_THROW, TR_TAPE, TR_HOLDS };
 bool tr_hold(int which, bool on);
 /// Joue ce motif : tout de suite à l'arrêt, à la mesure suivante en lecture. La chaîne va de `pattern` à `last`.
 bool tr_pattern(int pattern, int last);
+/// La gamme commune. pitches : un bit par note, DO en premier ; 0 : aucune. free : un bit par piste qui n'y va pas.
+/// Les percussions n'y vont jamais. Les pas gardent leurs notes : elles sont accordées au moment de sonner.
+bool tr_scale(int pitches, int free);
+/// La note de la gamme la plus proche ; à égalité, celle du dessous.
+int tr_snap(int pitches, int note);
 // Le morceau : des parties jouées dans l'ordre. Un tour dure la piste la plus longue du motif.
 enum { TR_SONG = 64 };
 /// mutes : un bit par piste qui se tait.
@@ -102,6 +107,7 @@ typedef struct {
     int32_t arp[TR_TRACKS], note[TR_TRACKS];                // le pas de l'arpège et sa note ; -1 s'il se tait
     float tempo; int32_t sync;                              // le tempo joué ; 0 : le nôtre ; 1 : attend une horloge MIDI ; 2 : la suit ; 3 : Ableton Link
     float duck;                                             // le gain de la pompe
+    int32_t heard[TR_TRACKS];                               // la dernière hauteur partie, TON compris
     int32_t song, turn, songNext, songFrom;                 // la partie en cours et ses tours finis ; celle qui attend ; celle d'où part PLAY. -1 : aucune
 } tr_state_t;
 tr_state_t tr_state(void);

@@ -34,6 +34,8 @@ extension SelfTest {
         fresh(); step(0, 0, 48) { $0.len = 128 }; _ = tr_play(true); _ = run(0.3); _ = tr_play(false); o = run(0.2); check(o.map(\.s) == [0x80], "l'arrêt relâche ce qui sonne")
         fresh(false); step(0, 0, 48); _ = tr_play(true); check(run(1).isEmpty, "sortie coupée : rien")
 
+        fresh(); _ = tr_scale(Int32(Scale(on: true, root: 9, mode: 1).pitches), 0); _ = tr_set(1, Int32(P.engine), 8); _ = tr_set(0, Int32(P.engine), 21); step(0, 0, 61); step(1, 0, 61); _ = tr_play(true); o = ons(run(0.5)); check(o.first { $0.s == 0x91 }?.a == 60 && o.first { $0.s == 0x90 }?.a == 61, "dans la gamme, la note sort accordée ; la percussion, telle quelle")
+
         // l'horloge envoyée
         fresh(false, true); o = run(1); check(abs(o.count - 48) <= 1 && o.allSatisfy { $0.s == 0xF8 }, "à l'arrêt, l'horloge bat déjà : \(o.count) impulsions par seconde à 120")
         _ = tr_set_global(Int32(G.swing), 0.6); _ = tr_play(true); o = run(4)
