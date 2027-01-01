@@ -6,6 +6,7 @@ if args.contains("--selftest") { exit(SelfTest.run()) }
 if args.contains("--selftest-gestes") { exit(SelfTest.gestures()) }
 if let f = after("--calibrer") { exit(SelfTest.calibrate(f)) }
 if args.contains("--selftest-presets") { exit(SelfTest.presets()) }
+if args.contains("--selftest-midi") { exit(SelfTest.midi()) }
 if args.contains("--selftest-arpege") { exit(SelfTest.arps()) }
 if args.contains("--selftest-motifs") { exit(SelfTest.motifs()) }
 if args.contains("--selftest-sorties") { exit(SelfTest.outputs()) }

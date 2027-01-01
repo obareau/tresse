@@ -7,7 +7,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BUILD="$HERE/build"
 APP="$BUILD/Tresse.app"
-VERSION="0.4.1"
+VERSION="0.5.0"
 
 echo "▸ compilation release (arm64 + x86_64)"
 # Deux compilations puis lipo : pour viser macOS 12, Swift lie une bibliothèque
@@ -34,6 +34,11 @@ UP="$HERE/Sources/CTresse/upstream"
 cp "$HERE/LICENSE" "$APP/Contents/Resources/Licences/LICENSE-Tresse.txt"
 cp "$UP/stmlib/LICENSE" "$APP/Contents/Resources/Licences/LICENSE-Mutable-Instruments.txt"
 cp "$UP/ORIGINE.txt" "$APP/Contents/Resources/Licences/"
+LK="$HERE/Sources/CLink/upstream"
+cp "$LK/link/LICENSE.md" "$APP/Contents/Resources/Licences/LICENSE-Ableton-Link.txt"
+cp "$LK/link/GNU-GPL-v2.0.md" "$APP/Contents/Resources/Licences/GNU-GPL-v2.0.txt"
+cp "$LK/asio/LICENSE_1_0.txt" "$APP/Contents/Resources/Licences/LICENSE-asio.txt"
+cp "$LK/ORIGINE.txt" "$APP/Contents/Resources/Licences/ORIGINE-Link.txt"
 cp "$BIN" "$APP/Contents/MacOS/Tresse"
 
 echo "▸ icône"
@@ -57,7 +62,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>CFBundleDisplayName</key><string>Tresse</string>
     <key>CFBundleExecutable</key><string>Tresse</string>
     <key>CFBundleIdentifier</key><string>com.robotariis.tresse</string>
-    <key>CFBundleVersion</key><string>6</string>
+    <key>CFBundleVersion</key><string>7</string>
     <key>CFBundleShortVersionString</key><string>${VERSION}</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
@@ -65,7 +70,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>LSApplicationCategoryType</key><string>public.app-category.music</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>CFBundleDevelopmentRegion</key><string>fr</string>
-    <key>NSHumanReadableCopyright</key><string>Licence MIT. Oscillateurs Plaits : Emilie Gillet. Tresse : Olivier Bareau, Robōtariis.</string>
+    <key>NSHumanReadableCopyright</key><string>App sous GPL v2 ou plus récente, code de Tresse sous MIT. Oscillateurs Plaits : Emilie Gillet. Tresse : Olivier Bareau, Robōtariis.</string>
+    <key>NSLocalNetworkUsageDescription</key><string>Ableton Link partage le tempo et la mesure avec les autres apps musicales de ton réseau.</string>
     <key>CFBundleDocumentTypes</key><array><dict>
         <key>CFBundleTypeName</key><string>Projet Tresse</string>
         <key>CFBundleTypeRole</key><string>Editor</string>

@@ -63,6 +63,18 @@ bool tr_arp_step(int track, int i, tr_step s);
 /// Pareil, depuis le fil MIDI.
 bool tr_midi_note(int track, int note, int vel);
 
+/// Le MIDI qui sort : piste 1 à 8 sur les canaux 1 à 8, et l'horloge si on l'envoie. host : l'heure où l'envoyer, dans l'unité de tr_render_at.
+typedef struct { double host; uint8_t size, data[3]; } tr_midi;
+bool tr_midi_mode(bool notes, bool clock, bool follow);     // follow : la lecture et le tempo suivent l'horloge reçue
+/// Ableton Link : tempo et mesure partagés avec les autres apps du réseau. startStop : le départ et l'arrêt aussi. Demande tr_render_at.
+bool tr_link(bool on, bool startStop, float tempo);
+int tr_link_peers(void);
+bool tr_midi_next(tr_midi *m);                              // un seul fil lit
+/// F8, FA, FB, FC, et F2 avec sa position. Depuis le fil MIDI.
+bool tr_midi_realtime(int status, int value, double host);
+/// Comme tr_render, en disant à quelle heure du Mac sonnera la première image, et la durée d'une image.
+void tr_render_at(float *l, float *r, uint32_t frames, double host, double perFrame);
+
 /// Un pas écrit par l'enregistrement en direct.
 typedef struct { int32_t pattern, track, step; tr_step s; int32_t arp; } tr_written;     // arp : écrit par l'arpégiateur
 bool tr_take_written(tr_written *w);
@@ -74,6 +86,7 @@ typedef struct {
     int32_t step[TR_TRACKS];
     uint32_t hits[TR_TRACKS];
     int32_t arp[TR_TRACKS], note[TR_TRACKS];                // le pas de l'arpège et sa note ; -1 s'il se tait
+    float tempo; int32_t sync;                              // le tempo joué ; 0 : le nôtre ; 1 : attend une horloge MIDI ; 2 : la suit ; 3 : Ableton Link
     float duck;                                             // le gain de la pompe
 } tr_state_t;
 tr_state_t tr_state(void);

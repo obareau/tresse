@@ -24,9 +24,9 @@ final class Machine: NSView {
 
     let store: Store, recorder = Recorder(), takes = Takes(), braid = BraidView(frame: .zero)
     var onTick: (() -> Void)?
-    var ports = (midi: "", output: "") { didSet { if ports != oldValue { redraw(captionBox) } } }
-    var outputMenu: (() -> NSMenu)?, midiMenu: (() -> NSMenu)?
-    private var outputBox = CGRect.zero, midiBox = CGRect.zero
+    var ports = (midi: "", output: "", clock: "") { didSet { if ports != oldValue { redraw(captionBox) } } }
+    var outputMenu: (() -> NSMenu)?, midiMenu: (() -> NSMenu)?, clockMenu: (() -> NSMenu)?
+    private var outputBox = CGRect.zero, midiBox = CGRect.zero, clockBox = CGRect.zero
     var problem: String? { didSet { if problem != oldValue { redraw(captionBox) } } }
     var midiLamp = false { didSet { if midiLamp != oldValue { redraw(captionBox) } } }
 
@@ -141,6 +141,8 @@ final class Machine: NSView {
         var w = tr_written()
         while tr_take_written(&w) { store.absorb(w); redraw(.pad(Int(w.track), Int(w.step) % 16)); if w.arp != 0, braid.open == .arp { braid.needsDisplay = true } }
         let s = tr_state(), now = CACurrentMediaTime()
+        store.follow(s)
+        if s.tempo != state.tempo || s.sync != state.sync { redraw(.tempo) }
         if Int(s.pattern) != pattern { pattern = Int(s.pattern); chosen = nil; needsDisplay = true }
         let steps = positions(s), old = positions(state)
         if follow, s.playing, chosen == nil, grabbed == nil, steps[track] / 16 != page { page = steps[track] / 16; needsDisplay = true }
@@ -306,7 +308,7 @@ final class Machine: NSView {
             if let k = kit, !m.whole { p.sounds[t] = k[0].applied(to: p.sounds[t]); p.labels[t] = k[0].name }
             else if let k = kit {
                 for i in 0..<trackCount { p.sounds[i] = k[i].mixed(to: p.sounds[i]); p.labels[i] = k[i].name }
-                p.global[G.tempo] = G.all[G.tempo].clamp(m.tempo); p.global[G.swing] = G.all[G.swing].clamp(m.swing)
+                if tr_link_peers() == 0 { p.global[G.tempo] = G.all[G.tempo].clamp(m.tempo) }; p.global[G.swing] = G.all[G.swing].clamp(m.swing)
             }
             func lane(_ x: Part?, _ i: Int) -> Lane { x?.fitted(engine: Int(p.sounds[i][P.engine]), root: roots[i]) ?? Lane() }
             if m.whole { for i in 0..<trackCount { p.patterns[q].lanes[i] = lane(m.parts[i], i) } } else { p.patterns[q].lanes[t] = lane(m.parts[0], t) }
@@ -520,7 +522,7 @@ final class Machine: NSView {
     override func mouseDown(with e: NSEvent) {
         window?.makeFirstResponder(self)
         if e.modifierFlags.contains(.control) { return rightMouseDown(with: e) }
-        for (b, m) in [(outputBox, outputMenu), (midiBox, midiMenu)] where b.contains(point(e)) {
+        for (b, m) in [(outputBox, outputMenu), (midiBox, midiMenu), (clockBox, clockMenu)] where b.contains(point(e)) {
             m?().popUp(positioning: nil, at: CGPoint(x: area(b).minX, y: area(b).minY), in: self); return
         }
         guard let z = Face.hit(point(e)) else { return }
@@ -535,6 +537,7 @@ final class Machine: NSView {
         case .sounds: toggleSounds()
         case .motifs: toggleMotifs()
         case .arp: if shift { toggleArp() } else { toggleArpPanel() }
+        case .tempo where state.sync == 1 || state.sync == 2: tell("Le tempo vient de l'horloge MIDI reçue · Horloge, en bas à droite, pour reprendre la main")
         case .tempo: store.begin(); startValue = store.project.global[G.tempo]
         case .dial(let d):
             store.begin()
@@ -592,6 +595,7 @@ final class Machine: NSView {
             let n = Int((startValue + Float(dy) / (fine ? 16 : 6)).rounded())
             if abs(dy) > 3 { moved = true }
             if moved { bars = n }
+        case .tempo where state.sync == 1 || state.sync == 2: break
         case .tempo: set(.global(G.tempo), ((startValue + Float(dy) * (fine ? 0.1 : 0.5)) * 10).rounded() / 10); redraw(.tempo)
         case .dial(let d) where !Face.isSwitch(d): turn(d, from: startValue, by: dy, fine: fine)
         case .level(let t): drag(level: t, point(e))
@@ -639,7 +643,7 @@ final class Machine: NSView {
     override func scrollWheel(with e: NSEvent) {
         guard e.momentumPhase == [], grabbed == nil, let z = Face.hit(point(e)) else { return }
         let d: Dial
-        switch z { case .dial(let x) where !Face.isSwitch(x): d = x; case .tempo: d = .global(G.tempo); default: return }
+        switch z { case .dial(let x) where !Face.isSwitch(x): d = x; case .tempo: if state.sync == 1 || state.sync == 2 { return }; d = .global(G.tempo); default: return }
         let raw = e.isDirectionInvertedFromDevice ? -e.scrollingDeltaY : e.scrollingDeltaY, k = spec(d)
         store.begin()
         wheel = (z, (wheel.0 == z ? wheel.1 : 0) + raw * (e.hasPreciseScrollingDeltas ? 1 : 10))
@@ -817,8 +821,9 @@ final class Machine: NSView {
             let on = braid.open == (z == .sounds ? .sounds : .motifs), t = Ink.key(r, 6, down: down || on, on ? Ink.orange : Ink.cap)
             Ink.center(Ink.text(z == .sounds ? "SONS" : "MOTIFS", 10, on ? Ink.black : Ink.paper, bold: true, kern: 1), t.midX, t.midY)
         case .tempo:
-            Ink.center(Ink.text(Say.global(G.tempo, store.project.global[G.tempo]), 25, Ink.orange, bold: true), r.midX, r.midY - 5)
-            Ink.center(Ink.text("BPM", 8.5, Ink.c(0xE8E4DC, 0.55), kern: 2), r.midX, r.maxY - 8)
+            let sync = state.sync
+            Ink.center(Ink.text(Say.global(G.tempo, sync == 2 ? state.tempo : store.project.global[G.tempo]), 25, Ink.orange, bold: true), r.midX, r.midY - 5)
+            Ink.center(Ink.text(["BPM", "ATTEND LE MIDI", "SUIT LE MIDI", "LINK"][Int(sync)], 8.5, Ink.c(0xE8E4DC, sync == 0 ? 0.55 : 0.95), kern: sync == 0 || sync == 3 ? 2 : 0.5), r.midX, r.maxY - 8)
         case .engine(let i):
             let on = i == engine(track), t = Ink.key(r, 6, down: down || on, on ? Ink.orange : Ink.cap)
             Ink.center(Ink.text(EngineInfo.all[i].short, 10.5, on ? Ink.black : Ink.paper, bold: on), t.midX, t.midY)
@@ -992,7 +997,7 @@ final class Machine: NSView {
         /// Une étiquette cliquable, posée de droite à gauche.
         func tag(_ title: String, _ text: String) -> CGRect {
             var n = text
-            while n.count > 1, Ink.text(n, 11.5, Ink.paper).size().width > 210 { n = String(n.dropLast(n.hasSuffix("…") ? 2 : 1)) + "…" }
+            while n.count > 1, Ink.text(n, 11.5, Ink.paper).size().width > 150 { n = String(n.dropLast(n.hasSuffix("…") ? 2 : 1)) + "…" }
             let a = Ink.text(title, 9.5, Ink.orange, bold: true, kern: 1), b = Ink.text(n + " ▾", 11.5, Ink.c(0xE8E4DC)), w = a.size().width + b.size().width + 24
             let r = CGRect(x: x - w, y: y - 4, width: w, height: 22)
             Ink.cap.setFill(); Ink.round(r, 6).fill()
@@ -1000,7 +1005,7 @@ final class Machine: NSView {
             x = r.minX - 8
             return r
         }
-        outputBox = tag("SORTIE", ports.output); midiBox = tag("MIDI", ports.midi)
+        outputBox = tag("SORTIE", ports.output); midiBox = tag("MIDI", ports.midi); clockBox = tag("HORLOGE", ports.clock)
         (midiLamp ? Ink.orange : Ink.edge).setFill(); NSBezierPath(ovalIn: CGRect(x: x - 10, y: y + 3, width: 8, height: 8)).fill()
         x -= 18
         if let p = problem { let t = Ink.text(p, 11.5, Ink.orange, bold: true); t.draw(at: CGPoint(x: x - t.size().width, y: y)); x -= t.size().width + 8 }

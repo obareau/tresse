@@ -4,6 +4,7 @@
 #endif
 #include "CTresse.h"
 #include "arp.h"
+#include "CLink.h"
 
 #include <algorithm>
 #include <atomic>
@@ -45,8 +46,8 @@ template <typename T, uint32_t N> struct Ring {     // un seul qui écrit, un se
     void clear() { w = 0; r = 0; }
 };
 
-enum Kind : uint8_t { SET, GLOBAL, STEP, LENGTH, PLAY, REC, PATTERN, NOTE, TAKE, TAKE_END, TASTE, ARP, ARPSTEP };
-struct Cmd { Kind kind; int16_t a, b, c; float f; tr_step s; };
+enum Kind : uint8_t { SET, GLOBAL, STEP, LENGTH, PLAY, REC, PATTERN, NOTE, TAKE, TAKE_END, TASTE, ARP, ARPSTEP, MIDI_MODE, REALTIME, LINK };
+struct Cmd { Kind kind; int16_t a, b, c; float f; tr_step s; double host = 0; };
 
 struct Svf {                            // filtre à état variable, forme topologique
     float s1 = 0, s2 = 0, g = 0, a = 0;
@@ -100,9 +101,20 @@ struct Track {
     Svf lp, hp;
 };
 
+/// L'horloge MIDI reçue, 24 impulsions par noire. Les instants sont ceux du Mac ; `phase` est celui, lissé, de la dernière impulsion.
+struct Follow {
+    bool on, alive, armed; int64_t tick, from, stopped; int spp, n;
+    double last, phase, period, hist[24];
+};
+
 struct Engine {
     Track t[TR_TRACKS]; Arp arp[TR_TRACKS]; double freePos;  // l'heure de l'arpège quand rien ne joue
     float g[TR_GLOBALS];
+    // le MIDI qui sort, et l'heure du Mac au début du bloc
+    bool outNotes, outClock; int64_t outTick; int sent[TR_TRACKS]; Follow f; double host, perFrame, hostNext, inc;
+    bool link, announce, others; double shift;      // Ableton Link ; un départ à annoncer ; les autres jouent ; l'écart entre nos pas et ceux de la session
+    float tempo() const { return link ? float(lk_tempo()) : f.on && f.period > 0 ? float(std::max(20.0, std::min(320.0, 2.5 * SR * perFrame / f.period))) : g[TR_TEMPO]; }
+    void emit(double at, int size, int a, int b = 0, int c = 0); void ticks(double from); void realtime(int status, int value, double at); double pull(); void locate(double);
     tr_step steps[TR_PATTERNS][TR_TRACKS][TR_STEPS];
     uint8_t len[TR_PATTERNS][TR_TRACKS];
 
@@ -130,19 +142,20 @@ struct Engine {
     void arpKey(int, int, int); void arpBuild(Arp &); void arpFire(int, double at); void arps(double now);
     double swung(double at) const;
     float rnd() { seed = seed * 1664525u + 1013904223u; return (seed >> 8) / 16777216.f; }
-    double perBlock() const { return B * double(g[TR_TEMPO]) * 4 / 60 / SR; }       // pas par bloc
+    double perBlock() const { return B * double(tempo()) * 4 / 60 / SR; }       // pas par bloc
 };
 static Engine e;
 
 Ring<Cmd, 65536> uiQ;
 Ring<Cmd, 1024> midiQ;
-Ring<tr_written, 1024> written;
+Ring<tr_written, 1024> written; Ring<tr_midi, 2048> midiOut;
 Ring<float, 1 << 20> take;
 std::atomic<bool> lost{false}, sTakeCut{false};
 std::atomic<int> sTake{0}, sTakeBars{0};
 std::atomic<double> sTakeAt{0};
 std::atomic<float> peaks[10], scope[TR_TRACKS][TR_SCOPE];
 std::atomic<uint32_t> scopeAt{0}, hits[TR_TRACKS];
+std::atomic<float> sTempo; std::atomic<int> sSync;
 std::atomic<int> sPattern, sQueued, sStep[TR_TRACKS], sArp[TR_TRACKS], sNote[TR_TRACKS];
 std::atomic<bool> sPlaying, sRec;
 std::atomic<double> sPos;
@@ -179,6 +192,10 @@ void Engine::boot() {
         a.restart();
     }
     freePos = 0;
+    outNotes = outClock = false; outTick = 0; host = hostNext = 0; perFrame = 1; inc = 0;
+    link = announce = others = false; shift = 0;
+    std::memset(static_cast<void *>(&f), 0, sizeof f); f.spp = -1;
+    for (int &n : sent) n = -1;
     playing = rec = false; pattern = 0; queued = -1; chainFrom = chainTo = queuedTo = 0;
     pos = 0; next = start = 0; seed = 1;
     std::memset(dly, 0, sizeof dly); dw = 0; dtime = 12000; dlp[0] = dlp[1] = dhp[0] = dhp[1] = 0;
@@ -231,6 +248,76 @@ void Engine::fireStep(int k, int64_t n) {
     fire(k, s.note, s.vel / 127.f, float(gate / perBlock()), s.slide, s.lock);
 }
 
+/// `at` : en échantillons, depuis le début du bloc.
+void Engine::emit(double at, int size, int a, int b, int c) { midiOut.push({host + at * perFrame, uint8_t(size), {uint8_t(a), uint8_t(b), uint8_t(c)}}); }
+/// Les impulsions de ce bloc. Elles tombent avec le son, et ne suivent pas le swing.
+void Engine::ticks(double from) {
+    for (; double(outTick) / 6 < from + inc; outTick++) if (outClock && !f.on) {
+        double at = (double(outTick) / 6 - from) / inc * B + kTakeLead;
+        if (announce && outTick >= 0) { announce = false; emit(at - 48, 1, 0xFA); }     // le départ, une milliseconde avant sa première impulsion
+        emit(at, 1, 0xF8);
+    }
+}
+/// Saute à cet endroit du morceau, sur la grille du motif en cours.
+void Engine::locate(double to) {
+    pos = to; next = int64_t(std::ceil(pos - 1e-9)); outTick = int64_t(std::ceil(pos * 6 - 1e-9));
+    for (auto &x : t) x.again = 0;
+    for (Arp &a : arp) { if (a.step) a.clear(); a.origin = 0; a.tick = int64_t(std::ceil(pos / a.rate() - 1e-9)); }
+}
+void Engine::realtime(int status, int value, double at) {
+    if (!f.on) return;
+    const double second = SR * perFrame;
+    switch (status) {
+    case 0xF2: f.spp = value; break;                                                // la position, en doubles croches
+    case 0xFA: f.armed = true; f.from = 0; break;                                   // on part à l'impulsion suivante
+    case 0xFB: f.armed = true; f.from = f.spp >= 0 ? 6 * int64_t(f.spp) : f.stopped; break;
+    case 0xFC:
+        f.armed = false; f.spp = -1;
+        if (playing) { f.stopped = int64_t(std::floor(pos * 6 + 0.5)); handle({PLAY, 0, 0, 0, 0, {}}); }
+        break;
+    case 0xF8:
+        if (!f.alive || at - f.last > 0.25 * second || at <= f.last - 0.25 * second) {
+            if (f.period <= 0) f.period = 2.5 * second / g[TR_TEMPO];
+            f.alive = true; f.n = 0; f.phase = at;
+            f.tick = playing ? int64_t(std::floor(pos * 6 + 0.5)) : 0;              // elle revient : on reprend où on en est
+        } else {
+            int m = std::min(f.n, 24);
+            f.period = (at - f.hist[(f.n - m) % 24]) / m;
+            f.phase += f.period; f.phase += (at - f.phase) * (f.n < 4 ? 1 : 0.25);
+            f.tick++;
+        }
+        f.hist[f.n % 24] = at; f.n++; f.last = at;
+        if (f.n > 4800) f.n -= 2400;                                                // un multiple de 24
+        if (f.armed) {
+            f.armed = false; f.spp = -1;
+            if (playing) handle({PLAY, 0, 0, 0, 0, {}});
+            handle({PLAY, 1, 0, 0, 0, {}});
+            f.tick = f.from; f.phase = at;
+            if (f.from > 0) {
+                int longest = 1;
+                for (int k = 0; k < TR_TRACKS; k++) longest = std::max(longest, int(len[pattern][k]));
+                locate(double(f.from) / 6); start = next - next % longest;
+            }
+        }
+    }
+}
+/// De combien avancer pour rester avec l'horloge reçue : un peu plus vite ou un peu moins, jamais d'un saut.
+double Engine::pull() {
+    double step = perBlock();
+    if (link) {
+        double off = lk_beat(host + kTakeLead * perFrame) * 4 + shift - pos;
+        if (std::fabs(off) > 1) {           // la session a changé sous nos pieds : on rejoint sa mesure par le plus court
+            double turn = 16 * std::floor(off / 16 + 0.5);
+            shift -= turn; off -= turn;
+            if (std::fabs(off) > 1) { locate(pos + off); while (start > next) start -= 16; off = 0; }
+        }
+        return step * (1 + std::max(-0.4, std::min(0.6, off / 1.5)));
+    }
+    if (!f.on || !f.alive) return step;
+    double want = (double(f.tick) + (host + kTakeLead * perFrame - f.phase) / f.period) / 6;
+    return step * (1 + std::max(-0.4, std::min(0.6, (want - pos) / 1.5)));
+}
+
 /// Le pas `next` va partir : la prise commence-t-elle ici, ou finit-elle ?
 void Engine::takeAtStep() {
     if (takePhase == 1 && (next - start) % 16 == 0) {
@@ -238,14 +325,20 @@ void Engine::takeAtStep() {
         takeFrom = clock + kTakeLead;
     } else if (takePhase == 2 && takeTo < 0 && takeBars > 0 && next == takeStep + 16 * int64_t(takeBars)) {
         // la durée exacte, à l'échantillon, et non au bloc
-        takeStop(clock + int64_t(std::llround((takePos + 16.0 * takeBars - pos) / perBlock() * B)) + kTakeLead, false);
+        takeStop(clock + int64_t(std::llround((takePos + 16.0 * takeBars - pos) / inc * B)) + kTakeLead, false);
         if (takeHalt) handle({PLAY, 0, 0, 0, 0, {}});
     }
 }
 void Engine::takeStop(int64_t at, bool cut) { takeTo = at; takeCut = cut; }
 
 void Engine::sequence() {
-    if (!playing) { arps(freePos); freePos += perBlock(); return; }
+    if (f.alive && host - f.last > 0.6 * SR * perFrame) f.alive = false;
+    if (link && lk_shares_start() && lk_playing() != others) {
+        others = !others;
+        if (others != playing) handle({PLAY, others, 1, 0, 0, {}});
+    }
+    inc = playing ? pull() : perBlock();
+    if (!playing) { arps(freePos); ticks(freePos); freePos += inc; return; }
     for (;;) {
         double at = double(next) + ((next - start) & 1 ? g[TR_SWING] * 0.5 : 0);
         if (pos < at) break;
@@ -272,7 +365,8 @@ void Engine::sequence() {
         }
     }
     arps(pos);
-    pos += perBlock();
+    ticks(pos);
+    pos += inc;
 }
 
 /// Le swing de la grille, étendu à tout instant : un pas sur deux s'étire, le suivant se resserre.
@@ -425,7 +519,10 @@ void Engine::live(int k, int note, int vel) {
 void Engine::handle(const Cmd &c) {
     switch (c.kind) {
     case SET: t[c.a].p[c.b] = c.f; break;
-    case GLOBAL: g[c.b] = c.f; break;
+    case GLOBAL:
+        g[c.b] = c.f;
+        if (link && c.b == TR_TEMPO && std::fabs(lk_tempo() - c.f) > 0.005) lk_set_tempo(c.f, host + kTakeLead * perFrame);
+        break;
     case STEP: steps[c.a][c.b][c.c] = c.s; break;
     case LENGTH: len[c.a][c.b] = uint8_t(c.c); break;
     case REC: rec = c.a; break;
@@ -445,14 +542,30 @@ void Engine::handle(const Cmd &c) {
         break;
     }
     case ARPSTEP: arp[c.a].s[c.b] = c.s; arpBuild(arp[c.a]); break;
+    case MIDI_MODE:
+        outNotes = c.a; outClock = c.b;
+        if (f.on != bool(c.c)) { std::memset(static_cast<void *>(&f), 0, sizeof f); f.on = c.c; f.spp = -1; }
+        break;
+    case LINK: link = c.a; others = link && playing; if (link) { lk_capture(); others = lk_playing(); shift = 0; if (playing) lk_align(pos / 4, host + kTakeLead * perFrame); } break;
+    case REALTIME: realtime(c.a, c.b, c.host); break;
     case PLAY:
         if (bool(c.a) == playing) break;
         playing = c.a;
+        outTick = playing ? 0 : int64_t(std::ceil(freePos * 6));
+        if (outClock && !f.on && !playing && !announce) emit(kTakeLead, 1, 0xFC);
+        announce = playing;
+        if (playing) f.tick = 0;
         if (playing) {
-            pos = 0; next = start = 0;
+            pos = 0; next = start = 0; shift = 0;
+            if (link) {         // à plusieurs, on attend le début de mesure : d'ici là, pos est négatif
+                double at = host + kTakeLead * perFrame;
+                if (c.b) lk_join(); else { lk_play(at); others = lk_shares_start(); }
+                pos = lk_beat(at) * 4; outTick = int64_t(std::ceil(pos * 6 - 1e-6));
+            }
             for (auto &x : t) { x.lfo = 0; x.again = 0; x.skip = -1; }
             for (Arp &a : arp) { if (a.step) a.clear(); a.origin = 0; a.tick = 0; a.restart(); }
         } else {
+            if (link && !c.b) { lk_stop(host + kTakeLead * perFrame); if (lk_shares_start()) others = false; }
             if (takePhase == 1) takePhase = 0;
             if (takePhase == 2 && takeTo < 0) takeStop(clock + kTakeLead, true);
             for (Arp &a : arp) {        // un accord maintenu s'arrête avec la lecture ; un accord tenu continue
@@ -494,6 +607,14 @@ void Engine::voice(int k, float *l, float *r, float *dl, float *rv) {
         if (!x.nextSlide) x.note = x.target;
         std::copy(x.nextLock, x.nextLock + TR_LOCKS, x.lock);
         x.chip = 1;
+        int n = std::max(0, std::min(127, int(x.target + 0.5f))), was = sent[k];
+        bool out = outNotes && p[TR_MUTE] < 0.5f, tie = x.nextSlide && was >= 0;
+        if (was >= 0 && !(tie && out)) { emit(0, 3, 0x80 | k, was); sent[k] = -1; }
+        if (out && !(tie && was == n)) {
+            emit(0, 3, 0x90 | k, n, std::max(1, std::min(127, int(x.vel * 127 + 0.5f))));
+            if (tie) emit(0, 3, 0x80 | k, was);                                     // liée : la nouvelle note part avant que l'ancienne finisse
+            sent[k] = n;
+        }
         if (k == 0 && p[TR_MUTE] < 0.5f) duckEnv = 1;
     }
     // le glissé : de 5 ms à 0,5 s
@@ -503,6 +624,7 @@ void Engine::voice(int k, float *l, float *r, float *dl, float *rv) {
     float trig = x.gate && x.low == 0 ? 1.f : 0.f;
     if (x.low > 0) x.low--;
     if (x.gate && x.gateLeft >= 0 && (x.gateLeft -= 1) < 0) x.gate = false;
+    if (!x.gate && x.wait == 0 && sent[k] >= 0) { emit(kTakeLead, 3, 0x80 | k, sent[k]); sent[k] = -1; }
     float level = x.gates[kLead - 3];
     std::copy_backward(x.gates, x.gates + kLead - 1, x.gates + kLead);
     x.gates[0] = trig;
@@ -586,7 +708,7 @@ void Engine::block() {
     float dl[2 * plaits::kMaxBlockSize] = {}, rv[2 * plaits::kMaxBlockSize] = {}, wl[plaits::kMaxBlockSize], wr[plaits::kMaxBlockSize];
     std::fill(outL, outL + B, 0.f); std::fill(outR, outR + B, 0.f);
     // la pompe : la piste 1 creuse les autres
-    duckEnv *= std::exp(-float(B) / SR / (0.35f * 60 / g[TR_TEMPO]));
+    duckEnv *= std::exp(-float(B) / SR / (0.35f * 60 / tempo()));
     float want = 1 - g[TR_PUMP] * std::min(1.f, duckEnv * 1.25f);
     duck += (want - duck) * (want < duck ? 0.12f : 0.4f);
     for (int k = 0; k < TR_TRACKS; k++) voice(k, outL, outR, dl, rv);
@@ -595,7 +717,7 @@ void Engine::block() {
     // l'écho : croisé, réglé sur le tempo ; changer sa durée tord la bande
     const int M = (1 << 18) - 1;
     int di = std::max(0, std::min(TR_DLY_TIMES - 1, int(g[TR_DLY_TIME] + 0.5f)));
-    float goal = std::min(260000.f, tr_dly_steps[di] * SR * 15 / g[TR_TEMPO]), feed = g[TR_DLY_FEED] * 1.02f;
+    float goal = std::min(260000.f, tr_dly_steps[di] * SR * 15 / tempo()), feed = g[TR_DLY_FEED] * 1.02f;
     for (int i = 0; i < B; i++) {
         dtime += (goal - dtime) * 0.00015f;
         int n = int(dtime); float fr = dtime - n, o[2];
@@ -639,7 +761,8 @@ void Engine::block() {
     // en dernier, et seulement si ça change : 0 veut dire que tout est dans la file
     if (takePhase != takeShown) sTake = takeShown = takePhase;
 
-    sPlaying = playing; sRec = rec; sPattern = pattern; sQueued = queued; sPos = playing ? pos - double(start) : 0; sDuck = duck;
+    sPlaying = playing; sRec = rec; sPattern = pattern; sQueued = queued; sPos = playing ? std::max(0.0, pos - double(start)) : 0; sDuck = duck;
+    sTempo = tempo(); sSync = link ? 3 : !f.on ? 0 : f.alive ? 2 : 1;
 }
 
 }  // namespace
@@ -647,7 +770,7 @@ void Engine::block() {
 extern "C" {
 
 void tr_boot(void) {
-    uiQ.clear(); midiQ.clear(); written.clear(); take.clear();
+    uiQ.clear(); midiQ.clear(); midiOut.clear(); sTempo = 120; sSync = 0; written.clear(); take.clear();
     lost = false; sTake = 0; sTakeBars = 0; sTakeCut = false; sTakeAt = 0; scopeAt = 0;
     for (auto &p : peaks) p = 0;
     for (auto &s : scope) for (auto &v : s) v = 0;
@@ -671,10 +794,15 @@ struct FlushDenormals {
 #endif
 };
 
-void tr_render(float *l, float *r, uint32_t frames) {
+void tr_render(float *l, float *r, uint32_t frames) { tr_render_at(l, r, frames, e.hostNext, 1); }
+void tr_render_at(float *l, float *r, uint32_t frames, double host, double perFrame) {
     FlushDenormals flush;
+    // l'heure donnée par la carte tremble un peu : on la lisse, sauf si elle saute
+    double off = host - e.hostNext, at = perFrame == e.perFrame && std::fabs(off) < 0.005 * SR * perFrame ? e.hostNext + off * 0.05 : host;
+    e.perFrame = perFrame; e.hostNext = at + frames * perFrame; e.host = at;
+    if (e.link) lk_capture();
     for (uint32_t i = 0; i < frames;) {
-        if (e.left == 0) { e.block(); e.left = B; }
+        if (e.left == 0) { e.host = at + i * perFrame; e.block(); e.left = B; }
         uint32_t n = std::min(uint32_t(e.left), frames - i);
         std::copy_n(e.outL + B - e.left, n, l + i);
         if (r) std::copy_n(e.outR + B - e.left, n, r + i);
@@ -699,11 +827,19 @@ bool tr_taste(int t, int n, int v) { return in(t, TR_TRACKS) && in(n, 128) && in
 bool tr_arp(int t, int p, float v) { return in(t, TR_TRACKS) && in(p, TR_ARP_PARAMS) && std::isfinite(v) && ui(ARP, t, p, 0, v); }
 bool tr_arp_step(int t, int i, tr_step s) { return in(t, TR_TRACKS) && in(i, TR_ARP_STEPMAX) && uiQ.push({ARPSTEP, int16_t(t), int16_t(i), 0, 0, s}); }
 bool tr_midi_note(int t, int n, int v) { return in(t, TR_TRACKS) && in(n, 128) && in(v, 128) && midiQ.push({NOTE, int16_t(t), int16_t(n), int16_t(v), 0, {}}); }
+bool tr_midi_mode(bool notes, bool clock, bool follow) { return ui(MIDI_MODE, notes, clock, follow); }
+bool tr_midi_realtime(int status, int value, double host) { return midiQ.push({REALTIME, int16_t(status), int16_t(value), 0, 0, {}, host}); }
+bool tr_link(bool on, bool startStop, float tempo) {
+    if (on) { lk_enable(true, tempo); lk_start_stop(startStop); return ui(LINK, 1, 0, 0); }
+    bool ok = ui(LINK, 0, 0, 0); lk_enable(false, tempo); return ok;
+}
+int tr_link_peers(void) { return lk_peers(); }
+bool tr_midi_next(tr_midi *m) { return midiOut.pop(*m); }
 bool tr_take_written(tr_written *w) { return written.pop(*w); }
 
 tr_state_t tr_state(void) {
     tr_state_t s;
-    s.playing = sPlaying; s.rec = sRec; s.pattern = sPattern; s.queued = sQueued; s.pos = sPos; s.duck = sDuck;
+    s.playing = sPlaying; s.rec = sRec; s.pattern = sPattern; s.queued = sQueued; s.pos = sPos; s.duck = sDuck; s.tempo = sTempo; s.sync = sSync;
     for (int k = 0; k < TR_TRACKS; k++) { s.step[k] = sStep[k]; s.hits[k] = hits[k]; s.arp[k] = sArp[k]; s.note[k] = sNote[k]; }
     return s;
 }

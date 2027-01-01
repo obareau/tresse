@@ -3,8 +3,8 @@ import CTresse
 
 /// Les vérifications, sans carte son : le moteur calcule aussi vite qu'il peut.
 enum SelfTest {
-    private static var bad = 0
-    private static func check(_ ok: Bool, _ what: String) { print((ok ? "✓ " : "✗ ") + what); if !ok { bad += 1 } }
+    static var bad = 0
+    static func check(_ ok: Bool, _ what: String) { print((ok ? "✓ " : "✗ ") + what); if !ok { bad += 1 } }
     private static func render(_ seconds: Double) -> ([Float], [Float]) {
         let n = Int(seconds * 48_000)
         var l = [Float](repeating: 0, count: n), r = l
@@ -236,6 +236,7 @@ enum SelfTest {
         let store = Store(); store.replace(Factory.project)
         _ = render(0.1); _ = tr_pattern(2, 3); _ = tr_play(true); _ = render(2.9)
         let m = Machine(store: store)
+        m.ports = ("toutes", "Sortie du Mac", "interne")
         if motifs { m.tick(); m.toggleMotifs(); if CommandLine.arguments.contains("--tiens") { try? Motifs.keep("MON MOTIF 1", store.project, 2); try? Motifs.keep("MA PISTE 1", store.project, 2, track: 4); m.track(4); m.braid.family = Motifs.families.count }; if CommandLine.arguments.contains("--partie") { m.track(5); m.braid.family = 6 }; if CommandLine.arguments.contains("--voix") { m.track(7); m.braid.family = Motifs.families.firstIndex { $0.name == "VOIX" }! }; if m.track == 7 { for _ in 0..<19 { m.nextMotif(1) } } else { m.nextMotif(1) } }
         if sounds { m.track(4); m.toggleSounds(); m.nextSound(1) }
         if arp { m.track(5); m.toggleArpPanel(); store.edit { $0.arps[5][A.on] = 1; $0.arps[5][A.order] = 2; $0.arps[5][A.chord] = 8; if CommandLine.arguments.contains("--transpose") { $0.arps[5][A.mode] = 1; $0.arps[5].load("École de Berlin/" + arpLibrary[3].motifs[1].name) } }; _ = tr_note(5, 57, 100); _ = render(0.4) }

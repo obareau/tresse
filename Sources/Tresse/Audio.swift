@@ -6,6 +6,9 @@ final class Audio {
     private var engine = AVAudioEngine()
     private var fallback: Timer?, observer: NSObjectProtocol?, restart: DispatchWorkItem?
     private var watching = false
+    private let lateness = UnsafeMutablePointer<Double>.allocate(capacity: 1)
+    /// Une seconde, dans l'unité de mach_absolute_time.
+    static let second: Double = { var t = mach_timebase_info_data_t(); mach_timebase_info(&t); return 1e9 * Double(t.denom) / Double(t.numer) }()
     let muted = ProcessInfo.processInfo.environment["TRESSE_MUTE"] == "1"
     private(set) var problem: String?, detail = ""
     /// La carte qui joue en ce moment.
@@ -31,10 +34,13 @@ final class Audio {
         }
         let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)!
         engine = AVAudioEngine()
-        let source = AVAudioSourceNode(format: format) { _, _, frames, list in
+        let late = lateness, perFrame = Self.second / 48_000
+        late.pointee = 0
+        let source = AVAudioSourceNode(format: format) { _, time, frames, list in
             let b = UnsafeMutableAudioBufferListPointer(list)
             guard let l = b[0].mData?.assumingMemoryBound(to: Float.self) else { return noErr }
-            tr_render(l, b.count > 1 ? b[1].mData?.assumingMemoryBound(to: Float.self) : nil, frames)
+            let t = time.pointee.mFlags.contains(.hostTimeValid) ? time.pointee.mHostTime : mach_absolute_time()
+            tr_render_at(l, b.count > 1 ? b[1].mData?.assumingMemoryBound(to: Float.self) : nil, frames, Double(t) + late.pointee, perFrame)
             return noErr
         }
         engine.attach(source)
@@ -51,6 +57,7 @@ final class Audio {
             engine.connect(engine.mainMixerNode, to: engine.outputNode, format: AVAudioFormat(standardFormatWithSampleRate: rate > 0 ? rate : 48_000, channels: 2))
             engine.prepare()
             try engine.start()
+            late.pointee = engine.outputNode.presentationLatency * Self.second      // ce que la carte ajoute : le MIDI et Link tombent avec ce qu'on entend
             device = d
             problem = nil
         } catch {
@@ -95,7 +102,7 @@ final class Audio {
             let now = CACurrentMediaTime(), n = min(4800, Int((now - last) * 48_000))
             waited += now - last
             last = now
-            tr_render(&l, &r, UInt32(n))
+            tr_render_at(&l, &r, UInt32(n), Double(mach_absolute_time()), Self.second / 48_000)
             if waited > 3 { self?.start() }             // une sortie est peut-être revenue
         }
         RunLoop.main.add(t, forMode: .common)

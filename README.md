@@ -26,7 +26,9 @@ Au premier lancement, Espace fait jouer un projet de départ.
 - **Les prises** : en WAV 24 bits, calées sur la lecture. Elles partent sur un début de mesure et durent le nombre exact de mesures choisi, de 1 à 256, à l'échantillon près ; ou LIBRE, jusqu'au second clic. Le nombre de temps et le tempo sont écrits dans le fichier.
 - **L'étagère** : une cassette par prise, à écouter (en boucle ou non), renommer, ou tirer vers le Finder ou un autre logiciel. Les fichiers vont dans `~/Musique/Tresse`, ou dans le dossier de ton choix (DOSSIER DES PRISES).
 - **La sortie son** : la carte de ton choix, dans le menu Sortie ou en bas à droite de la façade. Débranchée, elle reprend à son retour. Toujours en stéréo, sur les voies 1 et 2.
-- **L'entrée MIDI** : canaux 1 à 8 vers les pistes, les autres vers la piste choisie. Un port « Tresse » est ouvert aux autres apps.
+- **Le MIDI** : en entrée, canaux 1 à 8 vers les pistes, les autres vers la piste choisie. En sortie, chaque piste joue sur son canal, arpèges compris, vers l'appareil choisi et vers le port « Tresse », ouvert aux autres apps. NIVEAU à zéro : la piste ne joue que dehors.
+- **L'horloge MIDI** : envoyée, avec départ et arrêt, ou suivie. Tresse prend alors le tempo, le départ, l'arrêt et la position de la machine qui mène.
+- **Ableton Link** : tempo et début de mesure partagés avec les autres apps Link du réseau ; le départ et l'arrêt aussi, si l'on veut. Menu Horloge, ou en bas à droite de la façade.
 
 ![Le catalogue des motifs](docs/motifs.png)
 
@@ -57,7 +59,9 @@ En REC pendant la lecture, tourner HARMONICS, TIMBRE, MORPH ou DECAY écrit le m
 
 ## À savoir
 
-- Pas de sortie MIDI, pas d'horloge MIDI, pas de prise piste par piste.
+- Pas de prise piste par piste, pas de réglages pilotés en MIDI (CC).
+- Avec Link, charger un ensemble ou un projet dans une session à plusieurs garde le tempo de la session.
+- macOS demande l'accès au réseau local la première fois qu'on allume Link.
 - Chaque piste joue une note à la fois ; les accords viennent des oscillateurs ACCORD, CORDES et PUCE.
 - Les sons appartiennent au projet, pas au motif : changer de motif garde les mêmes sons.
 
@@ -73,11 +77,11 @@ Vérifications, sans son :
 
 ```bash
 T=build/Tresse.app/Contents/MacOS/Tresse
-$T --selftest; $T --selftest-presets; $T --selftest-motifs; $T --selftest-arpege
+$T --selftest; $T --selftest-presets; $T --selftest-motifs; $T --selftest-arpege; $T --selftest-midi
 TRESSE_SUPPORT=$(mktemp -d) $T --selftest-gestes
 TRESSE_MUTE=1 $T --selftest-sorties
 ```
 
 ## Licences
 
-MIT ([LICENSE](LICENSE)). Les oscillateurs de Plaits, la réverbération de Rings et stmlib sont d'Emilie Gillet, sous licence MIT aussi, dans `Sources/CTresse/upstream`, sans modification. Sans lien avec Mutable Instruments.
+Le code de Tresse est sous licence MIT ([LICENSE](LICENSE)). Il utilise Ableton Link, sous GPL v2 ou plus récente, rangé à part dans `Sources/CLink/upstream` avec asio (Boost) : l'app complète se distribue donc sous **GPL v2 ou plus récente**. Les oscillateurs de Plaits, la réverbération de Rings et stmlib sont d'Emilie Gillet, sous licence MIT aussi, dans `Sources/CTresse/upstream`, sans modification. Sans lien avec Mutable Instruments ni Ableton.

@@ -1,0 +1,1 @@
+Ableton Link 4.1.1 (github.com/Ableton/link, 5ba907a) et asio (github.com/chriskohlhoff/asio, 8806a68) : seuls les en-têtes utilisés, sans modification.

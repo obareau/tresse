@@ -14,6 +14,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         machine.onTick = { [weak self] in self?.housekeeping() }
         machine.outputMenu = { [weak self] in let m = NSMenu(title: "Sortie"); self?.menuNeedsUpdate(m); return m }
         machine.midiMenu = { [weak self] in let m = NSMenu(title: "MIDI"); self?.menuNeedsUpdate(m); return m }
+        machine.clockMenu = { [weak self] in let m = NSMenu(title: "Horloge"); self?.menuNeedsUpdate(m); return m }
+        midi.tempo = { [weak self] in self?.store.project.global[G.tempo] ?? 120 }
         machine.takes.output = { [weak self] in self?.audio.device?.uid }
         machine.onTrack = { [weak self] in self?.midi.selected = $0 }
         let room = NSScreen.main?.visibleFrame.size ?? CGSize(width: 1440, height: 900), d = Machine.design
@@ -42,11 +44,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let now = CACurrentMediaTime(), c = midi.count
         if c != midiSeen { midiSeen = c; lampUntil = now + 0.08 }
         machine.midiLamp = now < lampUntil
+        machine.ports = (midi.label, audio.label, midi.clockLabel)
         guard now - lastSave > 2 else { return }
         lastSave = now
         store.save()
         if let p = store.problem ?? audio.problem ?? midi.problem { machine.problem = p } else if machine.recorder.busy { machine.problem = nil }
-        machine.ports = (midi.label, audio.label)
     }
     func windowDidResignKey(_ n: Notification) { machine.releaseAll() }
     func windowShouldClose(_ w: NSWindow) -> Bool { NSApp.terminate(nil); return false }
@@ -144,8 +146,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             m.addItem(.separator())
             for d in all { add(d.name, #selector(chooseOutput), audio.chosen == d.uid, d.uid) }
             if let c = audio.chosen, !all.contains(where: { $0.uid == c }) { add("Sortie choisie, débranchée", #selector(chooseOutput), true, c) }
+        } else if m.title == "Horloge" {
+            add("Interne : le tempo de Tresse", #selector(chooseSync), midi.sync == .own, MIDI.Sync.own.rawValue)
+            add("Suivre l'horloge MIDI reçue", #selector(chooseSync), midi.sync == .midi, MIDI.Sync.midi.rawValue)
+            let n = Int(tr_link_peers())
+            add("Ableton Link" + (midi.sync != .link ? "" : n == 0 ? " (personne d'autre)" : n == 1 ? " (1 autre app)" : " (\(n) autres apps)"), #selector(chooseSync), midi.sync == .link, MIDI.Sync.link.rawValue)
+            m.addItem(.separator())
+            add("Link : partager le départ et l'arrêt", #selector(toggleStart), midi.shareStart, nil)
+            add("Envoyer l'horloge MIDI", #selector(toggleClock), midi.sendClock, nil)
+            m.addItem(.separator())
+            add(midi.sync == .midi ? "L'horloge suivie n'est pas renvoyée" : "L'horloge part vers la sortie MIDI, avec départ et arrêt", nil, false, nil)
         } else {
-            let all = MIDI.sources()
+            let all = midi.sources()
+            add("ENTRÉE", nil, false, nil)
             var id: Int32?
             if case .one(let i, let n) = midi.choice { id = i; if !all.contains(where: { $0.id == i }) { add(n + " (débranchée)", #selector(chooseInput), true, midi.choice) } }
             add("Toutes les entrées", #selector(chooseInput), midi.choice == .all, MIDI.Choice.all)
@@ -153,12 +166,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             m.addItem(.separator())
             for s in all { add(s.name, #selector(chooseInput), s.id == id, MIDI.Choice.one(s.id, s.name)) }
             m.addItem(.separator())
+            add("SORTIE", nil, false, nil)
+            let outs = midi.destinations()
+            var to: Int32?
+            if case .one(let i, let n) = midi.out { to = i; if !outs.contains(where: { $0.id == i }) { add(n + " (débranchée)", #selector(chooseExit), true, midi.out) } }
+            add("Port « Tresse » seul, pour les autres apps", #selector(chooseExit), midi.out == .all, MIDI.Choice.all)
+            add("Aucune sortie", #selector(chooseExit), midi.out == .none, MIDI.Choice.none)
+            for s in outs { add(s.name, #selector(chooseExit), s.id == to, MIDI.Choice.one(s.id, s.name)) }
+            add("Envoyer l'horloge MIDI", #selector(toggleClock), midi.sendClock, nil)
+            m.addItem(.separator())
             add("Canaux 1 à 8 : pistes 1 à 8 ; les autres : la piste choisie", nil, false, nil)
-            add("Les autres apps peuvent envoyer au port « Tresse »", nil, false, nil)
+            add("NIVEAU à zéro : la piste ne joue que dehors ; muette, elle n'envoie rien", nil, false, nil)
         }
     }
     @objc func chooseOutput(_ i: NSMenuItem) { audio.chosen = i.representedObject as? String; lastSave = 0 }
     @objc func chooseInput(_ i: NSMenuItem) { if let c = i.representedObject as? MIDI.Choice { midi.choice = c; lastSave = 0 } }
+
+    @objc func chooseExit(_ i: NSMenuItem) { if let c = i.representedObject as? MIDI.Choice { midi.out = c; lastSave = 0 } }
+    @objc func chooseSync(_ i: NSMenuItem) { if let r = i.representedObject as? String, let s = MIDI.Sync(rawValue: r), s != midi.sync { midi.sync = s } }
+    @objc func toggleClock() { midi.sendClock.toggle() }
+    @objc func toggleStart() { midi.shareStart.toggle() }
 
     func validateMenuItem(_ i: NSMenuItem) -> Bool {
         switch i.action {
@@ -172,7 +199,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         return true
     }
     @objc func about() {
-        let t = "Groovebox à huit voix. Les oscillateurs sont ceux de Plaits, d'Emilie Gillet (Mutable Instruments), sous licence MIT ; la réverbération vient de Rings. Sans lien avec Mutable Instruments.\nLogiciel libre, licence MIT."
+        let t = "Groovebox à huit voix. Les oscillateurs sont ceux de Plaits, d'Emilie Gillet (Mutable Instruments), sous licence MIT ; la réverbération vient de Rings. Synchronisation par Ableton Link, sous GPL. Sans lien avec Mutable Instruments ni Ableton.\nLogiciel libre : code de Tresse sous licence MIT, app complète sous GPL v2 ou plus récente."
         NSApp.orderFrontStandardAboutPanel(options: [.credits: NSAttributedString(string: t, attributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.labelColor])])
     }
 
@@ -193,6 +220,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         sub("Arpège", [item("Régler l'arpégiateur", #selector(arp), "E"), item("Marche, arrêt sur cette piste", #selector(arpOn), "e")])
         sub("Motif", [item("Parcourir les motifs", #selector(motifs), "B"), .separator(), item("Garder le motif en cours…", #selector(keepMotif), "G"), item("Garder les notes de la piste…", #selector(keepPart)), .separator(), item("Ouvrir le dossier de mes sons et motifs", #selector(showMine))])
         sub("MIDI", []).delegate = target
+        sub("Horloge", []).delegate = target
         sub("Sortie", []).delegate = target
         NSApp.windowsMenu = sub("Fenêtre", [item("Réduire", #selector(NSWindow.performMiniaturize(_:)), "m", mine: false), item("Fermer", #selector(NSWindow.performClose(_:)), "w", mine: false)])
         return bar

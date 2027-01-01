@@ -40,7 +40,17 @@ final class Store {
         }
         undo.setActionName(name)
     }
-    func replace(_ p: Project) { gesture = nil; solo = []; undo.removeAllActions(); edit { $0 = p } }
+    /// Un projet qu'on ouvre ne change pas le tempo d'une session partagée.
+    func replace(_ p: Project) { let t = project.global[G.tempo]; gesture = nil; solo = []; undo.removeAllActions(); edit { $0 = p; if tr_link_peers() > 0 { $0.global[G.tempo] = t } } }
+
+    private var heardTempo: Float = 0
+    /// Le tempo qu'un autre a donné à la session Link.
+    func follow(_ s: tr_state_t) {
+        guard s.sync == 3, s.tempo != heardTempo else { return }
+        heardTempo = s.tempo
+        guard gesture == nil, abs(project.global[G.tempo] - s.tempo) > 0.005, sent.global[G.tempo] == project.global[G.tempo] else { return }
+        project.global[G.tempo] = s.tempo; sent.global[G.tempo] = s.tempo; dirty = true
+    }
 
     /// Un pas que le moteur a déjà écrit lui-même en enregistrant.
     func absorb(_ w: tr_written) {
