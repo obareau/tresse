@@ -24,7 +24,8 @@ Au premier lancement, Espace fait jouer un projet de départ.
 - **Les effets** : filtre et saturation par piste, écho calé sur le tempo, réverbération (celle de Rings), LFO, et la POMPE, où la piste 1 creuse les autres.
 - **Un arpégiateur par piste**, repris d'[Arpège](https://github.com/obareau/arpege) : 22 façons d'égrener un accord tenu, ou l'un de ses 304 motifs transposé par la touche jouée. Du 1/4 au 1/32, triolets compris, sur 1 à 4 octaves, avec MAINTIEN. Une seule touche peut faire tout l'accord, les pas du séquenceur s'égrènent aussi, même sur une seule note, et REC écrit l'arpège dans les pas.
 - **Les prises** : en WAV 24 bits, calées sur la lecture. Elles partent sur un début de mesure et durent le nombre exact de mesures choisi, de 1 à 256, à l'échantillon près ; ou LIBRE, jusqu'au second clic. Le nombre de temps et le tempo sont écrits dans le fichier.
-- **L'étagère** : une cassette par prise, à écouter (en boucle ou non), renommer, ou tirer vers le Finder ou un autre logiciel. Les fichiers vont dans `~/Musique/Tresse`, ou dans le dossier de ton choix (DOSSIER DES PRISES).
+- **Les pistes séparées** : sur + PISTES, la prise garde aussi un fichier par piste, et un pour l'écho et la réverbération, dans un dossier à côté du mélange. Tous ont exactement la même longueur. Niveau, panoramique, filtre, distorsion et pompe y sont ; la CHAUFFE et le limiteur, qui travaillent sur l'ensemble, n'y sont pas. Ils sont en 32 bits flottants : une piste qui dépasse 0 dB n'est pas écrasée, il suffit de la baisser dans l'autre logiciel. Une piste restée muette n'a pas de fichier.
+- **L'étagère** : une cassette par prise, à écouter (en boucle ou non), renommer, ou tirer vers le Finder ou un autre logiciel ; tirée par son coin PISTES, elle donne toutes ses pistes d'un coup. Les fichiers vont dans `~/Musique/Tresse`, ou dans le dossier de ton choix (DOSSIER DES PRISES).
 - **La sortie son** : la carte de ton choix, dans le menu Sortie ou en bas à droite de la façade. Débranchée, elle reprend à son retour. Toujours en stéréo, sur les voies 1 et 2.
 - **Le MIDI** : en entrée, canaux 1 à 8 vers les pistes, les autres vers la piste choisie. En sortie, chaque piste joue sur son canal, arpèges compris, vers l'appareil choisi et vers le port « Tresse », ouvert aux autres apps. NIVEAU à zéro : la piste ne joue que dehors.
 - **L'horloge MIDI** : envoyée, avec départ et arrêt, ou suivie. Tresse prend alors le tempo, le départ, l'arrêt et la position de la machine qui mène.
@@ -59,7 +60,7 @@ En REC pendant la lecture, tourner HARMONICS, TIMBRE, MORPH ou DECAY écrit le m
 
 ## À savoir
 
-- Pas de prise piste par piste, pas de réglages pilotés en MIDI (CC).
+- Pas de réglages pilotés en MIDI (CC).
 - Avec Link, charger un ensemble ou un projet dans une session à plusieurs garde le tempo de la session.
 - macOS demande l'accès au réseau local la première fois qu'on allume Link.
 - Chaque piste joue une note à la fois ; les accords viennent des oscillateurs ACCORD, CORDES et PUCE.

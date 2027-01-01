@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import CTresse
 
 /// Les vérifications, sans carte son : le moteur calcule aussi vite qu'il peut.
@@ -159,19 +160,44 @@ enum SelfTest {
         for (bpm, bars) in [(120.0, 2), (116, 3), (133.7, 5)] {
             tr_boot(); set(0, [P.engine: 21]); for k in 0..<4 { var s = tr_step(on: 1, note: 36, vel: 120, prob: 100, ratchet: 1, slide: 0, len: 4, spare: 0, lock: (-1, -1, -1, -1)); s.note = 36; _ = tr_set_step(0, 0, Int32(4 * k), s) }
             _ = tr_set_global(Int32(G.tempo), Float(bpm)); _ = render(0.1)
-            _ = tr_take(Int32(bars), true); _ = tr_play(true)
+            _ = tr_take(Int32(bars), true, false); _ = tr_play(true)
             let out = render(Double(bars) * 240 / bpm + 1).0, t = took(), n = t.count / 2, at = (0..<(out.count - n)).first { k in (0..<400).allSatisfy { out[k + $0] == t[2 * $0] } && out[k + 200] != 0 } ?? -1
             check(n == exact(Double(bars), bpm), "\(bars) mesures à \(bpm) BPM : \(n) échantillons, au compte près")
             check(at >= 0 && (0..<n).allSatisfy { out[at + $0] == t[2 * $0] } && !tr_state().playing && tr_take_state().phase == 0, "identique à ce qui sort ; la lecture s'arrête avec elle")
             check((t.firstIndex { abs($0) > 0.001 } ?? 9999) < 200, "elle commence sur l'attaque")
         }
-        tr_boot(); _ = tr_play(true); _ = render(1.3); _ = tr_take(1, false); _ = render(0.3)
+        tr_boot(); _ = tr_play(true); _ = render(1.3); _ = tr_take(1, false, false); _ = render(0.3)
         check(tr_take_state().phase == 1 && took().isEmpty, "en lecture : elle attend la mesure"); _ = render(2.6)
         check(took().count / 2 == 96_000 && tr_state().playing && !tr_take_state().cut, "puis prend une mesure pile, et la lecture continue")
-        _ = tr_take(0, false); _ = render(0.1); _ = render(5); _ = tr_take_end(false); _ = render(2.2)
+        _ = tr_take(0, false, false); _ = render(0.1); _ = render(5); _ = tr_take_end(false); _ = render(2.2)
         let free = took().count / 2; check(free % 96_000 == 0 && free > 0 && tr_take_state().bars == free / 96_000, "libre : le second clic finit la mesure (\(free / 96_000) mesures)")
-        _ = tr_take(4, false); _ = render(0.1); _ = tr_take_end(false); _ = render(0.1); check(tr_take_state().phase == 0 && took().isEmpty, "annulée avant de partir : rien")
-        _ = tr_take(4, false); _ = render(3); _ = tr_play(false); _ = render(0.1); check(tr_take_state().cut && tr_take_state().phase == 0 && !took().isEmpty, "lecture arrêtée en route : ce qui est pris reste")
+        _ = tr_take(4, false, false); _ = render(0.1); _ = tr_take_end(false); _ = render(0.1); check(tr_take_state().phase == 0 && took().isEmpty, "annulée avant de partir : rien")
+        _ = tr_take(4, false, false); _ = render(3); _ = tr_play(false); _ = render(0.1); check(tr_take_state().cut && tr_take_state().phase == 0 && !took().isEmpty, "lecture arrêtée en route : ce qui est pris reste")
+        // les pistes séparées : leur somme redonne le mélange, tant que ni la chauffe ni le limiteur n'y touchent
+        func apart() -> [Float] {
+            let c = 2 * Int(TR_STEMS); var b = [Float](repeating: 0, count: 512 * c), o: [Float] = []
+            while case let k = Int(tr_stems_read(&b, 512)), k > 0 { o += b[0..<(k * c)] }
+            return o
+        }
+        for loud in [false, true] {
+            tr_boot(); var p = Factory.project; p.global[G.satur] = 0; p.sounds[2][P.mute] = 1; p.sounds[4][P.delay] = 0.6; p.sounds[4][P.reverb] = 0.6
+            for t in 0..<8 where !loud { p.sounds[t][P.level] *= 0.6 }
+            let st = Store(); st.replace(p); for _ in 0..<50 { st.push(); _ = render(0.00025) }
+            _ = render(0.2); _ = tr_take(2, true, true); _ = tr_play(true)
+            var mix: [Float] = [], parts: [Float] = []
+            for _ in 0..<60 { _ = render(0.1); mix += took(); parts += apart() }
+            let c = 2 * Int(TR_STEMS), n = mix.count / 2; var off: Float = 0, top = [Float](repeating: 0, count: c / 2), high: Float = 0
+            guard n > 0, parts.count == n * c else { check(false, "pistes séparées : \(parts.count / c) échantillons pour \(n)"); continue }
+            for i in 0..<n { for s in 0..<2 {
+                var sum: Float = 0
+                for k in 0..<(c / 2) { let v = parts[i * c + 2 * k + s]; sum += v; top[k] = max(top[k], abs(v)) }
+                off = max(off, abs(sum - mix[2 * i + s])); high = max(high, abs(mix[2 * i + s]))
+            } }
+            if loud { check(top.allSatisfy(\.isFinite), String(format: "pistes séparées à plein niveau : crête %.2f, gardée telle quelle", top.max() ?? 0)) } else {
+                check(off < 1e-5, String(format: "pistes séparées : même longueur, et leur somme redonne le mélange (écart %.7f, crête %.2f)", off, high))
+                check(top[2] < 1e-5 && top[0] > 0.01 && top[4] > 0.01 && top[8] > 0.001, "chacune à sa place ; la piste muette est vide, l'écho et la réverbération sont à part")
+            }
+        }
     }
 
     private static func files() {
@@ -197,11 +223,19 @@ enum SelfTest {
         for (i, bars) in [4, 8, 2, 4, 1].enumerated() {
             let s = Motifs.families[0].motifs[[0, 8, 11, 18, 22][i]]
             tr_boot(); let store = Store(), m = Machine(store: store); _ = render(0.05); m.tick(); m.toggleMotifs(); m.loadMotif(s); m.tick()
-            _ = tr_take(Int32(bars), true); _ = tr_play(true)
+            _ = tr_take(Int32(bars), true, i % 2 == 0); _ = tr_play(true)
             guard let f = try? WavFile(Recorder.free("\(s.name.capitalized) - \(bars) mes \(Int(s.tempo)) BPM", in: Recorder.folder)) else { continue }
-            var b = [Float](repeating: 0, count: 8192)
-            repeat { _ = render(0.1); while case let k = Int(tr_record_read(&b, 4096)), k > 0 { b.withUnsafeBufferPointer { try? f.write(UnsafeBufferPointer(rebasing: $0[0..<(2 * k)])) } } } while tr_take_state().phase != 0
+            var b = [Float](repeating: 0, count: 8192), c = [Float](repeating: 0, count: 2 * Int(TR_STEMS) * 512), parts: [Float] = []
+            repeat { _ = render(0.1); while case let k = Int(tr_record_read(&b, 4096)), k > 0 { b.withUnsafeBufferPointer { try? f.write(UnsafeBufferPointer(rebasing: $0[0..<(2 * k)])) } }
+                while case let k = Int(tr_stems_read(&c, 512)), k > 0 { parts += c[0..<(k * 2 * Int(TR_STEMS))] } } while tr_take_state().phase != 0
             try? f.close(beats: bars * 4)
+            guard !parts.isEmpty else { continue }
+            let d = Recorder.stems(of: f.url), w = 2 * Int(TR_STEMS); try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+            for k in 0..<Int(TR_STEMS) {
+                let one = stride(from: 2 * k, to: parts.count, by: w).flatMap { [parts[$0], parts[$0 + 1]] }
+                guard one.contains(where: { abs($0) > 1e-5 }), let g = try? WavFile(d.appendingPathComponent("\(k + 1) PISTE.wav"), float: true) else { continue }
+                one.withUnsafeBufferPointer { try? g.write($0) }; try? g.close(beats: bars * 4)
+            }
         }
     }
 
@@ -346,6 +380,18 @@ enum SelfTest {
             check(!m.recorder.busy && !FileManager.default.fileExists(atPath: away.path), "dossier disparu : la prise s'annule et le dit, sans le recréer")
             if tr_state().playing { click(.play); go() }
             m.settle(nil); shelf(); check(m.takes.all.count == 2, "retour au dossier d'origine : les prises y sont toujours")
+            click(.split); check(m.split, "+ PISTES : la prise gardera aussi chaque piste")
+            let before = store.project, q = Int(tr_state().pattern)
+            store.edit { p in for t in [0, 1, 3] { p.patterns[q].lanes[t].steps[0].on = true; p.sounds[t][P.level] = 0.7; p.sounds[t][P.mute] = t == 3 ? 1 : 0 }; p.labels[0] = "CLUB/1" }; go(); click(.take); settle(); _ = render(5); settle(0.5); shelf()
+            if let t = m.takes.all.first(where: { !$0.stems.isEmpty }) {
+                let names = t.stems.map(\.lastPathComponent); print("   ", t.name, names)
+                check(names.contains("1 CLUB-1.wav") && names.contains { $0.hasPrefix("2 ") } && !names.contains { $0.hasPrefix("4 ") }, "un dossier de pistes à côté du mélange, sans la piste muette")
+                let f = t.stems.compactMap { try? AVAudioFile(forReading: $0) }
+                check(f.count == t.stems.count && f.allSatisfy { $0.length == 192_000 && $0.fileFormat.sampleRate == 48_000 }, "chaque piste se lit, et dure pile deux mesures")
+                let to = try? m.takes.rename(t, "Renommée"); shelf()
+                check(m.takes.all.first { $0.url == to }?.stems.count == names.count, "renommer la prise renomme ses pistes")
+            } else { check(false, "aucune piste séparée : \((try? FileManager.default.contentsOfDirectory(atPath: Recorder.folder.path)) ?? [])") }
+            click(.split); check(!m.split, "MIX SEUL de nouveau"); store.edit { $0 = before }; go()
             click(.shelf); check(!m.braid.browsing, "ÉTAGÈRE de nouveau : la tresse revient")
             store.edit { $0.global[G.tempo] = 130 }; click(.pattern(4)); go()
         }

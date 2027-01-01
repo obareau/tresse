@@ -5,6 +5,7 @@ import CTresse
 /// Une prise sur l'étagère.
 struct Take: Equatable {
     let url: URL, date: Date, seconds: Double, beats: Int, wave: [Float]
+    var stems: [URL] = []                   // ses pistes séparées, s'il y en a
     var name: String { url.deletingPathExtension().lastPathComponent }
     /// Le nom sans les mesures et le tempo : la cassette les écrit déjà dessous.
     var title: String { bars == nil ? name : name.replacingOccurrences(of: #" - \d+ mes [\d.]+ BPM"#, with: "", options: .regularExpression) }
@@ -37,6 +38,8 @@ final class Takes: NSObject, AVAudioPlayerDelegate {
             for u in f where u.pathExtension.lowercased() == "wav" && u.lastPathComponent != writing?.lastPathComponent {
                 let v = try? u.resourceValues(forKeys: Set(keys)), d = v?.contentModificationDate ?? .distantPast, k = "\(u.path) \(d.timeIntervalSince1970) \(v?.fileSize ?? 0)"
                 next[k] = known[k] ?? Takes.read(u, d)
+                let apart = (try? FileManager.default.contentsOfDirectory(at: Recorder.stems(of: u), includingPropertiesForKeys: nil, options: .skipsHiddenFiles)) ?? []
+                next[k]?.stems = apart.filter { $0.pathExtension.lowercased() == "wav" }.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
             }
             known = next
             let list = next.values.sorted { $0.date == $1.date ? $0.name < $1.name : $0.date > $1.date }
@@ -81,7 +84,9 @@ final class Takes: NSObject, AVAudioPlayerDelegate {
         let to = Recorder.free(Recorder.clean(n), in: t.url.deletingLastPathComponent())
         if playing == t.url { stop() }
         try FileManager.default.moveItem(at: t.url, to: to)
+        if !t.stems.isEmpty { try FileManager.default.moveItem(at: Recorder.stems(of: t.url), to: Recorder.stems(of: to)) }
         return to
     }
-    func trash(_ t: Take) throws { if playing == t.url { stop() }; try FileManager.default.trashItem(at: t.url, resultingItemURL: nil) }
+    func trash(_ t: Take) throws { if playing == t.url { stop() }; try FileManager.default.trashItem(at: t.url, resultingItemURL: nil)
+        if !t.stems.isEmpty { try FileManager.default.trashItem(at: Recorder.stems(of: t.url), resultingItemURL: nil) } }
 }

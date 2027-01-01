@@ -96,8 +96,9 @@ void tr_peaks(float *out10);
 void tr_scope(int track, float *out, int n);
 
 // La prise, calée sur la lecture : elle part sur un début de mesure (16 pas) et dure un nombre entier de mesures.
-/// bars : 0 = jusqu'à tr_take_end. halt : la lecture s'arrête avec la prise. Fil principal.
-bool tr_take(int bars, bool halt);
+#define TR_STEMS 9                                          // les huit pistes, puis l'écho et la réverbération ensemble
+/// bars : 0 = jusqu'à tr_take_end. halt : la lecture s'arrête avec la prise. split : garde aussi les pistes séparées. Fil principal.
+bool tr_take(int bars, bool halt, bool split);
 /// Termine à la fin de la mesure en cours, ou tout de suite. Une prise qui attend encore est annulée.
 bool tr_take_end(bool now);
 typedef struct {
@@ -109,6 +110,8 @@ typedef struct {
 tr_take_info tr_take_state(void);
 /// Ce qui a été pris, en stéréo entrelacée.
 uint32_t tr_record_read(float *out, uint32_t frames);
+/// Les pistes séparées, aux mêmes instants : TR_STEMS paires gauche-droite par échantillon.
+uint32_t tr_stems_read(float *out, uint32_t frames);
 bool tr_record_lost(void);
 
 #ifdef __cplusplus

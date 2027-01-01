@@ -129,7 +129,8 @@ struct Engine {
     float duckEnv, duck, limit, vol, satur;
 
     // la prise : des instants en échantillons, comptés depuis le démarrage
-    int takePhase, takeShown, takeBars; bool takeHalt, takeCut;
+    int takePhase, takeShown, takeBars; bool takeHalt, takeCut, takeStems;
+    float stem[TR_STEMS][2][plaits::kMaxBlockSize];      // ce que chaque piste met dans le mélange, puis l'écho et la réverbération
     int64_t clock, takeFrom, takeTo, takeStep; double takePos;
     void takeAtStep(); void takeStop(int64_t at, bool cut);
 
@@ -149,7 +150,7 @@ static Engine e;
 Ring<Cmd, 65536> uiQ;
 Ring<Cmd, 1024> midiQ;
 Ring<tr_written, 1024> written; Ring<tr_midi, 2048> midiOut;
-Ring<float, 1 << 20> take;
+Ring<float, 1 << 20> take; Ring<float, 1 << 23> stems;      // dix secondes d'avance chacune
 std::atomic<bool> lost{false}, sTakeCut{false};
 std::atomic<int> sTake{0}, sTakeBars{0};
 std::atomic<double> sTakeAt{0};
@@ -578,7 +579,7 @@ void Engine::handle(const Cmd &c) {
             if (queued >= 0) { pattern = queued; chainFrom = queued; chainTo = queuedTo; queued = -1; }
         }
         break;
-    case TAKE: takePhase = takeShown = 1; takeBars = c.a; takeHalt = c.b; takeCut = false; takeFrom = takeTo = -1; break;
+    case TAKE: takePhase = takeShown = 1; takeBars = c.a; takeHalt = c.b; takeStems = c.c; takeCut = false; takeFrom = takeTo = -1; break;
     case TAKE_END:
         if (takePhase == 1) takePhase = 0;
         else if (takePhase == 2 && takeTo < 0) {
@@ -696,6 +697,7 @@ void Engine::voice(int k, float *l, float *r, float *dl, float *rv) {
         y *= dk;
         float yl = y * (l0 + (x.panL - l0) * z) * 1.2f, yr = y * (r0 + (x.panR - r0) * z) * 1.2f;
         l[i] += yl; r[i] += yr;
+        stem[k][0][i] = yl; stem[k][1][i] = yr;
         float a1 = s0 + (x.sendD - s0) * z, a2 = s1 + (x.sendR - s1) * z;
         dl[2 * i] += yl * a1; dl[2 * i + 1] += yr * a1;
         rv[2 * i] += yl * a2; rv[2 * i + 1] += yr * a2;
@@ -731,6 +733,7 @@ void Engine::block() {
         dly[1][dw] = std::tanh(o[0]);
         dw = (dw + 1) & M;
         outL[i] += o[0] * duck; outR[i] += o[1] * duck;
+        stem[TR_TRACKS][0][i] = o[0] * duck; stem[TR_TRACKS][1][i] = o[1] * duck;
         wl[i] = rv[2 * i] + o[0] * 0.12f; wr[i] = rv[2 * i + 1] + o[1] * 0.12f;
     }
     reverb.set_time(0.35f + 0.62f * g[TR_ROOM]);
@@ -746,7 +749,10 @@ void Engine::block() {
         // le limiteur : attaque immédiate, jamais au-dessus de 0,95
         float top = std::max(std::fabs(y[0]), std::fabs(y[1]));
         limit = top > limit ? top : limit + (top - limit) * 0.00025f;
-        float gn = (limit > 0.95f ? 0.95f / limit : 1) * (v0 + (vol - v0) * (i + 1) / B);
+        float vl = v0 + (vol - v0) * (i + 1) / B, gn = (limit > 0.95f ? 0.95f / limit : 1) * vl;
+        // les pistes séparées : mêmes niveaux, sans la chauffe ni le limiteur ; leur somme est le mélange d'avant ces deux-là
+        stem[TR_TRACKS][0][i] += wl[i] * 1.6f * duck; stem[TR_TRACKS][1][i] += wr[i] * 1.6f * duck;
+        for (auto &s : stem) { s[0][i] *= 1.7f * vl; s[1][i] *= 1.7f * vl; }
         outL[i] = y[0] * gn; outR[i] = y[1] * gn;
         ps[0] = std::max(ps[0], std::fabs(outL[i])); ps[1] = std::max(ps[1], std::fabs(outR[i]));
     }
@@ -754,7 +760,10 @@ void Engine::block() {
     for (int i = 0; i < B && takePhase == 2; i++) {
         int64_t at = clock + i;
         if (takeTo >= 0 && at >= takeTo) { takePhase = 0; break; }
-        if (at >= takeFrom && (!take.push(outL[i]) || !take.push(outR[i]))) { lost = true; takePhase = 0; }
+        if (at < takeFrom) continue;
+        bool ok = take.push(outL[i]) && take.push(outR[i]);
+        if (takeStems) for (auto &s : stem) ok = ok && stems.push(s[0][i]) && stems.push(s[1][i]);
+        if (!ok) { lost = true; takePhase = 0; }
     }
     clock += B;
     sTakeBars = takeBars; sTakeCut = takeCut;
@@ -771,7 +780,7 @@ void Engine::block() {
 extern "C" {
 
 void tr_boot(void) {
-    uiQ.clear(); midiQ.clear(); midiOut.clear(); sTempo = 120; sSync = 0; written.clear(); take.clear();
+    uiQ.clear(); midiQ.clear(); midiOut.clear(); sTempo = 120; sSync = 0; written.clear(); take.clear(); stems.clear();
     lost = false; sTake = 0; sTakeBars = 0; sTakeCut = false; sTakeAt = 0; scopeAt = 0;
     for (auto &p : peaks) p = 0;
     for (auto &s : scope) for (auto &v : s) v = 0;
@@ -850,11 +859,12 @@ void tr_scope(int t, float *o, int n) {
     for (int i = 0; i < n; i++) o[i] = scope[t][(at - uint32_t(n) + uint32_t(i)) % TR_SCOPE].load(std::memory_order_relaxed);
 }
 
-bool tr_take(int bars, bool halt) {
+bool tr_take(int bars, bool halt, bool split) {
     if (bars < 0 || bars > 999 || sTake != 0) return false;
     float x; while (take.pop(x)) {}
+    while (stems.pop(x)) {}
     lost = false; sTakeAt = 0; sTake = 1;
-    if (ui(TAKE, bars, halt, 0)) return true;
+    if (ui(TAKE, bars, halt, split)) return true;
     sTake = 0;
     return false;
 }
@@ -863,6 +873,12 @@ tr_take_info tr_take_state(void) { tr_take_info i; i.phase = sTake; i.bars = sTa
 uint32_t tr_record_read(float *o, uint32_t frames) {
     uint32_t have = (take.w.load(std::memory_order_acquire) - take.r.load(std::memory_order_relaxed)) / 2, n = std::min(have, frames);
     for (uint32_t i = 0; i < 2 * n; i++) take.pop(o[i]);
+    return n;
+}
+uint32_t tr_stems_read(float *o, uint32_t frames) {
+    const uint32_t c = 2 * TR_STEMS;
+    uint32_t have = (stems.w.load(std::memory_order_acquire) - stems.r.load(std::memory_order_relaxed)) / c, n = std::min(have, frames);
+    for (uint32_t i = 0; i < c * n; i++) stems.pop(o[i]);
     return n;
 }
 bool tr_record_lost(void) { return lost; }

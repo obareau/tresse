@@ -252,7 +252,7 @@ final class Machine: NSView {
     private func show(_ c: BraidView.Catalog) {
         braid.open = braid.open == c ? nil : c
         showPlace()
-        redraw(.sounds); redraw(.motifs); redraw(.shelf); redraw(.arp)
+        redraw(.sounds); redraw(.motifs); redraw(.shelf); redraw(.split); redraw(.arp)
         if braid.open == .takes { takes.reload(except: recorder.writing) }
     }
     /// Ouvre le catalogue là où la piste a son son ; sinon à la famille qui ressemble à son moteur.
@@ -446,6 +446,18 @@ final class Machine: NSView {
         }
     }
     static let mostBars = 256
+    /// La prise garde aussi chaque piste dans son propre fichier.
+    var split = !Machine.trial && UserDefaults.standard.bool(forKey: "pistes-separees") {
+        didSet { if !Self.trial { UserDefaults.standard.set(split, forKey: "pistes-separees") }; redraw(.split); redraw(.take) }
+    }
+    @objc func toggleSplit() {
+        split.toggle()
+        tell(split ? "La prise gardera le mélange, et un fichier par piste" + (recorder.busy ? ", à partir de la prochaine" : "") : "La prise ne gardera que le mélange" + (recorder.busy ? ", à partir de la prochaine" : ""))
+    }
+    /// Le nom des fichiers d'une prise séparée : le numéro de la piste et son son.
+    private var stemNames: [String] {
+        (0..<trackCount).map { let n = store.project.labels[$0]; return "\($0 + 1) " + (n.isEmpty ? "PISTE" : n) } + ["9 ÉCHO ET RÉVERB"]
+    }
     /// Un essai ne touche pas aux réglages gardés.
     private static let trial = ProcessInfo.processInfo.environment["TRESSE_SUPPORT"] != nil || CommandLine.arguments.contains { $0.hasPrefix("--") }
     private static func say(bars n: Int) -> String { n == 0 ? "LIBRE" : "\(n) MES" }
@@ -461,7 +473,7 @@ final class Machine: NSView {
         } else {
             takes.stop(); closing = false
             let from = !tr_state().playing
-            recorder.start(store.project.name, bars: bars, halt: from)
+            recorder.start(store.project.name, bars: bars, halt: from, tracks: split ? stemNames : [])
             if from, recorder.busy { _ = tr_play(true) }
         }
         redraw(.take)
@@ -521,6 +533,7 @@ final class Machine: NSView {
                          guard let self, let n = self.askName("Renommer la prise", t.name, t.name, [], yes: "Renommer", free: true), n != t.name else { return }
                          attempt { _ = try self.takes.rename(t, n) }
                      },
+                    ] + (t.stems.isEmpty ? [] : [Item(t.stems.count > 1 ? "Montrer les \(t.stems.count) pistes dans le Finder" : "Montrer la piste dans le Finder") { NSWorkspace.shared.activateFileViewerSelecting(t.stems) }]) + [
                      Item("Montrer dans le Finder") { NSWorkspace.shared.activateFileViewerSelecting([t.url]) }, .separator(),
                      Item("Mettre à la corbeille") { [weak self] in attempt { try self?.takes.trash(t) } }])
     }
@@ -541,6 +554,7 @@ final class Machine: NSView {
         case .rec: toggleRec()
         case .take: toggleTake()
         case .shelf: toggleShelf()
+        case .split: toggleSplit()
         case .bars: startValue = Float(bars)
         case .sounds: toggleSounds()
         case .motifs: toggleMotifs()
@@ -813,7 +827,7 @@ final class Machine: NSView {
             let i = tr_take_state(), on = recorder.busy && i.phase == 2, wait = recorder.busy && i.phase == 1
             let t = Ink.key(r, 9, down: down, on ? Ink.orange : wait && Int(CACurrentMediaTime() * 4) % 2 == 0 ? Ink.c(0x9A4A12) : Ink.cap), c = on ? Ink.black : Ink.paper
             Ink.center(Ink.text("PRISE", 10.5, c, bold: true, kern: 1), t.midX, t.midY - 7)
-            Ink.center(Ink.text(on ? "\(Int(i.at) + 1)" + (i.bars > 0 ? "/\(i.bars)" : "") : wait ? "ATTEND" : "WAV", 11, on ? c : Ink.c(0xE8E4DC, wait ? 1 : 0.5), bold: on), t.midX, t.midY + 9)
+            Ink.center(Ink.text(on ? "\(Int(i.at) + 1)" + (i.bars > 0 ? "/\(i.bars)" : "") : wait ? "ATTEND" : split ? "MIX + 8" : "WAV", 11, on ? c : Ink.c(0xE8E4DC, wait ? 1 : 0.5), bold: on), t.midX, t.midY + 9)
         case .bars:
             (bars == 0 ? Ink.cap2 : Ink.slot).setFill(); Ink.round(r, 6).fill()
             Ink.edge.setStroke(); let o = Ink.round(r.insetBy(dx: 0.5, dy: 0.5), 6); o.lineWidth = 1; o.stroke()
@@ -822,6 +836,10 @@ final class Machine: NSView {
             let on = store.project.arps[track].on, open = braid.open == .arp, t = Ink.key(r, 9, down: down || open, open ? Ink.orange : Ink.cap)
             Ink.center(Ink.text("ARP", 11, open ? Ink.black : Ink.paper, bold: true, kern: 1), t.midX, t.midY - 6)
             (on ? (open ? Ink.black : Ink.orange) : Ink.c(0x4A4540)).setFill(); NSBezierPath(ovalIn: CGRect(x: t.midX - 3, y: t.midY + 6, width: 6, height: 6)).fill()
+        case .split:
+            (split ? Ink.orange : Ink.slot).setFill(); Ink.round(r, 4).fill()
+            Ink.edge.setStroke(); let o = Ink.round(r.insetBy(dx: 0.5, dy: 0.5), 4); o.lineWidth = 1; o.stroke()
+            Ink.center(Ink.text(split ? "+ PISTES" : "MIX SEUL", 9, split ? Ink.black : Ink.c(0xE8E4DC, 0.7), bold: true, kern: 0.3), r.midX, r.midY)
         case .shelf:
             let on = braid.open == .takes, t = Ink.key(r, 6, down: down || on, on ? Ink.orange : Ink.cap)
             Ink.center(Ink.text("ÉTAGÈRE", 9.5, on ? Ink.black : Ink.paper, bold: true, kern: 0.5), t.midX, t.midY)
@@ -972,6 +990,7 @@ final class Machine: NSView {
         case .take: return bars == 0 ? "PRISE — part sur une mesure, et finit la mesure au second clic" : "PRISE — enregistre \(bars) mesure\(bars > 1 ? "s" : "") pile, en WAV ; en lecture, part à la mesure suivante"
         case .bars: return "MESURES de la prise : \(bars == 0 ? "libre" : "\(bars)") — glisser de haut en bas, ou clic pour choisir"
         case .arp: return "ARP — l'arpégiateur de la piste \(track + 1) · Majuscule-clic ou clic droit : marche, arrêt"
+        case .split: return split ? "MIX + PISTES — la prise garde aussi un fichier par piste ; clic : le mélange seul" : "MIX SEUL — clic : garder aussi un fichier par piste"
         case .shelf: return "ÉTAGÈRE — les prises : écouter, renommer, tirer vers un autre logiciel"
         case .sounds: return "SONS — \(Presets.families.reduce(0) { $0 + $1.presets.count }) presets par famille, et les tiens"
         case .motifs: return "MOTIFS — \(Motifs.families[0].motifs.count) ensembles pour les huit pistes, \(Motifs.families.dropFirst().reduce(0) { $0 + $1.motifs.count }) parties pour la piste choisie, et les tiens"

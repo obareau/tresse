@@ -91,12 +91,24 @@ final class BraidView: NSView {
         if open == .arp { arp.drag(spot(e)); needsDisplay = true; return }
         guard let (t, from) = pressed, hypot(spot(e).x - from.x, spot(e).y - from.y) > 5, let k = takes?.all.firstIndex(of: t) else { return }
         pressed = nil
+        if !t.stems.isEmpty, stemBox(cassette(k - first * 4)).contains(from) { return dragStems(t, e) }
         let s = bounds.width / Self.size.width, r = cassette(k - first * 4), it = NSDraggingItem(pasteboardWriter: t.url as NSURL)
         let pic = NSImage(size: r.size, flipped: true) { _ in
             NSGraphicsContext.current?.cgContext.translateBy(x: -r.minX, y: -r.minY); self.drawCassette(t, r, false); return true
         }
         it.setDraggingFrame(CGRect(x: r.minX * s, y: r.minY * s, width: r.width * s, height: r.height * s), contents: pic)
         beginDraggingSession(with: [it], event: e, source: self)
+    }
+    /// Le coin PISTES de l'étiquette : tiré, il donne tous les fichiers séparés d'un coup.
+    func stemBox(_ r: CGRect) -> CGRect { CGRect(x: r.maxX - 10 - (r.width / 2 - 52), y: r.minY + 44, width: r.width / 2 - 52, height: 21) }
+    private func dragStems(_ t: Take, _ e: NSEvent) {
+        let p = convert(e.locationInWindow, from: nil)
+        let all = t.stems.enumerated().map { (i, u) -> NSDraggingItem in
+            let it = NSDraggingItem(pasteboardWriter: u as NSURL), n = Ink.text(u.deletingPathExtension().lastPathComponent, 10, Ink.black, bold: true), z = CGSize(width: n.size().width + 12, height: 18)
+            it.setDraggingFrame(CGRect(x: p.x + 8, y: p.y + CGFloat(i) * 20, width: z.width, height: z.height), contents: NSImage(size: z, flipped: true) { b in Ink.orange.setFill(); Ink.round(b, 3).fill(); n.draw(at: CGPoint(x: 6, y: 2)); return true })
+            return it
+        }
+        beginDraggingSession(with: all, event: e, source: self)
     }
     private func spot(_ e: NSEvent) -> CGPoint { let p = convert(e.locationInWindow, from: nil), s = bounds.width / Self.size.width; return CGPoint(x: p.x / s, y: p.y / s) }
     private func takeAt(_ q: CGPoint) -> Int? { (0..<8).first { cassette($0).contains(q) }.map { $0 + first * 4 }.flatMap { $0 < (takes?.all.count ?? 0) ? $0 : nil } }
@@ -222,7 +234,7 @@ final class BraidView: NSView {
             while p.count > 2, Ink.text(p, 9.5, Ink.orange).size().width > 230 { p = "…" + p.dropFirst(p.hasPrefix("…") ? 2 : 1) }
             Ink.text(p, 9.5, Ink.orange).draw(at: CGPoint(x: 166, y: 8))
         }
-        Ink.text("Clic : écouter, arrêter · tirer : vers le Finder ou un autre logiciel · clic droit : renommer, corbeille", 9.5, Ink.c(0xF2F2F2, 0.5)).draw(at: CGPoint(x: 14, y: 248))
+        Ink.text("Clic : écouter · tirer : vers un autre logiciel ; par le coin PISTES, toutes les pistes · clic droit : renommer, corbeille", 9.5, Ink.c(0xF2F2F2, 0.5)).draw(at: CGPoint(x: 14, y: 248))
     }
     private func drawCassette(_ t: Take, _ r: CGRect, _ hover: Bool) {
         let on = takes?.playing == t.url, new = freshTake == t.url, at = on ? CGFloat(takes?.progress ?? 0) : 0
@@ -245,6 +257,11 @@ final class BraidView: NSView {
         let w = CGRect(x: l.midX - 42, y: l.minY + 36, width: 84, height: 23)
         Ink.orange.setFill(); CGRect(x: l.minX, y: w.minY + 3, width: l.width, height: 17).fill()
         Ink.black.setFill(); Ink.round(w, 11.5).fill()
+        if !t.stems.isEmpty {
+            let b = stemBox(r)
+            Ink.center(Ink.text("\(t.stems.count)", 9, Ink.black, bold: true), b.midX, b.minY + 6)
+            Ink.center(Ink.text("PISTE" + (t.stems.count > 1 ? "S" : ""), 5.5, Ink.black, bold: true), b.midX, b.minY + 14.5)
+        }
         for (x, full) in [(w.minX + 15, 1 - at), (w.maxX - 15, at)] {
             let c = CGPoint(x: x, y: w.midY), tape = 6 + 4.5 * full
             Ink.c(0x5A3A22).setFill(); NSBezierPath(ovalIn: CGRect(x: c.x - tape, y: c.y - tape, width: 2 * tape, height: 2 * tape)).fill()

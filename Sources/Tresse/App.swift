@@ -122,6 +122,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     @objc func redoIt() { store.undo.redo(); machine.needsDisplay = true }
     @objc func shelf() { machine.toggleShelf() }
     @objc func take() { machine.toggleTake() }
+    @objc func split() { machine.toggleSplit() }
     @objc func sounds() { machine.toggleSounds() }
     @objc func soundAfter() { machine.next(1) }
     @objc func soundBefore() { machine.next(-1) }
@@ -193,6 +194,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         case #selector(redoIt): i.title = store.undo.redoMenuItemTitle; return store.undo.canRedo
         case #selector(sounds): i.title = machine.braid.open == .sounds ? "Revenir à la tresse" : "Parcourir les sons"
         case #selector(motifs): i.title = machine.braid.open == .motifs ? "Revenir à la tresse" : "Parcourir les motifs"
+        case #selector(split): i.state = machine.split ? .on : .off
         case #selector(take): i.title = !machine.recorder.busy ? "Enregistrer une prise" : "Arrêter la prise"
         default: break
         }
@@ -213,7 +215,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                        item("Quitter Tresse", #selector(NSApplication.terminate(_:)), "q", mine: false)])
         sub("Projet", [item("Nouveau", #selector(newProject), "n"), item("Ouvrir…", #selector(openProject), "o"), item("Enregistrer sous…", #selector(saveProject), "s"), .separator(),
                        item("Reprendre le projet de départ", #selector(firstProject)), item("Montrer les projets remplacés", #selector(showAttic)), .separator(),
-                       item("Enregistrer une prise", #selector(take), "r"), item("Étagère des prises", #selector(shelf), "R"), item("Ouvrir le dossier des prises", #selector(showTakes)), item("Choisir le dossier des prises…", #selector(chooseTakes))])
+                       item("Enregistrer une prise", #selector(take), "r"), item("Garder aussi chaque piste", #selector(split)), item("Étagère des prises", #selector(shelf), "R"), item("Ouvrir le dossier des prises", #selector(showTakes)), item("Choisir le dossier des prises…", #selector(chooseTakes))])
         sub("Édition", [item("Annuler", #selector(undoIt), "z"), item("Rétablir", #selector(redoIt), "Z")])
         let after = item("Suivant", #selector(soundAfter), String(UnicodeScalar(NSDownArrowFunctionKey)!)), before = item("Précédent", #selector(soundBefore), String(UnicodeScalar(NSUpArrowFunctionKey)!))
         sub("Son", [item("Parcourir les sons", #selector(sounds), "b"), after, before, .separator(), item("Garder le son de la piste…", #selector(keepSound), "g")])
