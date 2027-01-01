@@ -369,6 +369,62 @@ enum SelfTest {
     }
 
     private static func live() {
+        print("— le groove")
+        do {
+            /// Quand part chaque coup de la piste 1, en pas, bloc par bloc ; `all` : tous les pas, sinon ceux donnés.
+            var l = [Float](repeating: 0, count: 12), r = l
+            func go(_ v: [Int: Float], swing: Float = 0, on: [Int] = Array(0..<16), steps: Double = 15.9, _ more: () -> Void = {}) -> [Double] {
+                tr_boot(); set(0, v.merging([P.engine: 21]) { $1 }); set(1, [P.engine: 22]); _ = tr_set_global(Int32(G.swing), swing); _ = tr_set_global(Int32(G.tempo), 120)
+                for i in on { _ = tr_set_step(0, 0, Int32(i), Step(on: true).c) }; more(); _ = tr_play(true); return watch(steps)
+            }
+            func watch(_ steps: Double) -> [Double] {
+                var out: [Double] = [], was = hits(0)
+                for b in 0..<Int(steps * 500) { tr_render(&l, &r, 12); let h = hits(0); if h != was { out.append(Double(b) / 500); was = h } }
+                return out
+            }
+            func near(_ a: [Double], _ b: [Double]) -> Bool { a.count == b.count && zip(a, b).allSatisfy { abs($0 - $1) < 0.006 } }
+            let grid = (0..<16).map(Double.init), lean = Double(TR_LEAN)
+            check(near(go([:]), grid), "sans groove : seize coups, pile")
+            check(near(go([P.push: 1]), grid.map { $0 + lean }), "DÉCALAGE à fond : tout arrive \(Int(lean * 125)) ms plus tard")
+            check(near(go([P.push: -1]), (grid + [16]).map { $0 == 0 ? 0 : $0 - lean }), "à l'envers : tout arrive avant la grille, sauf le premier coup")
+            check(near(go([P.sway: 0.5]), grid.map { Int($0) % 2 == 1 ? $0 + 0.25 : $0 }), "BALANCEMENT : un pas sur deux, plus tard")
+            check(near(go([P.sway: -1], swing: 0.6), grid), "et à l'envers, il annule le SWING général")
+            check(near(go([P.push: 0.5, P.sway: 0.2], swing: 0.4), grid.map { $0 + lean / 2 + (Int($0) % 2 == 1 ? 0.3 : 0) }), "les trois s'ajoutent")
+            let h = go([P.human: 1]), off = zip(h, grid).map { $0 - $1 }
+            check(h.count == 16 && off.allSatisfy { abs($0) <= Double(TR_WOBBLE) + 0.004 } && Set(off.map { Int($0 * 500) }).count > 8, "HUMAIN : seize coups, jamais à plus de \(Int(TR_WOBBLE * 125)) ms, et pas deux pareils")
+            check(h == go([P.human: 1]), "à chaque PLAY, la même main")
+            var lost: [String] = []
+            for push in [-1, -0.5, 0, 0.5, 1] as [Float] { for sway in [-1, 0, 1] as [Float] { for swing in [0, 0.5, 1] as [Float] { for human in [0, 1] as [Float] {
+                let e = go([P.push: push, P.sway: sway, P.human: human], swing: swing, steps: 47.95); let full = push < 0 && e.count == 49 ? 49 : 48; if e.count != full || zip(e.dropFirst(), e).contains(where: { $0 - $1 < 0.2 }) { lost.append("\(push) \(sway) \(swing) \(human) : \(e.count)") }
+            } } } }
+            check(lost.isEmpty, "90 réglages extrêmes, trois mesures : aucun coup perdu, doublé ni passé devant un autre " + lost.prefix(5).joined(separator: " ; "))
+            // l'autre piste n'en sait rien
+            func other(_ v: [Int: Float]) -> Int { _ = go(v, steps: 0) { for i in 0..<16 { _ = tr_set_step(0, 1, Int32(i), Step(on: true).c) } }; for _ in 0..<2000 { tr_render(&l, &r, 12) }; return hits(1) }
+            check(other([:]) == other([P.push: 1, P.human: 1]), "la piste voisine reste droite")
+            // à la frontière de deux motifs, rien ne se perd
+            for p in [-1, 1] as [Float] {
+                let e = go([P.push: p], on: [0, 15], steps: 47.9) { _ = tr_set_step(1, 0, 0, Step(on: true).c); _ = tr_set_step(1, 0, 15, Step(on: true).c); _ = tr_pattern(0, 1) }
+                check(e.count == 6, "\(p < 0 ? "en avance" : "en retard"), d'un motif à l'autre : \(e.count) coups sur 6")
+            }
+            let song = go([P.push: -1], steps: 70) { for i in 0..<2 { _ = tr_song_part(Int32(i), 0, 2, 0, i == 0 ? 2 : 0) }; _ = tr_song(2, true, false) }
+            check(!tr_state().playing && (60...64).contains(song.count), "en avance dans un morceau de quatre mesures : il finit, et \(song.count) coups sur 64")
+            // répétitions, arpège, prise
+            let many = go([P.push: 0.5], on: [4]) { var s = Step(on: true).c; s.ratchet = 4; _ = tr_set_step(0, 0, 4, s) }; check(near(many, (0..<4).map { 4 + lean / 2 + Double($0) / 4 }), "quatre coups dans un pas : ils suivent ensemble")
+            let arp = go([P.push: -0.5], on: [2]) { _ = tr_arp(0, Int32(TR_ARP_ON), 1); _ = tr_arp(0, Int32(TR_ARP_CHORD), 4); _ = tr_arp(0, Int32(TR_ARP_STEPS), 1) }; check(near(arp, (2...16).map { Double($0) - lean / 2 }), "l'arpégiateur aussi : \(arp.count) notes")
+            _ = go([P.push: 1, P.human: 1], steps: 0) { _ = tr_take(2, false, false) }; var n = 0; for _ in 0..<60 { _ = render(0.1); n += took().count / 2 }; check(n == 2 * 96_000, "une prise garde sa durée exacte")
+            // l'écriture en direct reste sur la grille
+            _ = go([P.push: 1], on: [], steps: 3.1) { _ = tr_rec(true) }; _ = tr_note(0, 50, 100); _ = watch(0.5); _ = tr_note(0, 50, 0); let back = watch(31); check(near(back.map { $0 + 3.6 }, [19 + lean]), "REC écrit sur la grille, et le groove se pose dessus : \(back.map { $0 + 3.6 })")
+            // la force
+            func loud(_ v: Float) -> [Float] { tr_boot(); set(0, [P.engine: 21, P.human: v, P.decay: 0.2, P.morph: 0.1]); for i in stride(from: 0, to: 16, by: 2) { _ = tr_set_step(0, 0, Int32(i), Step(on: true).c) }; _ = tr_play(true); let x = render(2).0; return (0..<8).map { peak(x[($0 * 12_000)..<($0 * 12_000 + 10_000)]) } }
+            let flat = loud(0), alive = loud(1); check(alive.max()! / alive.min()! > 1.15 * flat.max()! / flat.min()!, String(format: "et la force varie : × %.2f du plus faible au plus fort, contre × %.2f", alive.max()! / alive.min()!, flat.max()! / flat.min()!))
+            // le projet
+            var p = Project(); for i in Groove.all.indices { Groove.wear(i, &p); check(Groove.worn(p) == i, "\(Groove.all[i].name) se reconnaît") }
+            Groove.wear(2, &p); let feel = (0..<trackCount).map { t in Groove.keys.map { p.sounds[t][$0] } }, d = try? p.encoded()
+            check(d.flatMap { try? Project(data: $0) } == p && d.map { String(decoding: $0, as: UTF8.self).contains("\"version\" : 7") } == true, "gardé dans le fichier, en version 7")
+            for k in Motifs.families.flatMap(\.motifs).filter({ $0.whole && $0.kit != nil }) { for t in 0..<trackCount { p.put(k.kit![t], on: t, mixed: true) } }; for f in Presets.families { p.put(f.presets[0], on: 3) }
+            check((0..<trackCount).map { t in Groove.keys.map { p.sounds[t][$0] } } == feel, "changer de son ou d'ensemble garde le groove")
+            Groove.wear(0, &p); check((try? p.encoded()).map { String(decoding: $0, as: UTF8.self).contains("\"version\" : 7") } == false, "remis droit, les versions d'avant relisent le fichier")
+        }
         print("— l'enregistrement en direct")
         tr_boot(); _ = tr_rec(true); _ = tr_play(true); _ = render(0.49)             // presque au 5e pas
         _ = tr_note(4, 62, 90); let before = hits(4); _ = render(0.25); _ = tr_note(4, 62, 0); _ = render(0.1)
@@ -754,7 +810,7 @@ enum SelfTest {
             func drift(_ v: [Float]) -> Float { let a = Array(v[24_000..<72_000]), b = Array(calm[24_000..<72_000]); return rms(zip(a, b).map { $0 - $1 }[...]) / rms(b[...]) }
             check(drift(soft) > 0.02 && drift(soft) < 0.25 && drift(sharp) > 0.3, String(format: "BROYER : du grain au quart de course, la bouillie au bout (%.2f, %.2f)", drift(soft), drift(sharp)))
             var mute: [String] = []
-            for e in 0..<24 { for c in [0.3, 0.6, 1] as [Float] { let v = play(1, [P.engine: Float(e), P.decay: 0.6, P.crush: c], len: 16), w = play(1, [P.engine: Float(e), P.decay: 0.6], len: 16), g = 20 * log10(rms(v[...]) / rms(w[...])); if !(abs(g) < 5) || !v.allSatisfy(\.isFinite) { mute.append(String(format: "%@ à %.1f : %+.1f dB", EngineInfo.all[e].short, c, g)) } } }
+            for e in 0..<24 { for c in [0.3, 0.6, 1] as [Float] { /* plusieurs fois : les cordes sont pincées au hasard */ let v = (0..<5).flatMap { _ in play(1, [P.engine: Float(e), P.decay: 0.6, P.crush: c], len: 16) }, w = (0..<5).flatMap { _ in play(1, [P.engine: Float(e), P.decay: 0.6], len: 16) }, g = 20 * log10(rms(v[...]) / rms(w[...])); if !(abs(g) < 5) || !v.allSatisfy(\.isFinite) { mute.append(String(format: "%@ à %.1f : %+.1f dB", EngineInfo.all[e].short, c, g)) } } }
             check(mute.isEmpty, "24 oscillateurs broyés : ni muets ni plus forts " + mute.joined(separator: ", "))
             _ = play(1, [P.crush: 1]); _ = tr_play(false); _ = render(3); check(rms(render(0.5).0[...]) < 1e-4, "broyé, le silence reste du silence")
             var p = Project(); p.sounds[2][P.crush] = 0.4; p.sounds[2][P.stutter] = 5; p.sounds[2][P.lfoDest] = 8; check((try? Project(data: p.encoded())) == p, "gardés dans le fichier")
@@ -938,6 +994,7 @@ enum SelfTest {
             if CommandLine.arguments.contains("--viser") { m.toggleAiming(); m.tick(); m.tick() }
         }
         if CommandLine.arguments.contains("--variations") { m.tick(); m.toggleVaryPanel(); store.edit { $0.song = Song() }; m.builds = 0; m.buildSong(); m.braid.vary.choose(3); m.tick(); m.tick() }
+        if CommandLine.arguments.contains("--groove") { m.track(1); store.edit { Groove.wear(2, &$0) }; m.tick(); m.toggleGroove(); _ = render(1.1); m.tick(); m.tick() }
         if CommandLine.arguments.contains("--lfo") {
             m.track(7)
             store.edit { p in
@@ -1306,6 +1363,20 @@ enum SelfTest {
                 }
                 tap(.wipeAll); check(lane(4).motion.isEmpty && lane(2).motion[P.level] != nil, "TOUT EFFACER : la piste, pas les autres")
                 click(.moves); check(!b.browsing, "MOUVEMENTS de nouveau : la tresse revient"); store.edit { $0 = was }; m.track(0); go()
+            }
+            // le groove
+            do {
+                let was = store.project, b = m.braid, k = b.bounds.width / BraidView.size.width
+                func q(_ s: GroovePanel.Spot, _ dx: CGFloat = 0) -> CGPoint { let r = GroovePanel.box(s); return b.convert(CGPoint(x: (r.midX + dx) * k, y: r.midY * k), to: nil) }
+                func pull(_ s: GroovePanel.Spot, _ dx: CGFloat, _ f: NSEvent.ModifierFlags = []) { b.mouseDown(with: ev(.leftMouseDown, q(s), f)); if dx != 0 { b.mouseDragged(with: ev(.leftMouseDragged, q(s, dx), f)) }; b.mouseUp(with: ev(.leftMouseUp, q(s, dx), f)); go() }
+                check(GroovePanel.spots.allSatisfy { s in let r = GroovePanel.box(s); return b.groove.at(CGPoint(x: r.midX, y: r.midY)) == s && CGRect(origin: .zero, size: BraidView.size).contains(r) }, "GROOVE : chaque réglette répond")
+                if b.browsing { key(53) }; click(.groove); check(b.open == .groove, "la touche ouvre l'écran")
+                store.edit { Groove.wear(0, &$0) }; pull(.strong(3), 25); var s = store.project.sounds[3]; check(abs(s[P.push] - Float(25 / 126 / CGFloat(TR_LEAN))) < 0.02 && m.track == 3 && s[P.sway] == 0, String(format: "tirer la première pastille : toute la piste traîne (%.2f)", s[P.push]))
+                pull(.weak(3), 400); s = store.project.sounds[3]; check(s[P.sway] == 1, "la seconde : un pas sur deux, et elle s'arrête au bout"); pull(.human(3), 200); check(store.project.sounds[3][P.human] == 1, "la main humaine, à fond")
+                check(Groove.keys.allSatisfy { store.project.sounds[2][$0] == 0 }, "la piste d'à côté n'a pas bougé")
+                store.undo.undo(); check(store.project.sounds[3][P.human] == 0, "ça s'annule"); pull(.weak(3), 0, .option); check(store.project.sounds[3][P.sway] == 0, "⌥-clic : retour à zéro")
+                let plain = store.project.patterns; for i in Groove.all.indices.reversed() { pull(.ready(i), 0); check(Groove.worn(store.project) == i, Groove.all[i].name) }; check(store.project.patterns == plain, "aucun motif n'a changé")
+                click(.groove); check(!b.browsing, "GROOVE de nouveau : la tresse revient"); store.edit { $0 = was }; m.track(0); go()
             }
             // les LFO
             do {

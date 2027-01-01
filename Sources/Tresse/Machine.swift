@@ -119,6 +119,16 @@ final class Machine: NSView {
             guard let self else { return }
             if let n = n { self.play(n - Int(self.sound[P.tune]), 100, "accord") } else { self.release("accord") }
         }
+        braid.groove.project = { [weak self] in self?.store.project ?? Project() }
+        braid.groove.track = { [weak self] in self?.track ?? 0 }
+        braid.groove.pick = { [weak self] t in if let s = self, s.track != t { s.track(t) } }
+        braid.groove.hold = { [weak self] on in if on { self?.store.begin() } else { self?.store.end("Groove"); self?.redraw(.groove) } }
+        braid.groove.set = { [weak self] t, p, v in self?.store.edit { $0.sounds[t][p] = v } }
+        braid.groove.wear = { [weak self] i in
+            guard let self else { return }
+            self.store.change("Groove") { Groove.wear(i, &$0) }
+            self.tell(Groove.all[i].name + " : " + Groove.all[i].what); self.redraw(.groove)
+        }
         braid.moves.lane = { [weak self] in self?.lane ?? Lane() }
         braid.moves.base = { [weak self] in self?.sound[$0] ?? 0 }
         braid.moves.hold = { [weak self] on in if on { self?.store.begin() } else { self?.store.end("Dessiner le mouvement") } }
@@ -417,6 +427,7 @@ final class Machine: NSView {
 
     // MARK: les mouvements
 
+    @objc func toggleGroove() { show(.groove) }
     @objc func toggleMovesPanel() { show(.moves) }
     /// Un bouton qu'une main tient : sa valeur d'avant, et jusqu'où son mouvement est écrit.
     private struct Grip { let t: Int, p: Int, before: Float; var q = -1, last = -1, wrote = false }
@@ -819,7 +830,7 @@ final class Machine: NSView {
         if store.aiming, braid.open != .macro { toggleAiming() }         // l'écran fermé, on ne vise plus
         showPlace()
         redraw(.sounds); redraw(.motifs); redraw(.shelf); redraw(.split); redraw(.arp)
-        redraw(.song); redraw(.scale); redraw(.lfo); redraw(.vary); redraw(.moves); redraw(.chord); redraw(.macro); redraw(.wav)
+        redraw(.song); redraw(.scale); redraw(.lfo); redraw(.vary); redraw(.moves); redraw(.groove); redraw(.chord); redraw(.macro); redraw(.wav)
         if braid.open == .takes { takes.reload(except: recorder.writing) }
     }
     /// Ouvre le catalogue là où la piste a son son ; sinon à la famille qui ressemble à son moteur.
@@ -1314,6 +1325,7 @@ final class Machine: NSView {
         case .lfo: toggleLfoPanel()
         case .vary: toggleVaryPanel()
         case .moves: toggleMovesPanel()
+        case .groove: toggleGroove()
         case .wav: toggleWavPanel()
         case .macro: if shift { toggleAiming() } else { toggleMacroPanel() }
         case .chord: if shift { setChord(P.chord, sound[P.chord] > 0 ? 0 : 1, track: true) } else { toggleChordPanel() }
@@ -1678,6 +1690,9 @@ final class Machine: NSView {
                 }
                 p.lineWidth = 1.4; ink.setStroke(); p.stroke()
             }
+        case .groove:
+            let open = braid.open == .groove, k = Ink.key(r, 5, down: down || open, open ? Ink.orange : Ink.cap)
+            Ink.center(Ink.text("GROOVE", 9, open ? Ink.black : store.project.sounds.allSatisfy(Groove.straight) ? Ink.paper : Ink.orange, bold: true), k.midX, k.midY)
         case .moves:
             let open = braid.open == .moves, k = Ink.key(r, 6, down: down || open, open ? Ink.orange : Ink.cap)
             Ink.center(Ink.text("MOUVEMENTS", 9, open ? Ink.black : lane.motion.isEmpty ? Ink.paper : Ink.orange, bold: true), k.midX, k.midY)
@@ -1873,6 +1888,7 @@ final class Machine: NSView {
         case .song: return "MORCEAU — poser les motifs dans l'ordre, avec leurs tours et leurs pistes muettes · Majuscule-clic : le jouer, ou non"
         case .vary: return "VARIER — des versions voisines du motif \(pattern + 1), à écouter d'un clic · l'original reste là"
         case .chord: return "ACCORD — piste \(track + 1) : " + Say.param(P.chord, sound[P.chord], engine: 0) + " · chaque note joue un accord de la gamme, chaque pas peut avoir le sien · Majuscule-clic : marche, arrêt"
+        case .groove: return "GROOVE — chaque piste traîne, pousse ou balance à sa façon · " + (Groove.worn(store.project).map { Groove.all[$0].name } ?? "réglé à la main")
         case .moves: return "MOUVEMENTS — les boutons qui bougent dans ce motif, sur la piste \(track + 1) · REC et lecture, puis tourne un bouton"
         case .wav: return "WAV — " + (store.project.waves[track].isEmpty ? "un son à toi sur la piste \(track + 1) : glisse un fichier sur la façade, ou une prise depuis l'étagère" : Waves.title(store.project.waves[track]) + " · le découper, le retourner, poser ses tranches sur les pas")
         case .macro: return "MACRO — un seul bouton en tourne plusieurs : douze macros prêtes, ou la tienne · Majuscule-clic : viser des boutons"

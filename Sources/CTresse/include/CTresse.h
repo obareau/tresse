@@ -32,8 +32,13 @@ enum {
     TR_STUTTER,                                             // BÉGAYER : 0 rien ; sinon la taille du morceau répété, tr_stutter_steps
     TR_BEATS,                                               // un WAV CALÉ : les temps que dure le fichier entier, sans changer de hauteur ; 0 : à sa vitesse
     TR_GRAIN,                                               // un WAV en GRAIN : 0 non, 1 le temps avance, 2 il est figé
+    TR_PUSH,                                                // le groove : la piste pousse (-1) ou traîne (1), de TR_LEAN pas au plus
+    TR_SWAY,                                                // son balancement, ajouté à TR_SWING : -1 l'annule, 1 mène à un demi-pas
+    TR_HUMAN,                                               // la main humaine : TR_WOBBLE pas au plus de part et d'autre, et la force
     TR_PARAMS
 };
+#define TR_LEAN 0.4f
+#define TR_WOBBLE 0.12f
 enum { TR_TEMPO, TR_SWING, TR_DLY_TIME, TR_DLY_FEED, TR_ROOM, TR_PUMP, TR_SATUR, TR_VOLUME, TR_MACRO, TR_GLOBALS };
 /// La vitesse d'un LFO va de -TR_LFO_LONG (16 mesures) à TR_LFO_RATES - 1 - TR_LFO_LONG ; 0 vaut 4 mesures depuis la première version, et y reste.
 enum { TR_LFO_RATES = 13, TR_LFO_LONG = 2, TR_LFO_SHAPES = 7, TR_DLY_TIMES = 11, TR_LFO_DESTS = 9, TR_STUTTERS = 8 };

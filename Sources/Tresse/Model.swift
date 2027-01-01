@@ -56,7 +56,7 @@ struct Knob {
 enum P {
     static let harm = 0, timbre = 1, morph = 2, decay = 3, color = 4, fmAmt = 5, timbreAmt = 6, morphAmt = 7, engine = 8, tune = 9, aux = 10, hold = 11,
                glide = 12, filter = 13, drive = 14, delay = 15, reverb = 16, pan = 17, level = 18, mute = 19, lfoRate = 20, lfoAmt = 21, lfoDest = 22, trim = 23,
-               lfoShape = 24, lfo2Rate = 25, lfo2Amt = 26, lfo2Dest = 27, lfo2Shape = 28, chord = 29, voicing = 30, strum = 31, crush = 32, stutter = 33, beats = 34, grain = 35
+               lfoShape = 24, lfo2Rate = 25, lfo2Amt = 26, lfo2Dest = 27, lfo2Shape = 28, chord = 29, voicing = 30, strum = 31, crush = 32, stutter = 33, beats = 34, grain = 35, push = 36, sway = 37, human = 38
     /// Les réglages de chaque LFO.
     static let lfos = [(rate: lfoRate, amt: lfoAmt, dest: lfoDest, shape: lfoShape), (rate: lfo2Rate, amt: lfo2Amt, dest: lfo2Dest, shape: lfo2Shape)]
     private static let slow = -Float(TR_LFO_LONG), fast = Float(TR_LFO_RATES - 1 - TR_LFO_LONG)
@@ -97,6 +97,9 @@ enum P {
         Knob(33, "begayer", "BÉGAYER", 0, Float(TR_STUTTERS - 1), 0, steps: Int(TR_STUTTERS), "à chaque temps, attrape un morceau du son et le répète ; plus loin, plus serré"),
         Knob(34, "cale", "CALÉ", 0, 1024, 0, steps: 1025, "le WAV entier dure ce nombre de temps, à tous les tempos ; 0 : il joue à sa vitesse"),
         Knob(35, "grain", "GRAIN", 0, 2, 0, steps: 3, "le WAV en nuage de petits morceaux : le temps avance, ou il est figé"),
+        Knob(36, "decalage", "DÉCALAGE", -1, 1, 0, "toute la piste pousse, ou traîne"),
+        Knob(37, "balancement", "BALANCEMENT", -1, 1, 0, "un pas sur deux plus tard, en plus du SWING"),
+        Knob(38, "humain", "HUMAIN", 0, 1, 0, "de petits écarts de place et de force"),
     ]
 }
 enum G {
@@ -147,7 +150,8 @@ struct Project: Equatable {
     var waves = [String](repeating: "", count: trackCount)
     /// Pose un son sur une piste, avec son WAV s'il en a un. `mixed` : avec son niveau et sa place.
     mutating func put(_ p: Preset, on t: Int, mixed: Bool = false) {
-        sounds[t] = mixed ? p.mixed(to: sounds[t]) : p.applied(to: sounds[t]); labels[t] = p.name; if !p.wave.isEmpty { waves[t] = p.wave }
+        let feel = Groove.keys.map { sounds[t][$0] }                 // le groove est au projet, pas au son
+        sounds[t] = mixed ? p.mixed(to: sounds[t]) : p.applied(to: sounds[t]); for (k, v) in zip(Groove.keys, feel) { sounds[t][k] = v }; labels[t] = p.name; if !p.wave.isEmpty { waves[t] = p.wave }
     }
     /// Les pistes qui jouent un WAV.
     var sampled: [Int] { (0..<trackCount).filter { Int(sounds[$0][P.engine]) == Waves.engine && !waves[$0].isEmpty } }
@@ -214,14 +218,14 @@ extension Project {
         var files: [String: Data] = [:]
         if carrying { for t in sampled where !Waves.isOurs(waves[t]) { guard let d = Waves.data(waves[t]) else { throw Waves.Missing(name: Waves.title(waves[t])) }; files[waves[t]] = d } }
         // une version d'avant les WAV refuse ce projet, plutôt que de le jouer faux
-        return try e.encode(FileProject(version: patterns.contains { $0.lanes.contains { $0.steps.contains { $0.strum >= 0 } } } ? 6 : patterns.contains { $0.lanes.contains { $0.steps.contains { $0.chord >= 0 } } } ? 5 : sounds.filter { Int($0[P.engine]) == Waves.engine }.map { $0[P.grain] > 0 ? 4 : $0[P.beats] > 0 ? 3 : 2 }.max() ?? 1, nom: name, sons: labels, general: named(global, G.all), pistes: sounds.map { named($0, P.all) }, motifs: motifs, arpeges: arpeges.isEmpty ? nil : arpeges, morceau: morceau, gamme: gamme, macro: vise, wav: waves.allSatisfy(\.isEmpty) ? nil : waves, fichiers: files.isEmpty ? nil : files))
+        return try e.encode(FileProject(version: !sounds.allSatisfy(Groove.straight) ? 7 : patterns.contains { $0.lanes.contains { $0.steps.contains { $0.strum >= 0 } } } ? 6 : patterns.contains { $0.lanes.contains { $0.steps.contains { $0.chord >= 0 } } } ? 5 : sounds.filter { Int($0[P.engine]) == Waves.engine }.map { $0[P.grain] > 0 ? 4 : $0[P.beats] > 0 ? 3 : 2 }.max() ?? 1, nom: name, sons: labels, general: named(global, G.all), pistes: sounds.map { named($0, P.all) }, motifs: motifs, arpeges: arpeges.isEmpty ? nil : arpeges, morceau: morceau, gamme: gamme, macro: vise, wav: waves.allSatisfy(\.isEmpty) ? nil : waves, fichiers: files.isEmpty ? nil : files))
     }
 
     /// Les WAV qu'un fichier apporte, à ranger dans la bibliothèque avant de l'ouvrir.
     static func cargo(_ data: Data) -> [String: Data] { (try? JSONDecoder().decode(FileProject.self, from: data))?.fichiers ?? [:] }
     init(data: Data) throws {
         guard let f = try? JSONDecoder().decode(FileProject.self, from: data), f.format == "tresse" else { throw Unreadable() }
-        guard f.version <= 6 else { throw TooNew() }
+        guard f.version <= 7 else { throw TooNew() }
         self.init()
         func read(_ d: [String: Float], _ k: [Knob]) -> [Float] { k.map { $0.clamp(d[$0.key] ?? $0.start) } }
         name = f.nom

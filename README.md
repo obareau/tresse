@@ -35,6 +35,7 @@ Au premier lancement, Espace fait jouer un projet de départ.
 - **Un accord par pas** : la suite du motif se lit en bas de l'écran ACCORD, LAm9, FA maj7, DO, SOL sus4… Un clic sur l'un d'eux, et la forme, l'étalement et le degré ne changent que pour lui ; COMME LA PISTE le rend. Majuscule-clic choisit un pas vide, pour y poser un accord. Vingt-deux suites dans la famille SUITES et huit ensembles de VIVANTS, de FIN DE SOIRÉE à DIMANCHE MATIN, montrent l'idée.
 - **Un égrené par pas** : un accord plaqué, le suivant roulé comme sur une guitare. Un pas choisi, la glissière ÉGRENÉ ne règle que lui, jusqu'à 80 ms d'une note à l'autre ; un clic sur le mot ÉGRENÉ lui rend celui de la piste. Un petit escalier marque les accords égrenés, sur les pas et dans la suite. À écouter : FEU DE CAMP, PLAQUÉ PUIS ROULÉ et BOSSA dans SUITES, NUIT AU REFUGE et BOSSA DE MINUIT dans VIVANTS.
 - **PROPOSER** : dans l'écran ACCORD, un bouton écrit une suite d'accords dans ta gamme, et chaque clic en donne une autre. Quatre caractères : SAGE, MÉLANCOLIQUE, TENDU, FLOTTANT. Le rythme de la piste est gardé, un motif d'une mesure en devient quatre, et une piste vide reçoit quatre accords tenus. Avec + BASSE, la piste de basse se pose sur les mêmes accords, à son rythme. Un pas choisi, lui seul change. ⌘Z revient à l'idée d'avant.
+- **Le groove** : chaque piste peut traîner derrière la grille, pousser devant, balancer un pas sur deux, ou varier un peu à chaque coup, en place et en force, comme quelqu'un. Huit grooves sont prêts : DROIT, MPC, IVRE, AU FOND, PRESSÉ, GARAGE, HUMAIN, FATIGUÉ. Dans l'écran GROOVE, deux pastilles par piste montrent où tombent les pas, et se tirent à la souris. Le groove reste quand on change de motif, de son ou d'ensemble ; arpèges, accords, répétitions et MIDI le suivent.
 - **Des passages** entre les parties : chaque ticket dit comment la sienne finit. FILL, ROULEMENT de caisse, SANS KICK, FILTRE qui s'ouvre ou se ferme, ÉCHO qui déborde sur la suite, ROULE, BANDE qui s'arrête, un temps de SILENCE, ou SEC. La durée du morceau ne change pas, et BÂTIR LE MORCEAU en pose lui-même.
 - **Un morceau par les variations** : sur l'écran VARIER, le + d'une carte la pose à la suite du morceau, dans son propre motif ; les parties s'affichent en bas. BÂTIR LE MORCEAU compose tout d'un coup, une cinquantaine de mesures, avec l'original et trois variations : les pistes entrent peu à peu, une pause au milieu, un retour plus fourni, une fin. Encore un clic en donne un autre ; un morceau déjà commencé n'est jamais effacé, le nouveau se met à la suite.
 - **Le morceau** : des parties posées dans l'ordre, chacune avec son motif, son nombre de tours et ses pistes muettes. PLAY les joue à la suite, une fois ou en boucle. Cliquer une partie y va à la mesure suivante ; PRISE DU MORCEAU l'enregistre du début à la fin. Jusqu'à 64 parties, gardées dans le projet.
@@ -67,6 +68,8 @@ Au premier lancement, Espace fait jouer un projet de départ.
 
 ![MACRO et les boutons qu'il tourne](docs/macro.png)
 
+![Le groove, piste par piste](docs/groove.png)
+
 ![Les deux LFO d'une piste](docs/lfo.png)
 
 ![Le catalogue des motifs](docs/motifs.png)
@@ -98,6 +101,7 @@ Au premier lancement, Espace fait jouer un projet de départ.
 | ⌘I, ⇧⌘I | poser un WAV sur la piste, le découper |
 | ⇧⌘J, ⌘J | choisir ce que MACRO tourne, viser des boutons |
 | ⇧⌘V | varier le motif en cours |
+| ⇧⌘T | le groove de chaque piste ; Option-clic sur une pastille : retour à zéro |
 | ⇧⌘L | régler les deux LFO de la piste |
 | ⇧⌘B, ⇧⌘G | parcourir les motifs, garder celui en cours |
 | ⌘↓, ⌘↑ | le suivant, le précédent, dans le catalogue ouvert |
@@ -123,7 +127,8 @@ En REC pendant la lecture, tourner un bouton de piste écrit son mouvement dans 
 - Chaque piste joue une note à la fois, ou un accord bâti sur elle avec ACCORD.
 - Un WAV est gardé en mono, et coupé à trois minutes. Sans CALÉ, l'accélérer le monte. Découpé, chaque tranche part sur son pas et reste calée de toute façon. TEMPO règle Tresse sur celui du fichier : celui qu'il indique, sinon une estimation entre 80 et 160 BPM, qui suppose une boucle bien coupée.
 - L'étirement s'entend quand il est fort : les sons graves et les mélanges chargés prennent un léger grain, et les silences d'une batterie très ralentie se remplissent de sa queue. Calé, ENVERS bascule d'un coup au lieu de fondre.
-- Un projet avec un WAV calé demande Tresse 0.22 ; avec un WAV en GRAIN, Tresse 0.23 ; avec un accord propre à un pas, Tresse 0.24 ; avec un égrené propre à un pas, Tresse 0.25.
+- Un projet avec un WAV calé demande Tresse 0.22 ; avec un WAV en GRAIN, Tresse 0.23 ; avec un accord propre à un pas, Tresse 0.24 ; avec un égrené propre à un pas, Tresse 0.25 ; avec un groove, Tresse 0.27.
+- Une piste qui pousse attend quand même la grille au tout premier pas, et là où le motif ou la partie change. La main humaine refait les mêmes écarts à chaque PLAY. REC écrit sur la grille, et le groove se pose dessus : jouée en direct puis relue, une note peut donc se décaler.
 - Les accords se bâtissent dans la gamme du projet : pour une note étrangère, il faut changer de gamme.
 - Au premier ÉCOUTER ou PRENDRE, macOS demande l'accès au micro : il couvre toutes les entrées, carte son comprise. Il peut le redemander après une mise à jour. L'entrée n'est ouverte que pendant que l'écran WAV l'est, et Tresse ne la renvoie pas dans ses haut-parleurs. La prise est en mono.
 - Le vrai retard d'une carte dépasse parfois celui qu'elle annonce. Pour le régler : relie une sortie à l'entrée, prends un kick de Tresse, et corrige avec − et + jusqu'à ce que les deux tombent ensemble.

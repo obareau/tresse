@@ -332,6 +332,7 @@ struct Track {
     int again; double againAt, againEvery; tr_step againStep;
     int held; int heldStep; double heldFrom; int heldPattern; tr_step heldWrite;
     int64_t skip;
+    int64_t late, early; double lateAt; float touch;        // le groove : le pas qui attend son heure, celui parti en avance, et la force de la main
     double lfo[2]; int turns[2];
     float gain, panL, panR, sendD, sendR, drive, aux, cut, trim;
     Svf lp, hp;
@@ -425,7 +426,7 @@ struct Engine {
     bool rings(int k, int n) const { if (sent[k] == n) return true; for (const Extra &c : t[k].more) if (c.sent == n) return true; return false; }
     void live(int, int, int);
     void arpKey(int, int, int); void arpBuild(Arp &); void arpFire(int, double at); void arps(double now);
-    double swung(double at) const;
+    double swung(double at) const; double lean(int k, int64_t n, bool even) const; bool firm(int64_t n); void dispatch(int k, int64_t n); void feel(int k, int64_t n);
     float rnd() { seed = seed * 1664525u + 1013904223u; return (seed >> 8) / 16777216.f; }
     /// Un WAV CALÉ : combien d'échantillons du fichier passent à chaque échantillon joué. 0 : à sa vitesse.
     double pace(const Track &x, const float *p) const { return p[TR_BEATS] < 0.5f || !x.wave ? 0 : std::max(0.0, playing && inc > 0 ? inc : perBlock()) / B * x.wave->n / (4.0 * p[TR_BEATS]); }
@@ -481,7 +482,7 @@ void Engine::boot() {
         std::fill(x.lock, x.lock + TR_LOCKS, -1.f);
         x.gate = false; x.gateLeft = 0; x.low = 0; x.wait = 0;
         std::fill(x.gates, x.gates + kLead, 0.f);
-        x.again = 0; x.held = -1; x.heldStep = -1; x.skip = -1; x.lfo[0] = x.lfo[1] = 0; x.turns[0] = x.turns[1] = 0;
+        x.again = 0; x.held = -1; x.heldStep = -1; x.skip = x.late = x.early = -1; x.touch = 1; x.lfo[0] = x.lfo[1] = 0; x.turns[0] = x.turns[1] = 0;
         x.trim = x.chip = x.gain = x.sendD = x.sendR = x.drive = x.aux = x.cut = 0; x.panL = x.panR = 0.7f;
         x.lp = Svf(); x.hp = Svf();
         x.crush = x.grain = x.stuck = x.caught = 0; x.loop = x.fresh = x.was = false; x.chop = 0; x.cell = -1; x.from = x.anchor = 0; x.turn = -1; x.size = x.size2 = 1; x.born = 0;
@@ -529,7 +530,7 @@ static float strummed(const Track &x, const float *p) { return std::max(0.f, std
 void Engine::fire(int k, float note, float vel, float gateBlocks, bool slide, const float *lock, int chord) {
     Track &x = t[k]; x.own = chord & 255; x.swept = chord >> 8;
     bool tie = slide && x.gate;         // lié : la hauteur glisse sans nouvelle attaque
-    x.nextNote = float(tuned(k, int(note))); x.nextOut = scaled(k) ? tr_snap(pitches, int(note)) : int(note); x.nextVel = vel; x.nextSlide = slide; x.wait = kLead;
+    x.nextNote = float(tuned(k, int(note))); x.nextOut = scaled(k) ? tr_snap(pitches, int(note)) : int(note); x.nextVel = x.touch == 1 ? vel : std::max(0.02f, std::min(1.f, vel * x.touch)); x.nextSlide = slide; x.wait = kLead;
     for (int i = 0; i < TR_LOCKS; i++) x.nextLock[i] = lock ? lock[i] : -1.f;
     if (!tie) x.low = 2;
     x.gate = true; x.gateLeft = gateBlocks < 0 ? -1 : std::max(4.f, gateBlocks) + (tie ? 0 : 2);
@@ -672,7 +673,7 @@ void Engine::ticks(double from) {
 /// Saute à cet endroit du morceau, sur la grille du motif en cours.
 void Engine::locate(double to) {
     pos = to; next = int64_t(std::ceil(pos - 1e-9)); outTick = int64_t(std::ceil(pos * 6 - 1e-9));
-    for (auto &x : t) x.again = 0;
+    for (auto &x : t) { x.again = 0; x.late = x.early = -1; }
     for (Arp &a : arp) { if (a.step) a.clear(); a.origin = 0; a.tick = int64_t(std::ceil(pos / a.rate() - 1e-9)); }
 }
 void Engine::realtime(int status, int value, double at) {
@@ -773,9 +774,11 @@ void Engine::sequence() {
     inc = playing ? pull() : perBlock();
     if (!playing && lent && clock >= rest) lend(0);
     if (!playing) { clockAt(0); arps(freePos); ticks(freePos); seen = freePos; freePos += inc; return; }
+    for (int k = 0; k < TR_TRACKS; k++) if (t[k].late >= 0 && pos >= t[k].lateAt) dispatch(k, t[k].late);
     for (;;) {
         double at = double(next) + ((next - start) & 1 ? g[TR_SWING] * 0.5 : 0);
         if (pos < at) break;
+        for (int k = 0; k < TR_TRACKS; k++) if (t[k].late >= 0) dispatch(k, t[k].late);       // avant que le motif ne change sous ses pieds
         int longest = this->longest();
         int64_t in = next - start;
         if (in > 0) {
@@ -797,8 +800,18 @@ void Engine::sequence() {
         if (!playing) return;
         leave();
         if (roll == 1) rollGo();
-        for (int k = 0; k < TR_TRACKS; k++) fireStep(k, next);
+        for (int k = 0; k < TR_TRACKS; k++) {
+            Track &x = t[k];
+            if (x.early == next) { x.early = -1; continue; }
+            double off = k == rolls ? 0 : lean(k, next, true);
+            if (off > 0) { x.late = next; x.lateAt = at + off; } else dispatch(k, next);
+        }
         next++;
+    }
+    // ceux qui poussent partent avant la grille, sauf si quelque chose y change : là, ils l'attendent
+    for (int k = 0; k < TR_TRACKS; k++) {
+        double off = lean(k, next, true);
+        if (off < 0 && k != rolls && t[k].early != next && pos >= double(next) + ((next - start) & 1 ? g[TR_SWING] * 0.5 : 0) + off && !firm(next)) { dispatch(k, next); t[k].early = next; }
     }
     hush = sings() && songIn && songAt < songLen ? uint8_t((song[songAt].mutes | cuts) & ~(rolls >= 0 ? 1 << rolls : 0)) : 0;
     for (int k = 0; k < TR_TRACKS; k++) {
@@ -812,6 +825,33 @@ void Engine::sequence() {
     ticks(pos);
     clockAt(pos);
     seen = pos; pos += inc;
+}
+
+/// Un hasard qui ne dépend que de la piste et du pas : la même suite à chaque PLAY. De -1 à 1.
+static float chanceAt(int k, int64_t n, int what) {
+    uint32_t h = uint32_t(n) * 2654435761u ^ uint32_t(k * 3 + what) * 2246822519u; h ^= h >> 15; h *= 3266489917u; h ^= h >> 13; h *= 668265263u; h ^= h >> 16;
+    return float(h & 65535) / 65535 + float(h >> 16) / 65535 - 1;           // le plus souvent près de zéro
+}
+/// De combien de pas cette piste s'écarte de la grille swinguée. Jamais assez pour passer devant le pas d'à côté.
+double Engine::lean(int k, int64_t n, bool even) const {
+    const float *p = t[k].p; if (p[TR_PUSH] == 0 && p[TR_SWAY] == 0 && p[TR_HUMAN] == 0) return 0;
+    bool odd = (n - start) & 1 && even;
+    double swing = odd ? g[TR_SWING] * 0.5 : 0, own = odd ? std::max(0.f, std::min(1.f, g[TR_SWING] + p[TR_SWAY])) * 0.5 : 0;
+    double off = std::max(-1.f, std::min(1.f, p[TR_PUSH])) * TR_LEAN + own - swing + std::max(0.f, std::min(1.f, p[TR_HUMAN])) * TR_WOBBLE * chanceAt(k, n, 0);
+    return std::max(-0.45 - swing, std::min(0.9 - swing, off));
+}
+void Engine::feel(int k, int64_t n) { float h = t[k].p[TR_HUMAN]; t[k].touch = h > 0 ? 1 + std::min(1.f, h) * 0.3f * chanceAt(k, n, 1) : 1; }
+void Engine::dispatch(int k, int64_t n) { t[k].late = -1; feel(k, n); fireStep(k, n); }
+/// Quelque chose change-t-il pile à ce pas : le motif, la partie, un passage, une prise, une répétition ?
+static const int long_[TR_EXITS] = {0, 16, 16, 16, 32, 32, 8, 16, 8, 4};         // la durée de chaque passage, en pas
+bool Engine::firm(int64_t n) {
+    int64_t in = n - start;
+    if (in <= 0 || roll == 1) return true;
+    if (sings() && (songIn || songNext >= 0)) {
+        int l = longest(); if (in % l == 0 || (songNext >= 0 && in % 16 == 0)) return true;
+        if (songIn && songAt < songLen && song[songAt].exit && (song[songAt].turns - songTurn) * l - int(in % l) == long_[song[songAt].exit]) return true;
+    } else if ((queued >= 0 && in % 16 == 0) || (chainTo != chainFrom && in % longest() == 0)) return true;
+    return (takePhase == 1 && in % 16 == 0) || (takePhase == 2 && takeTo < 0 && takeBars > 0 && n == takeStep + 16 * int64_t(takeBars));
 }
 
 /// Le swing de la grille, étendu à tout instant : un pas sur deux s'étire, le suivant se resserre.
@@ -925,9 +965,11 @@ void Engine::arps(double now) {
         for (;;) {
             double at = a.origin + double(a.tick) * rate;
             if (a.step && at >= a.until - 1e-6) { a.clear(); break; }
-            if (now < (playing && even ? swung(at) : at)) break;
+            double off = playing ? lean(k, int64_t(std::floor(at + 1e-6)), even) : 0;
+            if (now < (playing && even ? swung(at) : at) + off) break;
             a.tick++;
-            if (now - at > rate) continue;                                          // en retard d'un pas entier : on le saute
+            if (now - at - std::max(0.0, off) > rate) continue;                                          // en retard d'un pas entier : on le saute
+            if (playing) feel(k, int64_t(std::floor(at + 1e-6))); else x.touch = 1;
             arpFire(k, at);
         }
     }
@@ -940,7 +982,7 @@ void Engine::live(int k, int note, int vel) {
     if (arp[k].is(TR_ARP_ON) && !(vel == 0 && x.held == note)) { arpKey(k, note, vel); return; }
     if (vel > 0) {
         bool legato = x.held >= 0;
-        x.held = note; x.again = 0;
+        x.held = note; x.again = 0; x.touch = 1;
         fire(k, note, vel / 127.f, -1, legato && x.p[TR_GLIDE] > 0.02f, nullptr, x.hand);
         x.heldStep = -1;
         if (playing && rec) {
@@ -949,6 +991,7 @@ void Engine::live(int k, int note, int vel) {
             x.heldStep = int((q - start) % l); x.heldPattern = pattern; x.heldFrom = pos;
             tr_step s = {1, uint8_t(note), uint8_t(vel), 100, 1, 0, 4, 0, {-1, -1, -1, -1}}; wear(s, x.hand);
             steps[pattern][k][x.heldStep] = x.heldWrite = s;
+            if (x.late == q) x.late = -1;            // le pas qui attendait vient d'être rejoué à la main
             if (q >= next) x.skip = q;
             written.push({pattern, k, x.heldStep, s, 0});
         }
@@ -981,7 +1024,6 @@ int Engine::roller() const {
 }
 /// Avant de jouer le pas `next` : la partie finit-elle, et comment ?
 void Engine::leave() {
-    static const int long_[TR_EXITS] = {0, 16, 16, 16, 32, 32, 8, 16, 8, 4};
     int now = 0, mask = 0;
     if (sings() && songIn && songNext < 0 && songAt < songLen) {
         remain = (song[songAt].turns - songTurn) * longest() - int((next - start) % longest());
@@ -1018,7 +1060,7 @@ void Engine::handle(const Cmd &c) {
         if (bool was = held(c.a); hold[c.a] = c.b, held(c.a) != was) turned(c.a, !was);
         break;
     case NOTE: if (!playing && lent) lend(0); live(c.a, c.b, c.c); break;
-    case TASTE: if (!playing && lent) lend(0); if (!playing) hush &= ~(1 << c.a); if (c.c > 0) { if (!arp[c.a].playing()) fire(c.a, c.b, c.c / 127.f, -1, false, nullptr, t[c.a].hand); } else if (!arp[c.a].playing() && t[c.a].held < 0) t[c.a].gate = false; break;
+    case TASTE: if (!playing && lent) lend(0); if (!playing) hush &= ~(1 << c.a); if (c.c > 0) { t[c.a].touch = 1; if (!arp[c.a].playing()) fire(c.a, c.b, c.c / 127.f, -1, false, nullptr, t[c.a].hand); } else if (!arp[c.a].playing() && t[c.a].held < 0) t[c.a].gate = false; break;
     case ARP: {
         Arp &a = arp[c.a];
         if (c.f == a.p[c.b]) break;
@@ -1056,7 +1098,7 @@ void Engine::handle(const Cmd &c) {
                 if (c.b) lk_join(); else { lk_play(at); others = lk_shares_start(); }
                 pos = lk_beat(at) * 4; outTick = int64_t(std::ceil(pos * 6 - 1e-6));
             }
-            for (auto &x : t) { x.lfo[0] = x.lfo[1] = 0; x.turns[0] = x.turns[1] = 0; x.again = 0; x.skip = -1; }
+            for (auto &x : t) { x.lfo[0] = x.lfo[1] = 0; x.turns[0] = x.turns[1] = 0; x.again = 0; x.skip = x.late = x.early = -1; x.touch = 1; }
             for (Arp &a : arp) { if (a.step) a.clear(); a.origin = 0; a.tick = 0; a.restart(); }
         } else {
             songIn = false; songNext = -1;
@@ -1068,7 +1110,7 @@ void Engine::handle(const Cmd &c) {
                 a.nh = a.fingers ? int(std::remove_if(a.held, a.held + a.nh, [&](int n) { return !a.down[n]; }) - a.held) : 0;
                 a.origin = freePos; a.tick = 0; a.restart(); arpBuild(a);
             }
-            for (auto &x : t) { x.again = 0; x.heldStep = -1; if (x.held < 0) x.gate = false; }
+            for (auto &x : t) { x.again = 0; x.late = x.early = -1; x.touch = 1; x.heldStep = -1; if (x.held < 0) x.gate = false; }
             if (queued >= 0) { pattern = queued; chainFrom = queued; chainTo = queuedTo; queued = -1; }
         }
         break;

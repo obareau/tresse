@@ -12,8 +12,8 @@ final class BraidView: NSView {
     var scene = Scene()
     var pick: ((Int) -> Void)?
     /// Un catalogue à la place de la tresse : les sons, ou les motifs.
-    enum Catalog { case sounds, motifs, takes, arp, song, scale, lfo, vary, moves, chord, macro, wav }
-    let arp = ArpPanel(), song = SongPanel(), scale = ScalePanel(), lfo = LfoPanel(), vary = VaryPanel(), moves = MovesPanel(), chord = ChordPanel(), macro = MacroPanel(), wav = WavPanel()
+    enum Catalog { case sounds, motifs, takes, arp, song, scale, lfo, vary, moves, chord, macro, wav, groove }
+    let arp = ArpPanel(), song = SongPanel(), scale = ScalePanel(), lfo = LfoPanel(), vary = VaryPanel(), moves = MovesPanel(), chord = ChordPanel(), macro = MacroPanel(), wav = WavPanel(), groove = GroovePanel()
     var open: Catalog? { didSet { if open != oldValue { first = 0 }; hovered = nil; needsDisplay = true } }
     var browsing: Bool { open != nil }
     private var families: [Catalog: Int] = [:]
@@ -73,7 +73,7 @@ final class BraidView: NSView {
         // un catalogue ne bouge pas avec la musique : il ne se redessine que s'il change
         arpStep = withUnsafeBytes(of: scene.state.arp) { Int($0.bindMemory(to: Int32.self)[scene.track]) }
         let now = "\(open == .arp ? arpStep : open == .song ? song.seen(scene.state) : 0) \(scene.track) \(scene.pattern) \(scene.preset) \(scene.engines) \(scene.motif)"
-        if !browsing || now != seen || open == .lfo || open == .vary || open == .moves || open == .macro || open == .wav || ((open == .scale || open == .chord) && glow.contains { $0 > 0.02 }) || (open == .takes && takes?.playing != nil) { needsDisplay = true }
+        if !browsing || now != seen || open == .lfo || open == .vary || open == .moves || open == .macro || open == .wav || ((open == .scale || open == .chord || open == .groove) && glow.contains { $0 > 0.02 }) || (open == .takes && takes?.playing != nil) { needsDisplay = true }
         seen = now
     }
     private var seen = "", arpStep = -1
@@ -87,6 +87,7 @@ final class BraidView: NSView {
         if e.modifierFlags.contains(.control) { return rightMouseDown(with: e) }
         if open == .arp { arp.down(spot(e)); needsDisplay = true; return }
         if open == .scale { scale.down(spot(e)); needsDisplay = true; return }
+        if open == .groove { groove.down(spot(e), reset: e.modifierFlags.contains(.option)); needsDisplay = true; return }
         if open == .lfo { lfo.down(spot(e)); needsDisplay = true; return }
         if open == .vary { vary.down(spot(e)); needsDisplay = true; return }
         if open == .chord { chord.down(spot(e), exact: e.modifierFlags.contains(.shift)); needsDisplay = true; return }
@@ -97,11 +98,12 @@ final class BraidView: NSView {
         if open == .takes, let i = takeAt(spot(e)), let t = takes?.all[i] { pressed = (t, spot(e)); return }
         tap(CGRect(origin: spot(e), size: .zero))
     }
-    override func mouseUp(with e: NSEvent) { arp.up(); lfo.up(); moves.up(); chord.up(); macro.up(); if open == .wav { wav.up(); needsDisplay = true }; if open == .macro || open == .moves || open == .chord { needsDisplay = true }; if open == .song { song.up(); needsDisplay = true }; if let (t, _) = pressed { pressed = nil; playTake?(t) } }
+    override func mouseUp(with e: NSEvent) { arp.up(); lfo.up(); if open == .groove { groove.up(); needsDisplay = true }; moves.up(); chord.up(); macro.up(); if open == .wav { wav.up(); needsDisplay = true }; if open == .macro || open == .moves || open == .chord { needsDisplay = true }; if open == .song { song.up(); needsDisplay = true }; if let (t, _) = pressed { pressed = nil; playTake?(t) } }
     /// Une cassette se tire de l'étagère vers le Finder ou un autre logiciel.
     override func mouseDragged(with e: NSEvent) {
         if open == .arp { arp.drag(spot(e)); needsDisplay = true; return }
         if open == .scale { return }
+        if open == .groove { groove.drag(spot(e)); needsDisplay = true; return }
         if open == .lfo { lfo.drag(spot(e)); needsDisplay = true; return }
         if open == .vary { return }
         if open == .wav { wav.drag(spot(e)); needsDisplay = true; return }
@@ -142,6 +144,7 @@ final class BraidView: NSView {
         if let i = arrows.firstIndex(where: { $0.contains(q) }), !browsing { step?(i == 0 ? 1 : -1); return }
         if open == .arp { arp.down(q); arp.up(); needsDisplay = true; return }
         if open == .scale { scale.down(q); needsDisplay = true; return }
+        if open == .groove { groove.down(q); groove.up(); needsDisplay = true; return }
         if open == .lfo { lfo.down(q); lfo.up(); needsDisplay = true; return }
         if open == .vary { vary.down(q); needsDisplay = true; return }
         if open == .wav { wav.down(q); wav.up(); needsDisplay = true; return }
@@ -165,7 +168,7 @@ final class BraidView: NSView {
     override func rightMouseDown(with e: NSEvent) {
         if open == .vary { if let i = vary.part(spot(e)) { NSMenu.popUpContextMenu(song.menu(part: i), with: e, for: self) }; return }
         if open == .macro { if let n = macro.own(spot(e)) { eraseMenu(n, e) } else { macro.drop(spot(e)) }; needsDisplay = true; return }
-        if open == .scale || open == .lfo || open == .moves || open == .chord { return }
+        if open == .scale || open == .groove || open == .lfo || open == .moves || open == .chord { return }
         if open == .song { if let m = song.menu(spot(e)) { NSMenu.popUpContextMenu(m, with: e, for: self) }; return }
         if open == .takes {
             if let i = takeAt(spot(e)), let t = takes?.all[i], let m = takeMenu?(t) { NSMenu.popUpContextMenu(m, with: e, for: self) }
@@ -181,7 +184,7 @@ final class BraidView: NSView {
     }
     @objc private func erase(_ i: NSMenuItem) { if let n = i.representedObject as? String { open == .macro ? dropMacro?(n) : open == .motifs ? dropMotif?(n) : dropMine?(n) }; hovered = nil; macro.hovered = nil; needsDisplay = true }
     override func scrollWheel(with e: NSEvent) {
-        guard browsing, open != .arp, open != .scale, open != .lfo, open != .vary, open != .moves, open != .chord, open != .macro, open != .wav else { return }
+        guard browsing, open != .arp, open != .scale, open != .lfo, open != .vary, open != .moves, open != .chord, open != .macro, open != .wav, open != .groove else { return }
         if open == .song {
             rest += e.scrollingDeltaY / (e.hasPreciseScrollingDeltas ? 40 : 1)
             let n = Int(rest); rest -= CGFloat(n); if n != 0 { song.scroll(-n); needsDisplay = true }
@@ -204,6 +207,7 @@ final class BraidView: NSView {
         if open == .macro { let s = macro.at(spot(e)); if s != macro.hovered { macro.hovered = s; needsDisplay = true }; return }
         if open == .moves { moves.mouse = spot(e); moves.hovered = moves.at(spot(e)); needsDisplay = true; return }
         if open == .vary { vary.hovered = vary.at(spot(e)); needsDisplay = true; return }
+        if open == .groove { let s = groove.at(spot(e)); if s != groove.hovered { groove.hovered = s; needsDisplay = true }; return }
         if open == .lfo { lfo.hovered = lfo.at(spot(e)); needsDisplay = true; return }
         if open == .scale { let s = scale.at(spot(e)); if s != scale.hovered { scale.hovered = s; needsDisplay = true }; return }
         if open == .song { let s = song.at(spot(e)); if s != song.hovered { song.hovered = s; needsDisplay = true }; return }
@@ -363,6 +367,7 @@ final class BraidView: NSView {
         if open == .wav { return wav.draw() }
         if open == .macro { return macro.draw(scene.state) }
         if open == .moves { return moves.draw(track: scene.track, engine: scene.engines[scene.track], scene.state) }
+        if open == .groove { return groove.draw(scene.state, glow: glow) }
         if open == .lfo { return lfo.draw(track: scene.track, scene.state) }
         if open == .chord { return chord.draw(scene.state, glow: glow) }
         if open == .scale { return scale.draw(scene.state, glow: glow) }
