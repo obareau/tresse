@@ -133,6 +133,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     @objc func buildSong() { machine.buildSong() }
     @objc func chords() { machine.toggleChordPanel() }
     @objc func moves() { machine.toggleMovesPanel() }
+    @objc func macro() { machine.toggleMacroPanel() }
+    @objc func aim() { machine.toggleAiming() }
     @objc func wipeMoves() { machine.wipeMoves() }
     @objc func vary() { machine.toggleVaryPanel() }
     @objc func lfo() { machine.toggleLfoPanel() }
@@ -245,7 +247,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         sub("Arpège", [item("Régler l'arpégiateur", #selector(arp), "E"), item("Marche, arrêt sur cette piste", #selector(arpOn), "e")])
         sub("Gamme", [item("Choisir la gamme commune", #selector(scale), "K"), item("Accords de la piste", #selector(chords), "H")])
         sub("Morceau", [item("Composer le morceau", #selector(song), "M"), item("Bâtir un morceau depuis le motif", #selector(buildSong)), item("Enregistrer le morceau entier", #selector(songTake))])
-        sub("Motif", [item("Parcourir les motifs", #selector(motifs), "B"), item("Varier le motif en cours", #selector(vary), "V"), .separator(), item("Voir les mouvements des boutons", #selector(moves), "A"), item("Effacer les mouvements de la piste", #selector(wipeMoves)), .separator(), item("Garder le motif en cours…", #selector(keepMotif), "G"), item("Garder les notes de la piste…", #selector(keepPart)), .separator(), item("Ouvrir le dossier de mes sons et motifs", #selector(showMine))])
+        sub("Motif", [item("Parcourir les motifs", #selector(motifs), "B"), item("Varier le motif en cours", #selector(vary), "V"), .separator(), item("Voir les mouvements des boutons", #selector(moves), "A"), item("Effacer les mouvements de la piste", #selector(wipeMoves)), .separator(), item("Choisir ce que MACRO tourne", #selector(macro), "J"), item("Viser des boutons pour MACRO", #selector(aim), "j"), .separator(), item("Garder le motif en cours…", #selector(keepMotif), "G"), item("Garder les notes de la piste…", #selector(keepPart)), .separator(), item("Ouvrir le dossier de mes sons et motifs", #selector(showMine))])
         sub("MIDI", []).delegate = target
         sub("Horloge", []).delegate = target
         sub("Sortie", []).delegate = target

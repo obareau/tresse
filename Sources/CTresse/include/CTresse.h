@@ -30,7 +30,7 @@ enum {
     TR_STUTTER,                                             // BÉGAYER : 0 rien ; sinon la taille du morceau répété, tr_stutter_steps
     TR_PARAMS
 };
-enum { TR_TEMPO, TR_SWING, TR_DLY_TIME, TR_DLY_FEED, TR_ROOM, TR_PUMP, TR_SATUR, TR_VOLUME, TR_GLOBALS };
+enum { TR_TEMPO, TR_SWING, TR_DLY_TIME, TR_DLY_FEED, TR_ROOM, TR_PUMP, TR_SATUR, TR_VOLUME, TR_MACRO, TR_GLOBALS };
 /// La vitesse d'un LFO va de -TR_LFO_LONG (16 mesures) à TR_LFO_RATES - 1 - TR_LFO_LONG ; 0 vaut 4 mesures depuis la première version, et y reste.
 enum { TR_LFO_RATES = 13, TR_LFO_LONG = 2, TR_LFO_SHAPES = 7, TR_DLY_TIMES = 11, TR_LFO_DESTS = 9, TR_STUTTERS = 8 };
 /// Un LFO, de -1 à 1, au tour `turn` et à la phase `phase` (0 à 1). Le hasard est le même à chaque PLAY.
@@ -60,6 +60,13 @@ bool tr_motion(int pattern, int track, int param, int step, float v);       // T
 bool tr_motion_length(int pattern, int track, int param, int length);       // en pas, 64 au départ
 /// Une main tient ce réglage : il obéit à tr_set, et non à sa ligne, jusqu'à ce qu'elle lâche.
 bool tr_touch(int track, int param, bool on);
+// MACRO : un seul bouton en tourne plusieurs. À 0, chacun est là où il est ; à 1, à son arrivée. Il s'ajoute aux mouvements.
+/// Les boutons généraux qu'il peut viser : le retour de l'écho, la salle, la pompe, la chauffe.
+#define TR_AIMING (1 << TR_DLY_FEED | 1 << TR_ROOM | 1 << TR_PUMP | 1 << TR_SATUR)
+bool tr_macro_aim(int track, int param, float to);          // track TR_TRACKS : un bouton général ; TR_NO_POINT : ne le vise plus
+bool tr_macro_ride(int pattern, int step, float v);         // la ligne de MACRO dans un motif, comme tr_motion
+bool tr_macro_length(int pattern, int length);
+bool tr_macro_touch(bool on);                               // une main tient MACRO : il quitte sa ligne
 bool tr_play(bool on);
 bool tr_rec(bool on);
 /// Les touches à tenir. FILL : des variations ; ROULE : répète en boucle, de plus en plus serré ; FILTRE : coupe les aigus ;

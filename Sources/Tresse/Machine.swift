@@ -121,6 +121,18 @@ final class Machine: NSView {
             if self.store.open { self.store.edit { f(&$0.patterns[q].lanes[t]) } } else { self.store.change(n) { f(&$0.patterns[q].lanes[t]) } }
             self.redraw(.moves); P.moves.forEach { self.redraw(.dial(.param($0))) }
         }
+        braid.macro.project = { [weak self] in self?.store.project ?? Project() }
+        braid.macro.pattern = { [weak self] in self?.pattern ?? 0 }
+        braid.macro.now = { [weak self] in self?.macroNow ?? 0 }
+        braid.macro.aiming = { [weak self] in self?.store.aiming ?? false }
+        braid.macro.toggleAim = { [weak self] in self?.toggleAiming() }
+        braid.macro.pick = { [weak self] in self?.loadMacro($0) }
+        braid.macro.hold = { [weak self] on in if on { self?.settle(); self?.store.begin() } else { self?.store.end("MACRO") } }
+        braid.macro.edit = { [weak self] n, f in
+            guard let self else { return }
+            if self.store.open { self.store.edit(f) } else { self.store.change(n, f) }
+            self.needsDisplay = true
+        }
         braid.lfo.sound = { [weak self] in self?.sound ?? P.all.map(\.start) }
         braid.lfo.set = { [weak self] p, v in self?.setLfo(p, v) }
         braid.lfo.live = { [weak self] p, v in self?.set(.param(p), v) }
@@ -180,7 +192,7 @@ final class Machine: NSView {
         lastNote[t] ?? store.project.patterns[pattern].lanes[t].steps.first { $0.on }?.note ?? store.project.patterns.lazy.flatMap { $0.lanes[t].steps }.first { $0.on }?.note
             ?? [21: 31, 22: 54, 23: 76][engine(t)] ?? 48
     }
-    func reset() { loaded = nil; lastNote = lastNote.map { _ in nil }; chosen = nil; page = 0; choosePattern(0, 0); if store.project.song.on { goPart(0) }; needsDisplay = true }
+    func reset() { springing = false; if store.aiming { toggleAiming() }; loaded = nil; lastNote = lastNote.map { _ in nil }; chosen = nil; page = 0; choosePattern(0, 0); if store.project.song.on { goPart(0) }; needsDisplay = true }
 
     /// Muette par sa touche, par un solo, ou par la partie du morceau qui joue.
     private func silent(_ t: Int) -> Bool {
@@ -322,6 +334,7 @@ final class Machine: NSView {
     private struct Grip { let t: Int, p: Int, before: Float; var q = -1, last = -1, wrote = false }
     private var grips: [Grip] = []
     private func grip(_ t: Int, _ p: Int) {
+        if store.aiming { return take(Aim(t: t, p: p)) }
         guard P.moves.contains(p), !grips.contains(where: { $0.t == t && $0.p == p }) else { return }
         grips.append(Grip(t: t, p: p, before: store.project.sounds[t][p])); _ = tr_touch(Int32(t), Int32(p), true)
     }
@@ -329,6 +342,15 @@ final class Machine: NSView {
     private func writeMoves(_ s: tr_state_t) {
         guard s.rec, s.playing else { return }
         let q = Int(s.pattern), at = Int(s.pos.rounded())
+        if var r = ride {
+            let v = store.project.global[G.macro]
+            if !r.wrote { tell("MACRO : son tracé s'écrit dans le motif \(q + 1)") }
+            if r.q != q || at < r.last { r.last = at - 1 }
+            var m = store.project.patterns[q].ride ?? Motion(length: braid.macro.bars * 16)
+            for j in min(at, max(r.last + 1, at - stepCount + 1))...at { m.points[j % m.length] = v }
+            if m != store.project.patterns[q].ride { store.edit { $0.patterns[q].ride = m } }
+            r.q = q; r.last = at; r.wrote = true; ride = r
+        }
         for i in grips.indices {
             let (t, p) = (grips[i].t, grips[i].p), v = store.project.sounds[t][p]
             if !grips[i].wrote { braid.moves.param = p; tell("\(P.all[p].name) : son mouvement s'écrit dans le motif \(q + 1)") }
@@ -342,6 +364,16 @@ final class Machine: NSView {
     }
     /// La main lâche : le bouton revient où il était si son mouvement s'est écrit, et le motif le reprend.
     private func letGoOfKnobs() {
+        if let r = ride {
+            if r.wrote { store.edit { $0.global[G.macro] = $0.macro.spring ? 0 : r.before } }
+            ride = nil; _ = tr_macro_touch(store.aiming); redraw(.dial(.global(G.macro)))
+        }
+        for (a, before) in taken {
+            let v = a.read(store.project)
+            if v != before { store.edit { a.write(before, &$0); $0.macro.aims[a] = v; $0.macro.touch() }; tell("\(a.name)\(a.t < trackCount ? ", piste \(a.t + 1)" : "") : MACRO l'amènera à \(a.say(v, engine: a.t < trackCount ? engine(a.t) : 0))") }
+            if a.t < trackCount { _ = tr_touch(Int32(a.t), Int32(a.p), false) }
+        }
+        if !taken.isEmpty { taken = []; needsDisplay = true; braid.needsDisplay = true }
         guard !grips.isEmpty else { return }
         for g in grips {
             if g.wrote { store.edit { $0.sounds[g.t][g.p] = g.before } }
@@ -351,9 +383,61 @@ final class Machine: NSView {
     }
     /// Ce qu'un bouton montre : la valeur que le motif lui donne en ce moment, ou la sienne.
     private func shown(_ d: Dial) -> Float {
+        let v = own(d), a: Aim
+        switch d { case .param(let p) where !(p < 4 && step != nil): a = Aim(t: track, p: p); case .global(let g): a = Aim(t: Aim.general, p: g); default: return v }
+        return pulled(a, v)
+    }
+    /// Une valeur, là où MACRO l'amène en ce moment.
+    private func pulled(_ a: Aim, _ v: Float) -> Float { guard let to = store.project.macro.aims[a] else { return v }; return v + (to - v) * macroNow }
+    /// La valeur d'un bouton sans MACRO.
+    private func own(_ d: Dial) -> Float {
+        if d == .global(G.macro) { return macroNow }
         guard case .param(let p) = d, state.playing, !(p < 4 && step != nil), !grips.contains(where: { $0.t == track && $0.p == p }), let m = lane.motion[p] else { return value(d) }
         return m.at(state.pos, sound[p])
     }
+
+    // MARK: MACRO
+
+    @objc func toggleMacroPanel() { show(.macro) }
+    /// Ce que vaut MACRO en ce moment : la main, ou la ligne du motif.
+    var macroNow: Float {
+        if store.aiming { return 0 }
+        let v = store.project.global[G.macro]
+        guard ride == nil, state.playing, let r = store.project.patterns[pattern].ride else { return v }
+        return r.at(state.pos, v)
+    }
+    private struct Ride { var before: Float, q = -1, last = -1, wrote = false }
+    private var ride: Ride?, taken: [(Aim, Float)] = [], springing = false, lastMacro: Float = 0
+    /// Un bouton qu'on tourne en visant : sa place d'avant.
+    private func take(_ a: Aim) {
+        guard !taken.contains(where: { $0.0 == a }) else { return }
+        taken.append((a, a.read(store.project))); if a.t < trackCount { _ = tr_touch(Int32(a.t), Int32(a.p), true) }
+    }
+    @objc func toggleAiming() {
+        settle(); store.end("MACRO"); letGoOfKnobs()
+        let on = !store.aiming
+        store.aiming = on; _ = tr_macro_touch(on)
+        if on { chosen = nil; if braid.open != .macro { show(.macro) }; tell("VISER : tourne un bouton jusqu'où MACRO doit l'amener · il reviendra à sa place") } else {
+            let n = store.project.macro.aims.count; tell(n == 0 ? "MACRO ne vise aucun bouton" : "MACRO tourne \(n) bouton\(n > 1 ? "s" : "") : essaie-le")
+        }
+        needsDisplay = true; braid.needsDisplay = true
+    }
+    func loadMacro(_ r: Recipe) {
+        if store.aiming { toggleAiming() }; settle()
+        let a = r.aims(store.project)
+        store.change("Macro") { $0.macro = Macro(name: r.name, aims: a, spring: $0.macro.spring); $0.global[G.macro] = 0 }
+        tell("\(r.name) : tourne le gros bouton · \(r.hint)"); needsDisplay = true; braid.needsDisplay = true
+    }
+    /// Lâché, MACRO peut revenir tout seul : il retombe en un tiers de seconde, et le geste finit avec lui.
+    private func fall() {
+        guard springing else { return }
+        let v = store.project.global[G.macro] * 0.8
+        set(.global(G.macro), v < 0.01 ? 0 : v)
+        if v < 0.01 { springing = false; store.end("MACRO") }
+    }
+    /// Un autre geste commence : MACRO finit de retomber tout de suite.
+    private func settle() { if springing { springing = false; store.edit { $0.global[G.macro] = 0 }; store.end("MACRO") } }
+
     @objc func wipeMoves() {
         guard !lane.motion.isEmpty else { return tell("La piste \(track + 1) n'a pas de mouvement dans ce motif") }
         editLane("Effacer les mouvements") { $0.motion = [:] }
@@ -424,6 +508,7 @@ final class Machine: NSView {
     }
     /// Un bouton du contrôleur a tourné. Tant qu'il tourne, c'est un seul geste à annuler.
     private func turned(_ l: Link, _ v: Float) {
+        settle()
         if l.zone == .tempo, state.sync == 1 || state.sync == 2 { return tell("Le tempo vient de l'horloge MIDI reçue") }
         store.begin()
         if case .level(let t) = l.zone { turnParam(t, P.level, v) }
@@ -434,6 +519,7 @@ final class Machine: NSView {
     /// Un réglage d'une piste précise, choisie ou non.
     func turnParam(_ t: Int, _ p: Int, _ v: Float) {
         let v = P.all[p].clamp(v)
+        if store.aiming, !P.moves.contains(p) { return tell("\(P.all[p].name) ne se vise pas") }
         tell("\(P.all[p].name), piste \(t + 1) : \(Say.param(p, v, engine: engine(t)))")
         guard v != store.project.sounds[t][p] else { return }
         grip(t, p); store.edit { $0.sounds[t][p] = v }
@@ -510,7 +596,7 @@ final class Machine: NSView {
         var w = tr_written()
         while tr_take_written(&w) { store.absorb(w); redraw(.pad(Int(w.track), Int(w.step) % 16)); if w.arp != 0, braid.open == .arp { braid.needsDisplay = true } }
         let s = tr_state(), now = CACurrentMediaTime()
-        store.follow(s)
+        store.follow(s); fall()
         if !store.open { letGoOfKnobs() } else { writeMoves(s) }
         if s.tempo != state.tempo || s.sync != state.sync { redraw(.tempo) }
         if Int(s.pattern) != pattern { pattern = Int(s.pattern); chosen = nil; needsDisplay = true }
@@ -533,6 +619,10 @@ final class Machine: NSView {
             if v != levels[i] { levels[i] = v; meters[min(i, 8)].needsDisplay = true }
         }
         if s.playing { for p in lane.motion.keys { redraw(.dial(.param(p))) } }
+        if macroNow != lastMacro {                      // les boutons qu'il tourne se voient tourner
+            lastMacro = macroNow; redraw(.dial(.global(G.macro))); redraw(.macro)
+            for a in store.project.macro.aims.keys { if a.t == Aim.general { redraw(.dial(.global(a.p))) } else { if a.t == track { redraw(.dial(.param(a.p))) }; if a.p == P.level { redraw(.level(a.t)) } } }
+        }
         if recorder.busy || taking { taking = recorder.busy; redraw(.take) }
         braid.scene = .init(lanes: store.project.patterns[pattern].lanes, engines: (0..<trackCount).map(engine), silent: (0..<trackCount).map(silent), track: track, page: page,
                             pattern: pattern, state: s, name: store.project.name, values: (0..<3).map { value(.param($0)) }, sound: soundName(track), preset: store.project.labels[track], motif: motifName)
@@ -569,6 +659,15 @@ final class Machine: NSView {
     private func set(_ d: Dial, _ v: Float) {
         let v = spec(d).clamp(v)
         guard v != value(d) else { return }
+        if store.aiming {                               // on vise : seuls comptent les boutons que MACRO sait tourner
+            switch d {
+            case .param(let p) where !P.moves.contains(p): return tell("\(spec(d).name) ne se vise pas")
+            case .global(G.macro): toggleAiming(); store.begin()
+            case .global(let g): if !Aim.globals.contains(g) { return tell("\(spec(d).name) ne se vise pas") }; take(Aim(t: Aim.general, p: g))
+            default: break
+            }
+        }
+        if d == .global(G.macro), ride == nil { ride = Ride(before: value(d)); _ = tr_macro_touch(true) }
         switch d {
         case .param(let p):
             if p < 4, let i = chosen { editStep(i) { $0.lock[p] = v }; break }
@@ -619,9 +718,10 @@ final class Machine: NSView {
     }
     private func show(_ c: BraidView.Catalog) {
         braid.open = braid.open == c ? nil : c
+        if store.aiming, braid.open != .macro { toggleAiming() }         // l'écran fermé, on ne vise plus
         showPlace()
         redraw(.sounds); redraw(.motifs); redraw(.shelf); redraw(.split); redraw(.arp)
-        redraw(.song); redraw(.scale); redraw(.lfo); redraw(.vary); redraw(.moves); redraw(.chord)
+        redraw(.song); redraw(.scale); redraw(.lfo); redraw(.vary); redraw(.moves); redraw(.chord); redraw(.macro)
         if braid.open == .takes { takes.reload(except: recorder.writing) }
     }
     /// Ouvre le catalogue là où la piste a son son ; sinon à la famille qui ressemble à son moteur.
@@ -680,6 +780,8 @@ final class Machine: NSView {
                 if let a = m.arps { p.arps = a }; if let s = m.scale { p.scale = s }; if let t = m.tone, !p.scale.on { p.scale.root = t.root; p.scale.mode = t.mode }
                 if tr_link_peers() == 0 { p.global[G.tempo] = G.all[G.tempo].clamp(m.tempo) }; p.global[G.swing] = G.all[G.swing].clamp(m.swing)
             }
+            if kit != nil, m.whole { if let a = m.macro { p.macro = a }; p.global[G.macro] = 0 }
+            if m.whole { p.patterns[q].ride = kit == nil ? nil : m.ride }
             func lane(_ x: Part?, _ i: Int) -> Lane { x?.fitted(engine: Int(p.sounds[i][P.engine]), root: roots[i]) ?? Lane() }
             if m.whole { for i in 0..<trackCount {
                 p.patterns[q].lanes[i] = lane(m.parts[i], i)
@@ -935,7 +1037,7 @@ final class Machine: NSView {
     // MARK: la souris
 
     override func mouseDown(with e: NSEvent) {
-        window?.makeFirstResponder(self)
+        window?.makeFirstResponder(self); settle()
         if e.modifierFlags.contains(.control) { return rightMouseDown(with: e) }
         for (b, m) in [(outputBox, outputMenu), (midiBox, midiMenu), (clockBox, clockMenu)] where b.contains(point(e)) {
             m?().popUp(positioning: nil, at: CGPoint(x: area(b).minX, y: area(b).minY), in: self); return
@@ -961,6 +1063,7 @@ final class Machine: NSView {
         case .lfo: toggleLfoPanel()
         case .vary: toggleVaryPanel()
         case .moves: toggleMovesPanel()
+        case .macro: if shift { toggleAiming() } else { toggleMacroPanel() }
         case .chord: if shift { setChord(P.chord, sound[P.chord] > 0 ? 0 : 1) } else { toggleChordPanel() }
         case .scale: if shift { editScale("Gamme") { $0.on.toggle() } } else { toggleScalePanel() }
         case .tempo where state.sync == 1 || state.sync == 2: tell("Le tempo vient de l'horloge MIDI reçue · Horloge, en bas à droite, pour reprendre la main")
@@ -969,7 +1072,8 @@ final class Machine: NSView {
             store.begin()
             if Face.isSwitch(d) { set(d, value(d) > 0.5 ? 0 : 1) }
             else if e.clickCount == 2 { if locked(d) { unlock(d) } else { set(d, spec(d).start) } }
-            startValue = shown(d)
+            startValue = own(d)
+            if d == .global(G.macro), store.project.macro.aims.isEmpty { tell("MACRO ne tourne encore rien : clique son nom, juste au-dessus, pour choisir") }
         case .engine(let i): let t = track; store.change("Moteur") { $0.sounds[t][P.engine] = Float(i); $0.sounds[t][P.trim] = 1; $0.labels[t] = "" }; needsDisplay = true
         case .pattern(let p):
             pick(p, chain: shift)
@@ -1049,7 +1153,7 @@ final class Machine: NSView {
             if !moved, !painting { let i = page * 16 + k; editStep(i) { $0 = Step(note: $0.note) }; if chosen == i { chosen = nil }; redraw(.pad(t, k)) }
             store.end("Pas")
         } else if case .dial(let d) = z {
-            store.end(spec(d).name)
+            if d == .global(G.macro), store.project.macro.spring, store.project.global[G.macro] > 0 { springing = true } else { store.end(spec(d).name) }
         } else if z == .bars {
             if !moved { let b = area(Face.box[.bars]!); barsMenu().popUp(positioning: nil, at: CGPoint(x: b.minX, y: b.maxY + 4), in: self) }
         } else { store.end(z == .tempo ? "Tempo" : "Niveau") }
@@ -1075,13 +1179,16 @@ final class Machine: NSView {
         let d: Dial
         switch z { case .dial(let x) where !Face.isSwitch(x): d = x; case .tempo: if state.sync == 1 || state.sync == 2 { return }; d = .global(G.tempo); default: return }
         let raw = e.isDirectionInvertedFromDevice ? -e.scrollingDeltaY : e.scrollingDeltaY, k = spec(d)
-        store.begin()
+        settle(); store.begin()
         wheel = (z, (wheel.0 == z ? wheel.1 : 0) + raw * (e.hasPreciseScrollingDeltas ? 1 : 10))
         let unit = d == .global(G.tempo) ? 1 : k.steps.map { ($0 > 60 ? 2 : (k.high - k.low) / Float($0 - 1)) } ?? (k.high - k.low) / 200, px: CGFloat = k.steps != nil || z == .tempo ? 10 : 1
         let n = Int(wheel.1 / px)
-        if n != 0 { wheel.1 -= CGFloat(n) * px; set(d, shown(d) + Float(n) * unit) }
+        if n != 0 { wheel.1 -= CGFloat(n) * px; set(d, own(d) + Float(n) * unit) }
         wheelEnd?.cancel()
-        let w = DispatchWorkItem { [weak self] in if self?.grabbed == nil { self?.store.end(k.name) } }
+        let w = DispatchWorkItem { [weak self] in
+            guard let self, self.grabbed == nil else { return }
+            if d == .global(G.macro), self.store.project.macro.spring, self.store.project.global[G.macro] > 0 { self.springing = true } else { self.store.end(k.name) }
+        }
         wheelEnd = w
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: w)
     }
@@ -1322,6 +1429,9 @@ final class Machine: NSView {
         case .moves:
             let open = braid.open == .moves, k = Ink.key(r, 6, down: down || open, open ? Ink.orange : Ink.cap)
             Ink.center(Ink.text("MOUVEMENTS", 9, open ? Ink.black : lane.motion.isEmpty ? Ink.paper : Ink.orange, bold: true), k.midX, k.midY)
+        case .macro:
+            let open = braid.open == .macro, on = store.aiming, live = [grabbed, hover].contains(.dial(.global(G.macro))) || macroNow > 0, k = Ink.key(r, 6, down: down || open, open ? Ink.orange : Ink.cap)
+            Ink.center(Ink.text(on ? "VISER" : live ? "\(Int((macroNow * 100).rounded())) %" : "MACRO", 10.5, open ? Ink.black : store.project.macro.aims.isEmpty ? Ink.paper : Ink.orange, bold: true, kern: 1), k.midX, k.midY)
         case .chord:
             let open = braid.open == .chord, k = Ink.key(r, 6, down: down || open, open ? Ink.orange : Ink.cap)
             Ink.center(Ink.text("ACCORD", 8.5, open ? Ink.black : sound[P.chord] > 0 && !EngineInfo.drums.contains(Int(sound[P.engine])) ? Ink.orange : Ink.paper, bold: true), k.midX, k.midY)
@@ -1340,7 +1450,7 @@ final class Machine: NSView {
 
     private func drawLevel(_ t: Int, _ r: CGRect) {
         Ink.slot.setFill(); Ink.round(r, 5).fill()
-        let n = 21, w = (r.width - 8) / CGFloat(n), at = CGFloat(store.project.sounds[t][P.level])
+        let n = 21, w = (r.width - 8) / CGFloat(n), at = CGFloat(pulled(Aim(t: t, p: P.level), store.project.sounds[t][P.level]))
         for i in 0..<n {                            // le vumètre, sous le curseur de niveau
             let on = CGFloat(i) < levels[t] * CGFloat(n) - 0.01
             (on ? (i > 17 ? Ink.orange : Ink.paper) : Ink.cap).setFill()
@@ -1408,7 +1518,8 @@ final class Machine: NSView {
         // au repos le nom, sous la main la valeur
         let show = live && !dead, name = show ? say(d, v) : k.name
         let size: CGFloat = small ? 8 : rad > 30 ? 11.5 : rad > 18 ? 9.5 : 8.5
-        Ink.center(Ink.text(name, show && !small ? size + 1 : size, show && !dark ? Ink.c(0xB84A00) : show ? Ink.orange : ink.withAlphaComponent(dead ? 0.3 : 1), bold: true, kern: small || rad < 30 ? 0 : 1), c.x, r.minY - (small ? 8 : rad > 30 ? 16 : 12))
+        let big = d == .global(G.macro)                 // son nom et sa valeur sont sur sa touche, au-dessus
+        if !big { Ink.center(Ink.text(name, show && !small ? size + 1 : size, show && !dark ? Ink.c(0xB84A00) : show ? Ink.orange : ink.withAlphaComponent(dead ? 0.3 : 1), bold: true, kern: small || rad < 30 ? 0 : 1), c.x, r.minY - (small ? 8 : rad > 30 ? 16 : 12)) }
         if Face.isSwitch(d) {
             let b = CGRect(x: c.x - 17, y: c.y - 9, width: 34, height: 18), on = v > 0.5 && !dead
             (on ? Ink.orange : dark ? Ink.slot : Ink.tray).setFill(); Ink.round(b, 9).fill()
@@ -1425,10 +1536,21 @@ final class Machine: NSView {
         let b = r.insetBy(dx: small ? 3.5 : 5, dy: small ? 3.5 : 5)
         Ink.c(0x0A0A0A, 0.25).setFill(); NSBezierPath(ovalIn: b.offsetBy(dx: 0, dy: 3)).fill()
         (dead ? Ink.slot : Ink.tray).setFill(); NSBezierPath(ovalIn: b).fill()
-        (dead ? Ink.tray : Ink.cap).setFill(); NSBezierPath(ovalIn: b.insetBy(dx: b.width * 0.12, dy: b.width * 0.12)).fill()
+        (dead ? Ink.tray : big ? Ink.orange : Ink.cap).setFill(); NSBezierPath(ovalIn: b.insetBy(dx: b.width * 0.12, dy: b.width * 0.12)).fill()
         guard !dead else { return }
         let u = CGPoint(x: cos(a * .pi / 180), y: sin(a * .pi / 180)), o = b.width / 2
-        Ink.line(CGPoint(x: c.x + u.x * o * 0.35, y: c.y + u.y * o * 0.35), CGPoint(x: c.x + u.x * o * 0.95, y: c.y + u.y * o * 0.95), small ? 2 : rad > 30 ? 4 : 3, lock ? Ink.paper : Ink.orange)
+        Ink.line(CGPoint(x: c.x + u.x * o * 0.35, y: c.y + u.y * o * 0.35), CGPoint(x: c.x + u.x * o * 0.95, y: c.y + u.y * o * 0.95), small ? 2 : rad > 30 || big ? 4 : 3, lock ? Ink.paper : big ? Ink.black : Ink.orange)
+        if big, store.project.patterns[pattern].ride != nil { Ink.black.setFill(); NSBezierPath(ovalIn: CGRect(x: c.x - 3.5, y: c.y - 3.5, width: 7, height: 7)).fill() }
+        // l'arrivée que MACRO lui donne : un cran sur le bord ; et pendant qu'on vise, un cercle autour de ce qui peut l'être
+        var aim: Aim?
+        if case .param(let p) = d { aim = Aim(t: track, p: p) } else if case .global(let g) = d { aim = Aim(t: Aim.general, p: g) }
+        if let aim = aim, aim.possible {
+            if let to = store.project.macro.aims[aim] {
+                let z = (135 + 270 * CGFloat((to - k.low) / (k.high - k.low))) * .pi / 180, i = rad - 1, j = rad + (small ? 4 : 6)
+                Ink.line(CGPoint(x: c.x + cos(z) * i, y: c.y + sin(z) * i), CGPoint(x: c.x + cos(z) * j, y: c.y + sin(z) * j), small ? 2 : 3, Ink.black)
+            }
+            if store.aiming { let o = NSBezierPath(ovalIn: r.insetBy(dx: -5, dy: -5)); o.lineWidth = 1.5; o.setLineDash([3, 3], count: 2, phase: 0); Ink.c(0xC2410C).setStroke(); o.stroke() }
+        }
         if case .param(let p) = d, lane.motion[p] != nil { let e: CGFloat = small ? 2 : 3; Ink.orange.setFill(); NSBezierPath(ovalIn: CGRect(x: c.x - e, y: c.y - e, width: 2 * e, height: 2 * e)).fill() }       // il bouge tout seul
     }
 
@@ -1439,7 +1561,7 @@ final class Machine: NSView {
         let a = r.insetBy(dx: 6, dy: 6), n = 88, loops = [1, 2, 3, 4, 5, 6, 8, 11][max(0, min(7, cut))]; var keep: Float = 1, levels: Float = 1; tr_crush(crush, &keep, &levels)
         let hold = crush > 0.003 ? max(1, Int((Float(n) / 88 * (1 + 11 * crush)).rounded())) : 1, rungs = CGFloat(crush > 0.003 ? max(2, 14 - 12 * crush) : 200), p = NSBezierPath(); var last: CGPoint?
         for i in 0...n {
-            let j = i / hold * hold, x = Double(j) / Double(n), u = cut > 0 ? (x * Double(loops)).truncatingRemainder(dividingBy: 1) / Double(loops) * 1.6 : x
+            let j = i / hold * hold + hold / 2, x = Double(j) / Double(n), u = cut > 0 ? (x * Double(loops)).truncatingRemainder(dividingBy: 1) / Double(loops) * 1.6 : x
             let w = CGFloat(exp(-2.6 * u) * sin(u * 2 * .pi * 5)), v = (w * rungs).rounded() / rungs, q = CGPoint(x: a.minX + a.width * CGFloat(i) / CGFloat(n), y: a.midY - v * a.height / 2)
             if let l = last { if hold > 1, l.y != q.y { p.line(to: CGPoint(x: q.x, y: l.y)) }; p.line(to: q) } else { p.move(to: q) }
             last = q
@@ -1476,6 +1598,7 @@ final class Machine: NSView {
         case .vary: return "VARIER — des versions voisines du motif \(pattern + 1), à écouter d'un clic · l'original reste là"
         case .chord: return "ACCORD — piste \(track + 1) : " + Say.param(P.chord, sound[P.chord], engine: 0) + " · chaque note joue un accord de la gamme · Majuscule-clic : marche, arrêt"
         case .moves: return "MOUVEMENTS — les boutons qui bougent dans ce motif, sur la piste \(track + 1) · REC et lecture, puis tourne un bouton"
+        case .macro: return "MACRO — un seul bouton en tourne plusieurs : douze macros prêtes, ou la tienne · Majuscule-clic : viser des boutons"
         case .lfo: return "LFO — les deux LFO de la piste \(track + 1) : leur forme, leur vitesse, ce qu'ils font bouger · les trois boutons du dessus règlent le premier"
         case .scale: return "GAMME — " + (store.project.scale.on ? store.project.scale.name : "arrêtée") + " · accorde les pistes mélodiques entre elles · Majuscule-clic ou clic droit : marche, arrêt"
         case .tempo: return "TEMPO — glisser de haut en bas ; Majuscule : plus fin"
@@ -1496,11 +1619,13 @@ final class Machine: NSView {
         case .dial(let d):
             let k = spec(d)
             var h = k.hint
+            if d == .global(G.macro) { let m = store.project.macro; h = m.aims.isEmpty ? "il ne tourne encore rien · clique son nom pour choisir" : (m.name.isEmpty ? "" : m.name + " : ") + "il tourne \(m.aims.count) bouton\(m.aims.count > 1 ? "s" : "") · REC et lecture : son tracé s'écrit" }
             if case .param(let p) = d {
                 let e = EngineInfo.all[engine(track)]
                 if p < 3 { h = [e.h, e.t, e.m][p] }
                 if EngineInfo.enveloped(engine(track)), p == P.decay || p == P.color || p == P.hold { h = p == P.decay ? "ce moteur a sa propre enveloppe ; DECAY règle ici celle des ENV" : "sans effet : ce moteur a sa propre enveloppe" }
                 if p < 4, chosen != nil { h += locked(d) ? " · VERROU sur ce pas, clic droit : l'ôter" : " · tourner : verrouille ce pas" }
+                else if store.project.macro.aims[Aim(t: track, p: p)] != nil, macroNow > 0 { h += " · MACRO le tire vers son arrivée" }
                 else if lane.motion[p] != nil { h += " · il bouge dans ce motif, clic droit : voir ou effacer" }
             }
             return "\(k.name) \(say(d)) — \(h)"

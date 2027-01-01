@@ -30,9 +30,11 @@ struct Lane: Equatable {
 }
 struct Pattern: Equatable {
     var lanes = [Lane](repeating: Lane(), count: trackCount)
+    /// La ligne que MACRO suit dans ce motif.
+    var ride: Motion?
     var isEmpty: Bool { lanes.allSatisfy(\.isEmpty) }
     /// Ni note, ni mouvement : on peut écrire dessus.
-    var isFree: Bool { lanes.allSatisfy { $0.isEmpty && $0.motion.isEmpty } }
+    var isFree: Bool { ride == nil && lanes.allSatisfy { $0.isEmpty && $0.motion.isEmpty } }
     var longest: Int { lanes.map(\.length).max() ?? 16 }
 }
 
@@ -90,7 +92,7 @@ enum P {
     ]
 }
 enum G {
-    static let tempo = 0, swing = 1, dlyTime = 2, dlyFeed = 3, room = 4, pump = 5, satur = 6, volume = 7
+    static let tempo = 0, swing = 1, dlyTime = 2, dlyFeed = 3, room = 4, pump = 5, satur = 6, volume = 7, macro = 8
     static let all: [Knob] = [
         Knob(0, "tempo", "TEMPO", 40, 240, 120, "les battements par minute"),
         Knob(1, "swing", "SWING", 0, 1, 0, "retarde un pas sur deux"),
@@ -100,6 +102,7 @@ enum G {
         Knob(5, "pompe", "POMPE", 0, 1, 0, "à chaque coup de la piste 1, les autres s'effacent"),
         Knob(6, "chauffe", "CHAUFFE", 0, 1, 0, "la saturation de tout le mix"),
         Knob(7, "volume", "VOLUME", 0, 1, 0.8, "le volume général"),
+        Knob(8, "macro", "MACRO", 0, 1, 0, "un seul bouton en tourne plusieurs"),
     ]
 }
 
@@ -131,7 +134,7 @@ struct Project: Equatable {
     var global = G.all.map(\.start)
     var patterns = [Pattern](repeating: Pattern(), count: patternCount)
     var arps = [Arp](repeating: Arp(), count: trackCount)
-    var song = Song(), scale = Scale()
+    var song = Song(), scale = Scale(), macro = Macro()
     /// La durée d'une partie, en pas.
     func steps(_ p: SongPart) -> Int { patterns[p.pattern].longest * p.turns }
     var songSteps: Int { song.parts.reduce(0) { $0 + steps($1) } }
@@ -145,13 +148,15 @@ private struct FileStep: Codable {
 /// Un point par pas ; null : pas de point.
 private struct FileMotion: Codable { var longueur: Int, points: [Float?] }
 private struct FileLane: Codable { var piste: Int, longueur: Int, pas: [FileStep], mouvements: [String: FileMotion]? }
-private struct FilePattern: Codable { var motif: Int, pistes: [FileLane] }
+private struct FilePattern: Codable { var motif: Int, pistes: [FileLane], macro: FileMotion? }
+private struct FileAim: Codable { var piste: Int?, reglage: String, arrivee: Float }        // sans piste : un bouton général
+private struct FileMacro: Codable { var nom: String?, revient: Bool?, vise: [FileAim] }
 private struct FileArp: Codable { var piste: Int, motif: String, reglages: [String: Float] }
 private struct FilePart: Codable { var motif: Int, tours: Int?, muettes: [Int]?, passage: String? }
 private struct FileSong: Codable { var joue: Bool?, boucle: Bool?, parties: [FilePart] }
 private struct FileScale: Codable { var joue: Bool?, tonique: String, mode: String, libres: [Int]? }
 private struct FileProject: Codable {
-    var format = "tresse", version = 1, nom: String, sons: [String]?, general: [String: Float], pistes: [[String: Float]], motifs: [FilePattern], arpeges: [FileArp]?, morceau: FileSong?, gamme: FileScale?
+    var format = "tresse", version = 1, nom: String, sons: [String]?, general: [String: Float], pistes: [[String: Float]], motifs: [FilePattern], arpeges: [FileArp]?, morceau: FileSong?, gamme: FileScale?, macro: FileMacro?
 }
 
 extension Project {
@@ -159,6 +164,7 @@ extension Project {
     struct TooNew: LocalizedError { var errorDescription: String? { "Ce projet vient d'une version plus récente de Tresse." } }
 
     func encoded() throws -> Data {
+        func filed(_ m: Motion) -> FileMotion { FileMotion(longueur: m.length, points: m.points.prefix(1 + (m.points.lastIndex { $0 > Motion.none / 2 } ?? 0)).map { $0 > Motion.none / 2 ? $0 : nil }) }
         func named(_ v: [Float], _ k: [Knob]) -> [String: Float] { Dictionary(uniqueKeysWithValues: zip(k.map(\.key), v)) }
         let motifs = patterns.enumerated().compactMap { q, p -> FilePattern? in
             let lanes = p.lanes.enumerated().compactMap { t, l -> FileLane? in
@@ -169,10 +175,10 @@ extension Project {
                     return FileStep(pas: i + 1, note: s.note, force: s.vel == 100 ? nil : s.vel, chance: s.prob == 100 ? nil : s.prob, coups: s.ratchet == 1 ? nil : s.ratchet,
                                     lie: s.slide ? true : nil, duree: s.len == 4 ? nil : s.len, eteint: s.on ? nil : true, quand: [nil, "fill", "sauf-fill"][s.when], verrous: locks.isEmpty ? nil : Dictionary(uniqueKeysWithValues: locks))
                 }, mouvements: l.motion.isEmpty ? nil : Dictionary(uniqueKeysWithValues: l.motion.map { k, m in
-                    (P.all[k].key, FileMotion(longueur: m.length, points: m.points.prefix(1 + (m.points.lastIndex { $0 > Motion.none / 2 } ?? 0)).map { $0 > Motion.none / 2 ? $0 : nil }))
+                    (P.all[k].key, filed(m))
                 }))
             }
-            return lanes.isEmpty ? nil : FilePattern(motif: q + 1, pistes: lanes)
+            return lanes.isEmpty && p.ride == nil ? nil : FilePattern(motif: q + 1, pistes: lanes, macro: p.ride.map(filed))
         }
         let arpeges = arps.enumerated().filter { $0.1 != Arp() }.map { FileArp(piste: $0 + 1, motif: $1.motif, reglages: named($1.v, A.all)) }
         var morceau: FileSong?
@@ -181,9 +187,11 @@ extension Project {
             morceau = FileSong(joue: song.on, boucle: song.loop, parties: parties)
         }
         let gamme = scale == Scale() ? nil : FileScale(joue: scale.on, tonique: Say.notes[scale.root], mode: Scale.modes[scale.mode].name, libres: scale.free.isEmpty ? nil : scale.free.map { $0 + 1 }.sorted())
+        let vise = macro == Macro() ? nil : FileMacro(nom: macro.name.isEmpty ? nil : macro.name, revient: macro.spring ? true : nil,
+                                                      vise: macro.aims.sorted { ($0.key.t, $0.key.p) < ($1.key.t, $1.key.p) }.map { FileAim(piste: $0.t == Aim.general ? nil : $0.t + 1, reglage: $0.knob.key, arrivee: $1) })
         let e = JSONEncoder()
         e.outputFormatting = [.prettyPrinted, .sortedKeys]
-        return try e.encode(FileProject(nom: name, sons: labels, general: named(global, G.all), pistes: sounds.map { named($0, P.all) }, motifs: motifs, arpeges: arpeges.isEmpty ? nil : arpeges, morceau: morceau, gamme: gamme))
+        return try e.encode(FileProject(nom: name, sons: labels, general: named(global, G.all), pistes: sounds.map { named($0, P.all) }, motifs: motifs, arpeges: arpeges.isEmpty ? nil : arpeges, morceau: morceau, gamme: gamme, macro: vise))
     }
 
     init(data: Data) throws {
@@ -207,7 +215,21 @@ extension Project {
         if let g = f.gamme, let r = Say.notes.firstIndex(of: g.tonique), let m = Scale.modes.firstIndex(where: { $0.name == g.mode }) {       // un mode inconnu ne s'invente pas
             scale = Scale(on: g.joue == true, root: r, mode: m, free: Set((g.libres ?? []).filter { (1...trackCount).contains($0) }.map { $0 - 1 }))
         }
+        func motion(_ f: FileMotion, _ k: Knob) -> Motion? {
+            var m = Motion(length: fit(f.longueur, stepCount, 1...stepCount))
+            for (i, v) in f.points.prefix(stepCount).enumerated() { if let v = v, v.isFinite { m.points[i] = k.clamp(v) } }
+            return m.isEmpty ? nil : m
+        }
+        if let m = f.macro {
+            macro.name = String((m.nom ?? "").prefix(40)); macro.spring = m.revient == true
+            for x in m.vise {
+                guard let k = (x.piste == nil ? G.all : P.all).first(where: { $0.key == x.reglage }) else { continue }
+                let a = Aim(t: x.piste.map { $0 - 1 } ?? Aim.general, p: k.id)
+                if a.possible, x.piste != Aim.general + 1 { macro.aims[a] = k.clamp(x.arrivee) }
+            }
+        }
         for p in f.motifs where patterns.indices.contains(p.motif - 1) {
+            patterns[p.motif - 1].ride = p.macro.flatMap { motion($0, G.all[G.macro]) }
             for l in p.pistes where (1...trackCount).contains(l.piste) {
                 var lane = Lane()
                 lane.length = fit(l.longueur, 16, 1...stepCount)
@@ -220,9 +242,7 @@ extension Project {
                 }
                 for k in P.moves {
                     guard let f = l.mouvements?[P.all[k].key] else { continue }
-                    var m = Motion(length: fit(f.longueur, stepCount, 1...stepCount))
-                    for (i, v) in f.points.prefix(stepCount).enumerated() { if let v = v, v.isFinite { m.points[i] = P.all[k].clamp(v) } }
-                    if !m.isEmpty { lane.motion[k] = m }
+                    lane.motion[k] = motion(f, P.all[k])
                 }
                 patterns[p.motif - 1].lanes[l.piste - 1] = lane
             }

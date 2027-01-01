@@ -4,7 +4,7 @@ import Carbon.HIToolbox
 /// Ce qui se règle : un bouton de piste, un bouton général, ou une qualité du pas choisi.
 enum Dial: Hashable { case param(Int), global(Int), step(Int) }
 enum Zone: Hashable {
-    case play, rec, take, bars, split, shelf, hold(Int), when, tempo, sounds, motifs, song, scale, arp, lfo, vary, moves, chord, dial(Dial), engine(Int), pattern(Int), page(Int), follow
+    case play, rec, take, bars, split, shelf, hold(Int), when, tempo, sounds, motifs, song, scale, arp, lfo, vary, moves, chord, macro, dial(Dial), engine(Int), pattern(Int), page(Int), follow
     case track(Int), mute(Int), solo(Int), level(Int), pad(Int, Int), octave(Int), key(Int)
 }
 
@@ -13,7 +13,7 @@ enum Face {
     static let size = CGSize(width: 1360, height: 850)
     static let screen = CGRect(x: 40, y: 84, width: 716, height: 270)
     static let grid = CGRect(x: 26, y: 372, width: 1112, height: 352), mix = CGRect(x: 1152, y: 372, width: 182, height: 352)
-    static let stepTray = CGRect(x: 26, y: 738, width: 282, height: 94), piano = CGRect(x: 322, y: 738, width: 500, height: 94), holds = CGRect(x: 836, y: 738, width: 186, height: 94), master = CGRect(x: 1036, y: 738, width: 298, height: 94)
+    static let stepTray = CGRect(x: 26, y: 738, width: 282, height: 94), piano = CGRect(x: 322, y: 738, width: 394, height: 94), holds = CGRect(x: 836, y: 738, width: 186, height: 94), master = CGRect(x: 1036, y: 738, width: 298, height: 94)
     /// Ce que CASSE fait au son, à côté de ses deux boutons.
     static let broken = CGRect(x: 1273, y: 486, width: 56, height: 44)
     static let vu = CGRect(x: 1263, y: 754, width: 60, height: 62)
@@ -36,6 +36,7 @@ enum Face {
         for (i, p) in [G.swing, G.dlyTime, G.dlyFeed, G.room, G.pump, G.satur, G.volume].enumerated() {
             d.append((.global(p), CGPoint(x: 1066 + CGFloat(i % 4) * 58 + (i > 3 ? 0 : 0), y: i < 4 ? 766 : 812), 12))
         }
+        d.append((.global(G.macro), CGPoint(x: 776, y: 798), 29))
         return d
     }()
 
@@ -45,6 +46,7 @@ enum Face {
                                    (.tempo, CGRect(x: 428, y: 20, width: 112, height: 48)), (.take, CGRect(x: 1202, y: 22, width: 62, height: 44)),
                                    (.bars, CGRect(x: 1270, y: 20, width: 66, height: 15)), (.split, CGRect(x: 1270, y: 37, width: 66, height: 14)), (.shelf, CGRect(x: 1270, y: 53, width: 66, height: 15))]
         z.append((.lfo, CGRect(x: 1164, y: 694, width: 74, height: 19))); z.append((.moves, CGRect(x: 1246, y: 694, width: 76, height: 19)))
+        z.append((.macro, CGRect(x: 734, y: 738, width: 84, height: 18)))
         z.append((.hold(0), CGRect(x: 844, y: 746, width: 54, height: 78)))
         for i in 0..<4 { z.append((.hold(i + 1), CGRect(x: 904 + CGFloat(i % 2) * 56, y: 746 + CGFloat(i / 2) * 41, width: 52, height: 37))) }
         z.append((.when, CGRect(x: 206, y: 743, width: 94, height: 15)))

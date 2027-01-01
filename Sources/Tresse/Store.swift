@@ -18,6 +18,8 @@ final class Store {
     /// Un geste, un pas d'annulation : jamais deux gestes proches réunis.
     let undo: UndoManager = { let u = UndoManager(); u.groupsByEvent = false; return u }()
     private var gesture: Project?
+    /// Pendant qu'on vise, MACRO est à zéro pour le moteur : les boutons s'entendent là où on les met.
+    var aiming = false { didSet { push() } }
 
     // MARK: modifier
 
@@ -71,9 +73,11 @@ final class Store {
 
     /// Si la file est pleine, ce qui manque repartira au prochain appel.
     func push() {
-        for g in 0..<Int(TR_GLOBALS) where fresh || sent.global[g] != project.global[g] {
-            guard tr_set_global(Int32(g), project.global[g]) else { return }
-            sent.global[g] = project.global[g]
+        for g in 0..<Int(TR_GLOBALS) {
+            let v = g == G.macro && aiming ? 0 : project.global[g]
+            guard fresh || sent.global[g] != v else { continue }
+            guard tr_set_global(Int32(g), v) else { return }
+            sent.global[g] = v
         }
         for t in 0..<trackCount {
             for k in 0..<Int(TR_PARAMS) where k != P.mute && (fresh || sent.sounds[t][k] != project.sounds[t][k]) {
@@ -101,7 +105,21 @@ final class Store {
             sent.scale = s
         }
         fresh = false                   // les pas du moteur partent du même vide que Project()
+        if sent.macro != project.macro {
+            let to = project.macro.aims
+            for a in Set(sent.macro.aims.keys).union(to.keys) where sent.macro.aims[a] != to[a] {
+                guard tr_macro_aim(Int32(a.t), Int32(a.p), to[a] ?? Motion.none) else { return }
+                sent.macro.aims[a] = to[a]
+            }
+            sent.macro = project.macro
+        }
         for q in 0..<patternCount where sent.patterns[q] != project.patterns[q] {
+            if sent.patterns[q].ride != project.patterns[q].ride {
+                let was = sent.patterns[q].ride ?? Motion(), m = project.patterns[q].ride ?? Motion()
+                if was.length != m.length { guard tr_macro_length(Int32(q), Int32(m.length)) else { return } }
+                for i in 0..<stepCount where was.points[i] != m.points[i] { guard tr_macro_ride(Int32(q), Int32(i), m.points[i]) else { return } }
+                sent.patterns[q].ride = project.patterns[q].ride
+            }
             for t in 0..<trackCount where sent.patterns[q].lanes[t] != project.patterns[q].lanes[t] {
                 let to = project.patterns[q].lanes[t]
                 if sent.patterns[q].lanes[t].length != to.length {

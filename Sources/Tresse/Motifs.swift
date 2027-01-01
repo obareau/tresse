@@ -23,6 +23,8 @@ struct Motif {
     var name: String, parts: [Part?], kit: [Preset]? = nil, tempo: Float = 120, swing: Float = 0
     /// Un motif à toi revient aussi avec ses arpégiateurs et sa gamme.
     var arps: [Arp]? = nil, scale: Scale? = nil
+    /// Ce que MACRO y fait bouger, et la ligne qu'il suit.
+    var macro: Macro? = nil, ride: Motion? = nil
     /// La tonique et le mode où ses accords se bâtissent ; si la gamme commune est en marche, c'est elle qui décide.
     var tone: (root: Int, mode: Int)? = nil
     var whole: Bool { parts.count > 1 }
@@ -540,7 +542,7 @@ enum Motifs {
         set("GRILLE-PAIN", 134, 0, "PRESSE | BÉGAYÉE | ÉTINCELLE | BIT CASSÉ | TRANSFORMATEUR | TAMPON PLEIN | STAB SOMBRE | ARC ÉLECTRIQUE",
             "FONDERIE | COUPURES | MOUCHES | BITS | TECHNO | CIRCUIT OUVERT | . | NÉON"),
     ]
-    static let families: [Shelf] = [Shelf(name: "ENSEMBLES", motifs: sets)] + shelves.map { n, p in Shelf(name: n, motifs: p.map { x in Motif(name: x.name, parts: [x], kit: voice(n, x.name).map { [$0] }) }) } + [Shelf(name: "VIVANTS", motifs: living), Shelf(name: "CASSÉS", motifs: broken)]
+    static let families: [Shelf] = [Shelf(name: "ENSEMBLES", motifs: sets)] + shelves.map { n, p in Shelf(name: n, motifs: p.map { x in Motif(name: x.name, parts: [x], kit: voice(n, x.name).map { [$0] }) }) } + [Shelf(name: "VIVANTS", motifs: living), Shelf(name: "CASSÉS", motifs: broken), Shelf(name: "MACROS", motifs: ridden)]
     static var all: [Shelf] { families + [Shelf(name: "LES TIENS", motifs: mine)] }
 
     // MARK: les tiens — un fichier .tresse par motif, avec ses sons et son tempo
@@ -559,7 +561,7 @@ enum Motifs {
             if u.pathComponents.contains(Self.single), let l = p.patterns[0].lanes.first { return Motif(name: u.deletingPathExtension().lastPathComponent, parts: [Part(lane: l, ours: false)],
                                                                                                                               kit: p.sounds[0] == Project().sounds[0] ? nil : [Preset(name: p.labels[0], root: 48, sound: p.sounds[0])], arps: [p.arps[0]]) }   // avant la 0.3, le son n'y était pas
             return Motif(name: u.deletingPathExtension().lastPathComponent, parts: p.patterns[0].lanes.map { Part(lane: $0, ours: false) },
-                         kit: (0..<trackCount).map { Preset(name: p.labels[$0], root: 48, sound: p.sounds[$0]) }, tempo: p.global[G.tempo], swing: p.global[G.swing], arps: p.arps, scale: p.scale)
+                         kit: (0..<trackCount).map { Preset(name: p.labels[$0], root: 48, sound: p.sounds[$0]) }, tempo: p.global[G.tempo], swing: p.global[G.swing], arps: p.arps, scale: p.scale, macro: p.macro.aims.isEmpty ? nil : p.macro, ride: p.patterns[0].ride)
         }
     }
     static func keep(_ name: String, _ p: Project, _ pattern: Int, track: Int? = nil) throws {

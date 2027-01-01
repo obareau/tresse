@@ -64,7 +64,7 @@ template <typename T, uint32_t N> struct Ring {     // un seul qui écrit, un se
     void clear() { w = 0; r = 0; }
 };
 
-enum Kind : uint8_t { SET, GLOBAL, STEP, LENGTH, PLAY, REC, PATTERN, NOTE, TAKE, TAKE_END, TASTE, ARP, ARPSTEP, MIDI_MODE, REALTIME, LINK, HOLD, SONG_PART, SONG_SET, SONG_GO, SONG_MOVED, SCALE, MOTION, MOTION_LENGTH, TOUCH, CHORDAL };
+enum Kind : uint8_t { SET, GLOBAL, STEP, LENGTH, PLAY, REC, PATTERN, NOTE, TAKE, TAKE_END, TASTE, ARP, ARPSTEP, MIDI_MODE, REALTIME, LINK, HOLD, SONG_PART, SONG_SET, SONG_GO, SONG_MOVED, SCALE, MOTION, MOTION_LENGTH, TOUCH, CHORDAL, AIM, RIDE, RIDE_LENGTH, RIDE_TOUCH };
 struct Cmd { Kind kind; int16_t a, b, c; float f; tr_step s; double host = 0; };
 
 struct Svf {                            // filtre à état variable, forme topologique
@@ -153,6 +153,11 @@ struct Engine {
     float path[TR_PATTERNS][TR_TRACKS][TR_PARAMS][TR_STEPS]; uint8_t span[TR_PATTERNS][TR_TRACKS][TR_PARAMS];
     uint64_t moves[TR_PATTERNS][TR_TRACKS], touched[TR_TRACKS];     // un bit par réglage : il a des points ; une main le tient
     const float *moved(int k, float *q);
+    // MACRO : l'arrivée de chaque bouton visé, les boutons généraux en dernier ; et la ligne que le motif fait suivre à MACRO
+    float aim[TR_TRACKS + 1][TR_PARAMS], ride[TR_PATTERNS][TR_STEPS], mac; uint64_t aims[TR_TRACKS + 1]; uint8_t rideSpan[TR_PATTERNS]; uint16_t rides; bool rideHeld;
+    float toward(int k, int i, float v) const { return aims[k] >> i & 1 && mac > 0 ? v + (aim[k][i] - v) * mac : v; }
+    float whole(int i) const { return toward(TR_TRACKS, i, g[i]); }
+    void drift();
 
     bool playing, rec;
     int pattern, queued, chainFrom, chainTo, queuedTo;
@@ -275,6 +280,7 @@ void Engine::boot() {
     std::memset(static_cast<void *>(&f), 0, sizeof f); f.spp = -1;
     for (int &n : sent) n = -1;
     std::fill(&path[0][0][0][0], &path[0][0][0][0] + sizeof path / sizeof(float), float(TR_NO_POINT)); std::memset(span, TR_STEPS, sizeof span);
+    std::memset(aim, 0, sizeof aim); std::memset(aims, 0, sizeof aims); std::fill(&ride[0][0], &ride[0][0] + sizeof ride / sizeof(float), float(TR_NO_POINT)); std::memset(rideSpan, TR_STEPS, sizeof rideSpan); mac = 0; rides = 0; rideHeld = false;
     std::memset(moves, 0, sizeof moves); std::memset(touched, 0, sizeof touched);
     playing = rec = false; pattern = 0; queued = -1; chainFrom = chainTo = queuedTo = 0;
     pitches = unscaled = 0; chordal = 4095; tonic = 0;
@@ -862,6 +868,17 @@ void Engine::handle(const Cmd &c) {
     }
     case MOTION_LENGTH: span[c.a >> 3][c.a & 7][c.b] = uint8_t(c.c); break;
     case TOUCH: touched[c.a] = c.c ? touched[c.a] | 1ull << c.b : touched[c.a] & ~(1ull << c.b); break;
+    case AIM:
+        if (c.f > TR_NO_POINT / 2) { aim[c.a][c.b] = c.f; aims[c.a] |= 1ull << c.b; } else aims[c.a] &= ~(1ull << c.b);
+        break;
+    case RIDE: {
+        float *v = ride[c.a]; v[c.c] = c.f;
+        bool any = std::any_of(v, v + TR_STEPS, [](float x) { return x > TR_NO_POINT / 2; });
+        rides = uint16_t(any ? rides | 1 << c.a : rides & ~(1 << c.a));
+        break;
+    }
+    case RIDE_LENGTH: rideSpan[c.a] = uint8_t(c.c); break;
+    case RIDE_TOUCH: rideHeld = c.c; break;
     case CHORDAL: chordal = c.a; tonic = c.b; break;
     case SCALE: pitches = c.a; unscaled = c.b; break;
     case SONG_MOVED: songAt = c.a; songFrom = c.b; break;
@@ -879,19 +896,32 @@ void Engine::drain() {
     while (midiQ.pop(c)) handle(c);
 }
 
+/// Une ligne de points à `ph` pas de son début : une droite d'un point au suivant, `home` là où il n'y en a pas.
+static float along(const float *v, int n, double ph, float home) {
+    int a = std::min(n - 1, int(ph)), b = (a + 1) % n;
+    float x = v[a] > TR_NO_POINT / 2 ? v[a] : home, y = v[b] > TR_NO_POINT / 2 ? v[b] : home;
+    return x + (y - x) * float(ph - a);
+}
+/// MACRO en cet instant : la main, ou la ligne du motif. Lissé sur quelques millisecondes : rien ne saute.
+void Engine::drift() {
+    float want = g[TR_MACRO];
+    if (playing && !rideHeld && rides >> pattern & 1) { int n = rideSpan[pattern]; want = along(ride[pattern], n, std::fmod(std::max(0.0, pos - double(start)), double(n)), want); }
+    want = std::max(0.f, std::min(1.f, want));
+    mac += (want - mac) * 0.03f;
+    if (std::fabs(want - mac) < 1e-4f) mac = want;
+}
 /// Les réglages de la piste en cet instant : ceux de la façade, ou ceux que le motif fait bouger.
 const float *Engine::moved(int k, float *q) {
-    uint64_t m = playing ? moves[pattern][k] & ~touched[k] : 0;
-    if (!m) return t[k].p;
+    uint64_t m = playing ? moves[pattern][k] & ~touched[k] : 0, far = mac > 0 ? aims[k] : 0;
+    if (!m && !far) return t[k].p;
     std::copy(t[k].p, t[k].p + TR_PARAMS, q);
     double at = std::max(0.0, pos - double(start));
     for (int i = 0; i < TR_PARAMS; i++) {
         if (!(m >> i & 1)) continue;
         int n = span[pattern][k][i]; double ph = std::fmod(at, double(n));
-        int a = std::min(n - 1, int(ph)), b = (a + 1) % n;
-        const float *v = path[pattern][k][i]; float x = v[a] > TR_NO_POINT / 2 ? v[a] : q[i], y = v[b] > TR_NO_POINT / 2 ? v[b] : q[i];
-        q[i] = x + (y - x) * float(ph - a);
+        q[i] = along(path[pattern][k][i], n, ph, q[i]);
     }
+    if (far) for (int i = 0; i < TR_PARAMS; i++) q[i] = toward(k, i, q[i]);
     return q;
 }
 
@@ -958,6 +988,7 @@ void Engine::stammer(int k, float sway) {
     // la valeur écrite pour ce pas, sans glisser vers la suivante
     float v = x.p[TR_STUTTER];
     if (playing && base >= 0 && moves[pattern][k] & ~touched[k] & 1ull << TR_STUTTER) { float w = path[pattern][k][TR_STUTTER][base % span[pattern][k][TR_STUTTER]]; if (w > TR_NO_POINT / 2) v = w; }
+    v = toward(k, TR_STUTTER, v);
     int want = std::max(0, std::min(TR_STUTTERS - 1, int(std::lround(v + sway * (TR_STUTTERS - 1)))));
     if (!want) { if (x.loop) { x.turn = at; x.chop = 0; } return; }
     double step = B / std::max(1e-9, inc > 0 ? inc : perBlock()), size = std::max(3.0 * kFade, std::min(kGrab / 5.0, step * tr_stutter_steps[want]));
@@ -1132,11 +1163,12 @@ void Engine::voice(int k, float *l, float *r, float *dl, float *rv) {
 void Engine::block() {
     drain();
     sequence();
+    drift();
     float dl[2 * plaits::kMaxBlockSize] = {}, rv[2 * plaits::kMaxBlockSize] = {}, wl[plaits::kMaxBlockSize], wr[plaits::kMaxBlockSize];
     std::fill(outL, outL + B, 0.f); std::fill(outR, outR + B, 0.f);
     // la pompe : la piste 1 creuse les autres
     duckEnv *= std::exp(-float(B) / SR / (0.35f * 60 / tempo()));
-    float want = 1 - g[TR_PUMP] * std::min(1.f, duckEnv * 1.25f);
+    float want = 1 - whole(TR_PUMP) * std::min(1.f, duckEnv * 1.25f);
     duck += (want - duck) * (want < duck ? 0.12f : 0.4f);
     for (int k = 0; k < TR_TRACKS; k++) voice(k, outL, outR, dl, rv);
     scopeAt.fetch_add(B / 2, std::memory_order_release);
@@ -1144,7 +1176,7 @@ void Engine::block() {
     // l'écho : croisé, réglé sur le tempo ; changer sa durée tord la bande
     const int M = (1 << 18) - 1;
     int di = std::max(0, std::min(TR_DLY_TIMES - 1, int(g[TR_DLY_TIME] + 0.5f)));
-    float goal = std::min(260000.f, tr_dly_steps[di] * SR * 15 / tempo()), feed = g[TR_DLY_FEED] * 1.02f;
+    float goal = std::min(260000.f, tr_dly_steps[di] * SR * 15 / tempo()), feed = whole(TR_DLY_FEED) * 1.02f;
     thrown += ((held(TR_THROW) ? 1.f : 0.f) - thrown) * 0.05f; feed += thrown * std::max(0.f, 0.8f - feed);
     for (int i = 0; i < B; i++) {
         dtime += (goal - dtime) * 0.00015f;
@@ -1161,12 +1193,13 @@ void Engine::block() {
         stem[TR_TRACKS][0][i] = o[0] * duck; stem[TR_TRACKS][1][i] = o[1] * duck;
         wl[i] = rv[2 * i] + o[0] * 0.12f; wr[i] = rv[2 * i + 1] + o[1] * 0.12f;
     }
-    reverb.set_time(0.35f + 0.62f * g[TR_ROOM]);
-    reverb.set_lp(0.85f - 0.35f * g[TR_ROOM]);
+    float room01 = whole(TR_ROOM);
+    reverb.set_time(0.35f + 0.62f * room01);
+    reverb.set_lp(0.85f - 0.35f * room01);
     reverb.Process(wl, wr, B);
 
     float v0 = vol, ps[2] = {0, 0};
-    vol += (g[TR_VOLUME] * g[TR_VOLUME] - vol) * 0.1f; satur += (g[TR_SATUR] - satur) * 0.1f;
+    vol += (g[TR_VOLUME] * g[TR_VOLUME] - vol) * 0.1f; satur += (whole(TR_SATUR) - satur) * 0.1f;
     float pre = 1 + 5 * satur * satur, post = 1 / (1 + 1.6f * satur);
     for (int i = 0; i < B; i++) { stem[TR_TRACKS][0][i] += wl[i] * 1.6f * duck; stem[TR_TRACKS][1][i] += wr[i] * 1.6f * duck; }
     if (roll || tape || sweep > 0 || held(TR_SWEEP) || openFor > 0) {
@@ -1263,6 +1296,10 @@ static bool moving(int p) { return in(p, TR_PARAMS) && (unsigned long long)(TR_M
 bool tr_motion(int q, int t, int p, int i, float v) { return in(q, TR_PATTERNS) && in(t, TR_TRACKS) && moving(p) && in(i, TR_STEPS) && std::isfinite(v) && ui(MOTION, q << 3 | t, p, i, v); }
 bool tr_motion_length(int q, int t, int p, int n) { return in(q, TR_PATTERNS) && in(t, TR_TRACKS) && moving(p) && n >= 1 && n <= TR_STEPS && ui(MOTION_LENGTH, q << 3 | t, p, n); }
 bool tr_touch(int t, int p, bool on) { return in(t, TR_TRACKS) && moving(p) && ui(TOUCH, t, p, on); }
+bool tr_macro_aim(int t, int p, float v) { return (t == TR_TRACKS ? in(p, TR_GLOBALS) && TR_AIMING >> p & 1 : in(t, TR_TRACKS) && moving(p)) && std::isfinite(v) && ui(AIM, t, p, 0, v); }
+bool tr_macro_ride(int q, int i, float v) { return in(q, TR_PATTERNS) && in(i, TR_STEPS) && std::isfinite(v) && ui(RIDE, q, 0, i, v); }
+bool tr_macro_length(int q, int n) { return in(q, TR_PATTERNS) && n >= 1 && n <= TR_STEPS && ui(RIDE_LENGTH, q, 0, n); }
+bool tr_macro_touch(bool on) { return ui(RIDE_TOUCH, 0, 0, on); }
 bool tr_set_length(int p, int t, int n) { return in(p, TR_PATTERNS) && in(t, TR_TRACKS) && n >= 1 && n <= TR_STEPS && ui(LENGTH, p, t, n); }
 bool tr_play(bool on) { return ui(PLAY, on, 0, 0); }
 bool tr_rec(bool on) { return ui(REC, on, 0, 0); }

@@ -418,6 +418,44 @@ enum SelfTest {
             check((try? Project(data: p.encoded())) == p, "gardés dans le fichier"); check(!String(data: (try? Factory.project.encoded()) ?? Data(), encoding: .utf8)!.contains("mouvements"), "un projet sans mouvement s'écrit comme avant")
             p = Project(); p.patterns[0].lanes[0].steps[0] = Step(on: true); p.patterns[0].lanes[0].steps[0].len = 238; check((try? Project(data: p.encoded())) == p, "une note de trente pas garde sa durée")
         }
+        print("— MACRO")
+        do {
+            func play(_ bars: Int, _ x: Float = 0, drum: Bool = false, _ prepare: () -> Void = {}) -> [Float] {
+                tr_boot(); set(0, drum ? [P.engine: 21, P.level: 0.5] : [P.engine: 8, P.hold: 1, P.timbre: 0.5, P.morph: 0.9, P.level: 0.5, P.filter: 0, P.pan: 0])
+                _ = tr_set_step(0, 0, 0, tr_step(on: 1, note: drum ? 36 : 76, vel: 110, prob: 100, ratchet: 1, slide: 0, len: 140, spare: 0, lock: (-1, -1, -1, -1)))
+                prepare(); _ = tr_set_global(Int32(G.macro), x); _ = render(0.1); _ = tr_play(true); return render(Double(bars) * 2).0
+            }
+            func aim(_ t: Int, _ p: Int, _ v: Float) { _ = tr_macro_aim(Int32(t), Int32(p), v) }
+            func path(_ n: Int, _ f: (Int) -> Float) { _ = tr_macro_length(0, Int32(n)); for i in 0..<n { _ = tr_macro_ride(0, Int32(i), f(i)) } }
+            func gap(_ a: [Float], _ b: [Float]) -> Float { rms(zip(a, b).map { $0 - $1 }[...]) / max(1e-6, rms(b[...])) }
+            func loud(_ v: [Float], _ a: Double, _ b: Double) -> Float { rms(v[Int(a * 96_000)..<Int(b * 96_000)]) }
+            check((0...trackCount).allSatisfy { t in (0..<Int(TR_PARAMS)).allSatisfy { tr_macro_aim(Int32(t), Int32($0), Motion.none) == Aim(t: t, p: $0).possible } }, "l'écran et le moteur visent les mêmes boutons")
+            let flat = play(2)
+            check(play(2) { aim(0, P.filter, -0.8); aim(0, P.crush, 1); aim(Aim.general, G.satur, 1) } == flat, "à zéro, MACRO ne change rien, au bit près"); check(play(2, 1) == flat, "sans bouton visé non plus")
+            check(play(2, 1) { aim(0, P.filter, -0.8); aim(0, P.filter, Motion.none) } == flat, "un bouton qu'on ne vise plus reste où il est")
+            let low = play(2) { _ = tr_set(0, Int32(P.filter), -0.8); _ = tr_set(0, Int32(P.drive), 0.6) }, there = play(2, 1) { aim(0, P.filter, -0.8); aim(0, P.drive, 0.6) }
+            check(gap(there, low) < 0.01, "au bout, chaque bouton est à son arrivée (\(gap(there, low)))")
+            let mid = play(2) { _ = tr_set(0, Int32(P.filter), -0.4) }; check(gap(play(2, 0.5) { aim(0, P.filter, -0.8) }, mid) < 0.01, "à mi-course, à mi-chemin")
+            let warm = play(2) { _ = tr_set_global(Int32(G.satur), 0.8) }; check(gap(play(2, 1) { aim(Aim.general, G.satur, 0.8) }, warm) < 0.01, "les boutons généraux aussi")
+            let rise = play(4) { aim(0, P.level, 0); path(64) { Float($0) / 63 } }; check(loud(rise, 3.4, 3.9) < 0.3 * loud(rise, 0.1, 0.6), "le tracé du motif le tourne tout seul")
+            let freed = play(4) { aim(0, P.level, 0); path(64) { Float($0) / 63 }; _ = tr_macro_touch(true) }; check(freed.count > 0 && gap(freed, play(4)) < 1e-6, "une main sur MACRO passe avant son tracé")
+            let twice = play(4) { aim(0, P.level, 0); _ = tr_motion_length(0, 0, Int32(P.level), 16); for i in 0..<16 { _ = tr_motion(0, 0, Int32(P.level), Int32(i), 0.5) } }; check(loud(twice, 0.2, 3) > 0.1 * loud(flat, 0.2, 1.8), "un mouvement garde la main quand MACRO est à zéro")
+            func jumps(_ v: [Float]) -> Float { zip(v.dropFirst(), v).map { abs($0 - $1) }.max() ?? 0 }
+            _ = play(1) { aim(0, P.level, 0.1); aim(0, P.filter, -0.3) }; let a = render(0.3).0; _ = tr_set_global(Int32(G.macro), 1); let b = render(0.3).0; check(jumps(b) < 1.5 * max(jumps(a), 0.001), "tourné d'un coup, il ne claque pas (\(jumps(a)) → \(jumps(b)))")
+            let wild = play(4) { for t in 0..<trackCount { for p in P.moves { aim(t, p, P.all[p].high) } }; for g in Aim.globals { aim(Aim.general, g, 1) }; path(64) { $0 % 3 == 0 ? 1 : 0 } }; check(wild.allSatisfy(\.isFinite) && peak(wild[...]) <= 0.96, "tout visé à fond et secoué : rien ne s'emballe")
+            // les macros prêtes
+            for r in Recipe.all {
+                let p = Factory.project, a = r.aims(p); check(!a.isEmpty && a.allSatisfy { k, v in k.possible && k.knob.clamp(v) == v && v != k.read(p) }, "\(r.name) : \(a.count) boutons sur le projet de départ")
+                var off = Project(); off.sounds = p.sounds; if r.aims(off).isEmpty { check(false, "\(r.name) ne vise rien dans un projet vide") }
+            }
+            check(Recipe.roles(Factory.project) == [.kick, .snare, .perc, .tune, .bass, .tune, .tune, .tune], "elles reconnaissent le kick, la caisse, la basse et le reste")
+            // le fichier
+            var p = Factory.project; p.macro = Macro(name: "MONTÉE *", aims: [Aim(t: 4, p: P.filter): -0.5, Aim(t: 0, p: P.level): 0, Aim(t: Aim.general, p: G.room): 1], spring: true); p.global[G.macro] = 0.25
+            p.patterns[2].ride = { var x = Motion(length: 32); x.points[3] = 0.5; x.points[31] = 1; return x }(); p.patterns[9].ride = { var x = Motion(); x.points[0] = 1; return x }()
+            check((try? Project(data: p.encoded())) == p, "gardée dans le fichier, avec ses tracés, même sur un motif vide"); check(!p.patterns[9].isFree && p.patterns[10].isFree, "un motif qui n'a qu'un tracé n'est pas libre")
+            check(!String(data: (try? Factory.project.encoded()) ?? Data(), encoding: .utf8)!.contains("vise"), "un projet sans macro s'écrit comme avant")
+            let odd = String(data: (try? p.encoded()) ?? Data(), encoding: .utf8)!.replacingOccurrences(of: "\"reglage\" : \"filtre\"", with: "\"reglage\" : \"tempo-du-futur\""); check((try? Project(data: Data(odd.utf8)))?.macro.aims.count == 2, "un bouton inconnu est ignoré, les autres restent")
+        }
         print("— la casse")
         do {
             // à 120 BPM, un pas dure 6000 échantillons, un temps 24 000
@@ -611,10 +649,10 @@ enum SelfTest {
         m.ports = ("toutes", "Sortie du Mac", "interne")
         if motifs { m.tick(); m.toggleMotifs(); if CommandLine.arguments.contains("--tiens") { try? Motifs.keep("MON MOTIF 1", store.project, 2); try? Motifs.keep("MA PISTE 1", store.project, 2, track: 4); m.track(4); m.braid.family = Motifs.families.count }; if CommandLine.arguments.contains("--partie") { m.track(5); m.braid.family = 6 }; if CommandLine.arguments.contains("--voix") { m.track(7); m.braid.family = Motifs.families.firstIndex { $0.name == "VOIX" }! }; if m.track == 7 { for _ in 0..<19 { m.nextMotif(1) } } else { m.nextMotif(1) } }
         if sounds { m.track(4); m.toggleSounds(); m.nextSound(1) }
-        if motifs, CommandLine.arguments.contains("--casses") { m.braid.family = Motifs.families.count - 1; m.loadMotif(Motifs.broken[14]); m.track(4); m.tick() }
+        if motifs, CommandLine.arguments.contains("--casses") { m.braid.family = Motifs.families.count - 2; m.loadMotif(Motifs.broken[14]); m.track(4); m.tick() }
         if arp { m.track(5); m.toggleArpPanel(); store.edit { $0.arps[5][A.on] = 1; $0.arps[5][A.order] = 2; $0.arps[5][A.chord] = 8; if CommandLine.arguments.contains("--transpose") { $0.arps[5][A.mode] = 1; $0.arps[5].load("École de Berlin/" + arpLibrary[3].motifs[1].name) } }; _ = tr_note(5, 57, 100); _ = render(0.4) }
         if motifs, CommandLine.arguments.contains("--fin") { m.braid.family = 0; m.braid.reveal(Motifs.families[0].motifs.count - 1) }
-        if motifs, CommandLine.arguments.contains("--vivants") { m.braid.family = Motifs.families.count - 2; m.loadMotif(Motifs.living[11]); m.track(6); m.tick() }
+        if motifs, CommandLine.arguments.contains("--vivants") { m.braid.family = Motifs.families.count - 3; m.loadMotif(Motifs.living[11]); m.track(6); m.tick() }
         if sounds, let i = CommandLine.arguments.firstIndex(of: "--famille"), let f = Int(CommandLine.arguments[i + 1]) { m.braid.family = f; m.braid.reveal(Presets.families[f].presets.count - 1) }
         if CommandLine.arguments.contains("--accords") {
             store.edit { $0.sounds[4][P.engine] = 1; $0.sounds[4][P.chord] = 2; $0.sounds[4][P.hold] = 1; $0.scale = Scale(on: false, root: 9, mode: 1); for q in 0..<4 { $0.patterns[q].lanes[4] = Lane(); for (i, n) in [57, 53, 60, 55].enumerated() { var x = Step(on: true, note: n); x.len = 16; $0.patterns[q].lanes[4].steps[i * 4] = x } } }
@@ -627,6 +665,11 @@ enum SelfTest {
                 line(4, P.timbre, 32) { 0.5 + 0.3 * sin($0 * 6.283) }; line(4, P.reverb, 64) { $0 > 0.7 ? ($0 - 0.7) * 2 : nil }; line(4, P.pan, 16) { $0 < 0.5 ? -0.6 : 0.6 }
             }
             do { _ = tr_play(false); _ = render(0.05); _ = tr_pattern(2, 2); _ = tr_play(true) }; m.track(4); m.toggleMovesPanel(); _ = render(5.2); m.tick(); m.tick()
+        }
+        if CommandLine.arguments.contains("--macros") { _ = tr_play(false); _ = tr_pattern(2, 2); _ = render(0.05); m.tick(); m.braid.family = Motifs.families.count - 1; m.loadMotif(Motifs.ridden[3]); m.track(6); m.tick(); _ = render(0.05); _ = tr_play(true); _ = render(5.7); m.tick(); m.tick() }
+        if CommandLine.arguments.contains("--macro") {
+            _ = tr_play(false); _ = tr_pattern(2, 2); _ = render(0.05); m.tick(); m.loadMotif(Motifs.ridden[0]); m.track(6); m.tick(); m.toggleMacroPanel(); _ = render(0.05); _ = tr_play(true); _ = render(6.6); m.tick(); m.tick()
+            if CommandLine.arguments.contains("--viser") { m.toggleAiming(); m.tick(); m.tick() }
         }
         if CommandLine.arguments.contains("--variations") { m.tick(); m.toggleVaryPanel(); store.edit { $0.song = Song() }; m.builds = 0; m.buildSong(); m.braid.vary.choose(3); m.tick(); m.tick() }
         if CommandLine.arguments.contains("--lfo") {
@@ -840,7 +883,7 @@ enum SelfTest {
             // les ensembles vivants
             do {
                 let was = store.project; if m.braid.browsing { key(53) }; store.edit { $0.scale = Scale() }; click(.pattern(0)); go(); store.undo.removeAllActions(); let before = store.project
-                click(.motifs); let f = Motifs.families.count - 2; m.braid.family = f; m.braid.withKit = true; m.braid.tap(m.braid.cell(0)); go(); let s = Motifs.living[0], q = m.braid.family
+                click(.motifs); let f = Motifs.families.count - 3; m.braid.family = f; m.braid.withKit = true; m.braid.tap(m.braid.cell(0)); go(); let s = Motifs.living[0], q = m.braid.family
                 check(q == f && store.project.sounds[6][P.chord] == s.kit![6].sound[P.chord] && lane(6).motion == s.parts[6]!.lane.motion && store.project.scale == Scale(on: false, root: 9, mode: 4), "VIVANTS : un clic amène accords, mouvements et la gamme des accords, sans allumer GAMME")
                 store.undo.undo(); check(store.project == before, "⌘Z rend tout"); let mine = Scale(on: true, root: 2, mode: 0)
                 store.edit { $0.scale = mine }; m.braid.tap(m.braid.cell(1)); check(store.project.scale == mine, "GAMME en marche : la tienne reste")
@@ -879,6 +922,45 @@ enum SelfTest {
                 m.track(0); tap(.kind(2)); check(store.project.sounds[0][P.chord] == 0, "un kick refuse les accords"); m.track(4)
                 click(.chord, .shift); check(store.project.sounds[4][P.chord] == 0, "Majuscule-clic : arrêt"); click(.chord, .shift); check(store.project.sounds[4][P.chord] == 1, "et marche")
                 click(.chord); check(!b.browsing, "ACCORD de nouveau : la tresse revient"); store.edit { $0 = was }; m.track(0); go()
+            }
+            // MACRO
+            do {
+                let was = store.project, b = m.braid, k = b.bounds.width / BraidView.size.width, v = b.macro, big = Zone.dial(.global(G.macro))
+                func q(_ s: MacroPanel.Spot, _ dx: CGFloat = 0.5, _ dy: CGFloat = 0.5) -> CGPoint { let r = v.box(s); return b.convert(CGPoint(x: (r.minX + r.width * dx) * k, y: (r.minY + r.height * dy) * k), to: nil) }
+                func tap(_ s: MacroPanel.Spot) { b.mouseDown(with: ev(.leftMouseDown, q(s))); b.mouseUp(with: ev(.leftMouseUp, q(s))); go() }
+                func macro() -> Macro { store.project.macro }
+                if b.browsing { key(53) }; if tr_state().playing { click(.play); go() }; if tr_state().rec { click(.rec); go() }
+                store.edit { $0 = Factory.project; $0.global[G.tempo] = 120 }; click(.pattern(2)); go(); m.track(4); store.undo.removeAllActions()
+                click(.macro); check(b.open == .macro && !store.open, "MACRO : son écran"); tap(.recipe(0)); let first = macro()
+                check(first.name == "MONTÉE" && first.aims[Aim(t: 0, p: P.level)] == 0 && first.aims == Recipe.all[0].aims(Factory.project), "MONTÉE, d'un clic : \(first.aims.count) boutons")
+                check(v.spots.allSatisfy { s in let r = v.box(s); return v.at(CGPoint(x: r.midX, y: r.midY)) == s && CGRect(origin: .zero, size: BraidView.size).contains(r) }, "ses \(v.spots.count) touches répondent")
+                let c = Face.box[big]!; check(Face.hit(CGPoint(x: c.midX, y: c.midY)) == big && Face.hit(CGPoint(x: Face.box[.macro]!.midX, y: Face.box[.macro]!.midY)) == .macro && !c.intersects(Face.piano) && !c.intersects(Face.holds), "le gros bouton et son nom répondent")
+                let base = store.project.sounds; drag(big, 80); go(); check(abs(store.project.global[G.macro] - 0.5) < 0.02 && store.project.sounds == base, "tourné à moitié, les boutons gardent leur place dans le projet"); store.undo.undo(); check(store.project.global[G.macro] == 0 && macro() == first, "⌘Z : le geste seul"); store.undo.undo(); check(macro().aims.isEmpty, "puis la macro"); store.undo.redo(); go()
+                // REVIENT
+                tap(.spring); drag(big, 160); check(store.project.global[G.macro] == 1, "REVIENT : tenu, il tient"); for _ in 0..<40 { go() }; check(store.project.global[G.macro] == 0 && !store.open, "lâché, il retombe à zéro"); tap(.spring)
+                // VISER
+                tap(.clear); check(macro().aims.isEmpty, "VIDER"); store.edit { $0.global[G.macro] = 0.7 }; tap(.aim); check(store.aiming && m.macroNow == 0, "VISER : MACRO s'efface le temps de viser")
+                let f0 = store.project.sounds[4][P.filter]; drag(.dial(.param(P.filter)), -60); go(); check(store.project.sounds[4][P.filter] == f0 && (macro().aims[Aim(t: 4, p: P.filter)] ?? 0) < -0.5, "un bouton tourné est visé, et revient à sa place")
+                m.track(6); drag(.dial(.param(P.reverb)), 50); go(); let r0 = store.project.global[G.room]; drag(.dial(.global(G.room)), 60); go(); check(macro().aims.count == 3 && store.project.global[G.room] == r0 && (macro().aims[Aim(t: Aim.general, p: G.room)] ?? 0) > r0, "sur une autre piste, et un bouton général")
+                let t0 = store.project.sounds[6][P.tune]; drag(.dial(.param(P.tune)), 50); drag(.dial(.global(G.swing)), 50); go(); check(store.project.sounds[6][P.tune] == t0 && macro().aims.count == 3, "TON et SWING ne se visent pas")
+                store.undo.undo(); check(macro().aims.count == 2, "⌘Z retire le dernier visé"); store.undo.redo(); tap(.aim); check(!store.aiming && abs(m.macroNow - 0.7) < 1e-6, "FINI : MACRO reprend sa place"); click(.macro); check(!b.browsing, "MACRO de nouveau : la tresse revient"); click(.macro, .shift); check(store.aiming && b.open == .macro, "Majuscule-clic : viser"); key(53); check(!store.aiming, "Échap ferme l'écran, et on ne vise plus"); click(.macro)
+                // les barres
+                let a0 = v.row(4)[0]; b.mouseDown(with: ev(.leftMouseDown, q(.bar(4, 0), 0.5))); b.mouseDragged(with: ev(.leftMouseDragged, q(.bar(4, 0), 0.97))); b.mouseUp(with: ev(.leftMouseUp, q(.bar(4, 0), 0.97))); go(); check((macro().aims[a0] ?? 0) > 0.9 && !store.open, "une barre glissée change l'arrivée"); b.rightMouseDown(with: ev(.rightMouseDown, q(.bar(4, 0)))); go(); check(macro().aims[a0] == nil && macro().aims.count == 2, "clic droit : plus visé")
+                // le tracé
+                store.edit { $0.global[G.macro] = 0 }; tap(.recipe(3)); store.undo.removeAllActions(); let steps = store.project.patterns[2].lanes
+                click(.rec); go(); click(.play); go(); m.mouseDown(with: ev(.leftMouseDown, at(big))); for i in 1...120 { m.mouseDragged(with: ev(.leftMouseDragged, at(big, 0, -CGFloat(i)))); go() }; m.mouseUp(with: ev(.leftMouseUp, at(big, 0, -120))); go()
+                let ride = store.project.patterns[2].ride ?? Motion(), n = (0..<stepCount).filter { ride.point($0) != nil }.count; check(n > 10 && ride.points.max()! > 0.6 && store.project.global[G.macro] == 0 && store.project.patterns[2].lanes == steps, "REC, lecture, et MACRO tourné : \(n) points, le bouton revient, les pas n'ont pas bougé")
+                store.undo.undo(); check(store.project.patterns[2].ride == nil, "⌘Z efface le tracé d'un coup"); store.undo.redo(); check(store.project.patterns[2].ride == ride, "et le rend"); click(.rec); click(.play); go()
+                b.mouseDown(with: ev(.leftMouseDown, q(.ride, 0.01, 0.95))); b.mouseDragged(with: ev(.leftMouseDragged, q(.ride, 0.99, 0.05))); b.mouseUp(with: ev(.leftMouseUp, q(.ride, 0.99, 0.05))); go(); let drawn = store.project.patterns[2].ride ?? Motion(); check((1..<64).allSatisfy { drawn.points[$0] >= drawn.points[$0 - 1] } && drawn.points[0] < 0.1 && drawn.points[63] > 0.9, "dessiné d'un trait, du bas en haut")
+                tap(.span); check(store.project.patterns[2].ride?.length == 16, "la durée du tracé"); tap(.wipe); check(store.project.patterns[2].ride == nil, "EFFACER TRACÉ")
+                // au contrôleur, et les ensembles
+                store.edit { $0.global[G.macro] = 0 }; check(Remote.linkable.contains(big), "il se relie à un contrôleur MIDI")
+                click(.motifs); b.family = Motifs.families.count - 1; b.withKit = true; b.tap(b.cell(0)); go(); check(macro() == Motifs.ridden[0].macro && store.project.patterns[2].ride == Motifs.ridden[0].ride, "MACROS : un clic amène la macro et son tracé")
+                let mine = macro(); store.edit { $0.sounds = base }; b.withKit = false; b.tap(b.cell(1)); check(macro() == mine && store.project.patterns[2].ride == nil && store.project.sounds == base, "NOTES SEULES : tes sons et ta macro restent, sans tracé")
+                b.withKit = true; b.tap(b.cell(2)); if ProcessInfo.processInfo.environment["TRESSE_SUPPORT"] != nil {
+                    let p = store.project; check((try? Motifs.keep("À MACRO", p, 2)) != nil, "un motif à macro se garde"); store.edit { $0 = Factory.project }; m.loadMotif(Motifs.mine.first { $0.name == "À MACRO" }!); check(macro() == p.macro && store.project.patterns[2].ride == p.patterns[2].ride, "et revient avec elle"); try? Motifs.drop("À MACRO")
+                }
+                if b.browsing { click(.motifs) }; store.edit { $0 = was }; click(.pattern(0)); m.track(0); go()
             }
             // les mouvements
             do {
@@ -1192,7 +1274,7 @@ enum SelfTest {
             let (l, r) = render(Double(s.parts.compactMap { $0?.lane.length }.max() ?? 16) * 2 * 15 / Double(s.tempo) + 1), v = l + r
             // rejoué quatre fois moins fort, loin du limiteur : la crête d'origine s'en déduit
             tr_boot(); let calm = Store(), g = Machine(store: calm); _ = render(0.05); g.tick(); g.toggleMotifs(); g.loadMotif(s); calm.edit { for t in 0..<trackCount { $0.sounds[t][P.level] *= 0.5; if let o = $0.patterns[0].lanes[t].motion[P.level] { $0.patterns[0].lanes[t].motion[P.level]!.points = o.points.map { $0 > Motion.none / 2 ? $0 * 0.5 : $0 } } } }; g.tick(); _ = tr_play(true)
-            let c = render(8), over = 20 * log10(peak((c.0 + c.1)[...]) * 4 / 0.608)
+            let c = render(s.ride == nil ? 8 : 960 / Double(s.tempo) + 0.5), over = 20 * log10(peak((c.0 + c.1)[...]) * 4 / 0.608)
             let odd = [4, 5, 6, 7].flatMap { t in s.parts[t].map { p in p.drum ? [] : p.lane.steps.filter { $0.on && !scale.contains($0.note % 12) }.map(\.note) } ?? [] }
             let mute = (0..<8).filter { s.parts[$0] != nil && hits($0) == 0 }
             check(v.allSatisfy(\.isFinite) && peak(v[...]) <= 0.96 && rms(v[...]) > 0.03 && over < 5 && mute.isEmpty, String(format: "%2d %@ : %.0f BPM, corps %.3f, limiteur %.1f dB", i + 1, s.name, s.tempo, rms(v[...]), max(0, over)) + (odd.isEmpty ? "" : ", \(odd.count) notes de passage") + (mute.isEmpty ? "" : ", muettes : \(mute)"))
@@ -1201,7 +1283,7 @@ enum SelfTest {
         do {
             var deaf: [String] = [], dull: [String] = [], off: [String] = []
             let random: Set<Int> = [15, 16, 17, 18, 19, 20, 22, 23]                 // leur hasard change à chaque écoute : rien à comparer
-            for s in Motifs.living + Motifs.broken {
+            for s in Motifs.living + Motifs.broken + Motifs.ridden {
                 func solo(_ t: Int, still: Bool = false) -> [Float] {
                     tr_boot(); let st = Store(), m = Machine(store: st); _ = render(0.05); m.tick(); m.toggleMotifs(); m.loadMotif(s)
                     st.edit { for i in 0..<trackCount where i != t { $0.patterns[0].lanes[i] = Lane() }; if still { $0.patterns[0].lanes[t].motion = [:] } }; m.tick(); _ = tr_play(true); let v = render(64 * 15 / Double(s.tempo)); return zip(v.0, v.1).map { $0 + $1 }
@@ -1218,6 +1300,12 @@ enum SelfTest {
             }
             let moving = Motifs.living.allSatisfy { $0.parts.contains { !($0?.lane.motion.isEmpty ?? true) } }, chords = Motifs.living.allSatisfy { $0.kit!.contains { $0.sound[P.chord] > 0 } }
             check(moving && Motifs.living.filter { $0.kit!.contains { $0.sound[P.chord] > 0 } }.count >= Motifs.living.count - 1, "\(Motifs.living.count) ensembles : des mouvements dans tous, des accords \(chords ? "aussi" : "dans tous sauf un")")
+            var calm: [String] = []
+            for s in Motifs.ridden {
+                func whole(_ on: Bool) -> [Float] { tr_boot(); let st = Store(), m = Machine(store: st); _ = render(0.05); m.tick(); m.toggleMotifs(); m.loadMotif(s); if !on { st.edit { $0.patterns[0].ride = nil } }; m.tick(); _ = tr_play(true); return render(64 * 15 / Double(s.tempo)).0 }
+                let a = whole(true), b = whole(false), d = rms(zip(a, b).map { $0 - $1 }[...]) / max(1e-5, rms(b[...])); print(String(format: "      %@ : %@, %d boutons, écart %.2f", s.name, s.macro?.name ?? "?", s.macro?.aims.count ?? 0, d)); if d < 0.25 { calm.append(s.name) }
+            }
+            check(calm.isEmpty && Set(Motifs.ridden.map { $0.macro?.name }) == Set(Recipe.all.map(\.name)), "MACROS : les douze macros y sont, et leur tracé s'entend \(calm.joined(separator: ", "))")
             check(Motifs.broken.allSatisfy { s in (0..<trackCount).contains { t in [P.crush, P.stutter].contains { s.parts[t]?.lane.motion[$0] != nil || s.kit![t].sound[$0] > 0 } || P.lfos.contains { s.kit![t].sound[$0.amt] > 0 && s.kit![t].sound[$0.dest] > 6 } } }, "\(Motifs.broken.count) ensembles cassés : BROYER ou BÉGAYER dans tous")
             check(deaf.isEmpty, "chaque piste qui bouge s'entend bouger \(deaf.joined(separator: ", "))"); check(dull.isEmpty, "aucune piste inaudible \(dull.joined(separator: ", "))"); check(off.isEmpty, "chaque accord est dans sa gamme \(Set(off).sorted().joined(separator: ", "))")
         }
