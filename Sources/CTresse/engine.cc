@@ -766,7 +766,7 @@ void Engine::voice(int k, float *l, float *r, float *dl, float *rv) {
     x.trim += (trim - x.trim) * 0.2f;
     float pre = 1 + 11 * x.drive * x.drive, post = 1 / (1 + 2.6f * x.drive), peak = 0;
     float dk = k == 0 ? 1 : duck;
-    float toss = k < TR_TRACKS && engine != 21 ? 0.55f * thrown : 0;
+    float toss = k < TR_TRACKS && engine != 21 ? 1.8f * thrown : 0;
     uint32_t sc = scopeAt.load(std::memory_order_relaxed);
     for (int i = 0; i < B; i++) {
         float z = float(i + 1) / B, y = (f[i].out + (f[i].aux - f[i].out) * x.aux) / 32768.f;
@@ -803,7 +803,7 @@ void Engine::block() {
     const int M = (1 << 18) - 1;
     int di = std::max(0, std::min(TR_DLY_TIMES - 1, int(g[TR_DLY_TIME] + 0.5f)));
     float goal = std::min(260000.f, tr_dly_steps[di] * SR * 15 / tempo()), feed = g[TR_DLY_FEED] * 1.02f;
-    thrown += ((hold[TR_THROW] ? 1.f : 0.f) - thrown) * 0.05f; feed += thrown * std::max(0.f, 0.65f - feed);
+    thrown += ((hold[TR_THROW] ? 1.f : 0.f) - thrown) * 0.05f; feed += thrown * std::max(0.f, 0.8f - feed);
     for (int i = 0; i < B; i++) {
         dtime += (goal - dtime) * 0.00015f;
         int n = int(dtime); float fr = dtime - n, o[2];
