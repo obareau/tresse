@@ -326,7 +326,7 @@ struct Track {
     float note, target, glide, vel, velNow, lock[TR_LOCKS];
     bool gate; float gateLeft;          // en blocs ; négatif : tenue à la main
     int low;                            // blocs de silence du TRIG avant une nouvelle attaque
-    int wait, nextOut; float nextNote, nextVel, nextLock[TR_LOCKS]; bool nextSlide; int own, hand;      // l'accord du pas qui joue, celui des doigts
+    int wait, nextOut; float nextNote, nextVel, nextLock[TR_LOCKS]; bool nextSlide; int own, swept, hand;      // l'accord et l'égrené du pas qui joue ; ceux des doigts, ensemble
     float gates[kLead], chip;
     // les répétitions d'un pas
     int again; double againAt, againEvery; tr_step againStep;
@@ -466,7 +466,7 @@ void Engine::boot() {
     for (int k = 0; k < TR_TRACKS; k++) {
         Track &x = t[k];
         std::memset(x.ram, 0, sizeof x.ram);
-        toss(x.wave); x.wave = nullptr; x.deck.clear(); x.cueFrom = x.cueSpan = 0; x.cueSeed = 0; x.own = x.hand = 0;
+        toss(x.wave); x.wave = nullptr; x.deck.clear(); x.cueFrom = x.cueSpan = 0; x.cueSeed = 0; x.own = x.swept = x.hand = 0;
         stmlib::BufferAllocator a(x.ram, sizeof x.ram);
         x.voice.Init(&a);
         for (Extra &c : x.more) {
@@ -519,9 +519,15 @@ void Engine::boot() {
     takePhase = takeShown = takeBars = 0; takeHalt = takeCut = false; clock = 0; takeFrom = takeTo = -1; takeStep = 0; takePos = 0;
 }
 
+/// L'accord et l'égrené d'un pas, en un seul nombre.
+static int worn(const tr_step &s) { return s.chord | s.strum << 8; }
+static void wear(tr_step &s, int w) { s.chord = uint8_t(w & 255); s.strum = uint8_t(w >> 8); }
+/// L'écart entre deux notes, de 0 à 1 : celui du pas s'il en a un, sinon celui de la piste.
+static float strummed(const Track &x, const float *p) { return std::max(0.f, std::min(1.f, x.swept ? float(x.swept - 1) / 100.f : p[TR_STRUM])); }
+
 /// Prépare une attaque ; elle sonnera dans kLead blocs. gateBlocks < 0 : jusqu'au relâchement.
 void Engine::fire(int k, float note, float vel, float gateBlocks, bool slide, const float *lock, int chord) {
-    Track &x = t[k]; x.own = chord;
+    Track &x = t[k]; x.own = chord & 255; x.swept = chord >> 8;
     bool tie = slide && x.gate;         // lié : la hauteur glisse sans nouvelle attaque
     x.nextNote = float(tuned(k, int(note))); x.nextOut = scaled(k) ? tr_snap(pitches, int(note)) : int(note); x.nextVel = vel; x.nextSlide = slide; x.wait = kLead;
     for (int i = 0; i < TR_LOCKS; i++) x.nextLock[i] = lock ? lock[i] : -1.f;
@@ -537,7 +543,7 @@ void Engine::spell(int k, bool tie) {
     Track &x = t[k];
     int g = int(x.p[TR_ENGINE] + 0.5f), kind = g == 17 || g == 18 || (g >= 21 && g != TR_WAV) ? 0 : x.own ? (x.own - 1) % TR_CHORDS : int(x.p[TR_CHORD] + 0.5f), way = x.own > TR_CHORDS ? std::min(int(TR_VOICINGS), (x.own - 1) / TR_CHORDS) - 1 : int(x.p[TR_VOICING] + 0.5f), up = int(std::lround(x.p[TR_TUNE])), out[TR_VOICES], root = int(x.nextNote) + up;
     x.voices = tr_chord(kind, way, chordal, tonic, root, out);
-    float gap = std::max(0.f, std::min(1.f, x.p[TR_STRUM])) * 0.08f * SR / B;
+    float gap = strummed(x, x.p) * 0.08f * SR / B;
     for (int j = 0; j < TR_VOICES - 1; j++) {
         Extra &c = x.more[j];
         if (j + 1 >= x.voices) { c.soon = -1; continue; }
@@ -560,7 +566,7 @@ void Engine::fireStep(int k, int64_t n) {
         s.vel = uint8_t(std::max(1.f, 120 * (0.3f + 0.7f * float(16 - std::min(16, remain)) / 15))); s.slide = 0;
         int r = remain <= 4 ? 2 : 1;
         x.again = r - 1; x.againEvery = 1.0 / r; x.againAt = pos + x.againEvery; x.againStep = s;
-        fire(k, s.note, s.vel / 127.f, float(0.5 / r / perBlock()), false, s.lock, s.chord);
+        fire(k, s.note, s.vel / 127.f, float(0.5 / r / perBlock()), false, s.lock, worn(s));
         return;
     }
     const tr_step &s = steps[pattern][k][i];
@@ -574,7 +580,7 @@ void Engine::fireStep(int k, int64_t n) {
         while (gap < l && !live(steps[pattern][k][(i + gap) % l])) gap++;
         while (!live(steps[pattern][k][first])) first++;
         a.until = double(n + gap);          // jusqu'au pas suivant, ou jusqu'à lui-même s'il est seul
-        std::copy(s.lock, s.lock + TR_LOCKS, a.lock); a.chord = s.chord;
+        std::copy(s.lock, s.lock + TR_LOCKS, a.lock); a.chord = worn(s);
         a.origin = double(n); a.tick = 0; x.again = 0;
         if (i == first) a.restart();        // l'arpège court d'un pas à l'autre, et reprend à chaque tour de la piste
         arpBuild(a);
@@ -588,7 +594,7 @@ void Engine::fireStep(int k, int64_t n) {
     if (r > 1) gate = std::min(gate, 0.5) / r * 1.2;
     else if (live(after) && after.slide) gate = std::max(gate, 1.6);       // assez long pour atteindre le pas lié, même avec du swing
     x.again = r - 1; x.againEvery = 1.0 / r; x.againAt = pos + x.againEvery; x.againStep = s;
-    fire(k, s.note, s.vel / 127.f, float(gate / perBlock()), s.slide, s.lock, s.chord);
+    fire(k, s.note, s.vel / 127.f, float(gate / perBlock()), s.slide, s.lock, worn(s));
 }
 
 /// FILL, là où rien n'est écrit : les percussions, sauf la grosse caisse, remplissent les trous, de plus en plus fort vers la fin de la mesure.
@@ -609,7 +615,7 @@ bool Engine::ghost(int k, int64_t n) {
     s.vel = uint8_t(std::min(127.f, std::max(1.f, s.vel * (0.45f + 0.45f * b)))); s.slide = 0;
     int r = b > 0.7f && rnd() < 0.35f ? 2 : 1;
     x.again = r - 1; x.againEvery = 1.0 / r; x.againAt = pos + x.againEvery; x.againStep = s;
-    fire(k, s.note, s.vel / 127.f, float(0.5 / r / perBlock()), false, s.lock, s.chord);
+    fire(k, s.note, s.vel / 127.f, float(0.5 / r / perBlock()), false, s.lock, worn(s));
     return true;
 }
 
@@ -799,7 +805,7 @@ void Engine::sequence() {
         Track &x = t[k];
         if (x.again > 0 && pos >= x.againAt) {
             x.again--; x.againAt += x.againEvery;
-            fire(k, x.againStep.note, x.againStep.vel / 127.f, float(0.5 * x.againEvery / perBlock()), false, x.againStep.lock, x.againStep.chord);
+            fire(k, x.againStep.note, x.againStep.vel / 127.f, float(0.5 * x.againEvery / perBlock()), false, x.againStep.lock, worn(x.againStep));
         }
     }
     arps(pos);
@@ -891,8 +897,8 @@ void Engine::arpFire(int k, double at) {
     x.again = r - 1; x.againEvery = rate / r; x.againAt = (playing ? pos : freePos) + x.againEvery;
     x.againStep = tr_step{1, uint8_t(note), uint8_t(vel), 100, 1, 0, 4, 0, {-1, -1, -1, -1}};
     if (a.step) std::copy(a.lock, a.lock + TR_LOCKS, x.againStep.lock);
-    x.againStep.chord = uint8_t(a.step ? a.chord : x.hand);
-    fire(k, float(note), vel / 127.f, float(gate * rate / perBlock()), slide, x.againStep.lock, x.againStep.chord);
+    wear(x.againStep, a.step ? a.chord : x.hand);
+    fire(k, float(note), vel / 127.f, float(gate * rate / perBlock()), slide, x.againStep.lock, worn(x.againStep));
     // REC : l'arpège s'écrit dans les pas, une note par pas au plus
     if (playing && rec && !a.step) {
         int64_t q = int64_t(std::floor(at + 0.5));
@@ -911,7 +917,7 @@ void Engine::arps(double now) {
         Arp &a = arp[k]; Track &x = t[k];
         if (!playing && x.again > 0 && now >= x.againAt) {
             x.again--; x.againAt += x.againEvery;
-            fire(k, x.againStep.note, x.againStep.vel / 127.f, float(0.5 * x.againEvery / perBlock()), false, x.againStep.lock, x.againStep.chord);
+            fire(k, x.againStep.note, x.againStep.vel / 127.f, float(0.5 * x.againEvery / perBlock()), false, x.againStep.lock, worn(x.againStep));
         }
         if (!a.is(TR_ARP_ON) || a.nh == 0) { if (sArp[k] >= 0) { sArp[k] = -1; sNote[k] = -1; } continue; }
         double rate = a.rate();
@@ -941,7 +947,7 @@ void Engine::live(int k, int note, int vel) {
             int64_t q = std::max(start, int64_t(std::floor(pos + 0.5)));
             int l = len[pattern][k];
             x.heldStep = int((q - start) % l); x.heldPattern = pattern; x.heldFrom = pos;
-            tr_step s = {1, uint8_t(note), uint8_t(vel), 100, 1, 0, 4, 0, {-1, -1, -1, -1}, uint8_t(x.hand)};
+            tr_step s = {1, uint8_t(note), uint8_t(vel), 100, 1, 0, 4, 0, {-1, -1, -1, -1}}; wear(s, x.hand);
             steps[pattern][k][x.heldStep] = x.heldWrite = s;
             if (q >= next) x.skip = q;
             written.push({pattern, k, x.heldStep, s, 0});
@@ -999,7 +1005,7 @@ void Engine::leave() {
 void Engine::handle(const Cmd &c) {
     switch (c.kind) {
     case SET: t[c.a].p[c.b] = c.f; break;
-    case HAND: t[c.a].hand = c.b; break;
+    case HAND: t[c.a].hand = c.b | c.c << 8; break;
     case GLOBAL:
         g[c.b] = c.f;
         if (link && c.b == TR_TEMPO && std::fabs(lk_tempo() - c.f) > 0.005) lk_set_tempo(c.f, host + kTakeLead * perFrame);
@@ -1159,7 +1165,7 @@ bool Engine::chord(int k, const float *p, plaits::Patch a, plaits::Modulations m
     Track &x = t[k];
     bool on = x.own ? (x.own - 1) % TR_CHORDS > 0 : p[TR_CHORD] > 0.5f, many = false, fell = x.sounding && !x.gate; x.sounding = x.gate;
     float base = a.note - x.note, sum = 1, ease = 1 - std::exp(-float(B) / SR / (0.005f * std::pow(100.f, p[TR_GLIDE]) / 3));
-    int gap = int(std::max(0.f, std::min(1.f, p[TR_STRUM])) * 0.08f * SR / B);
+    int gap = int(strummed(x, p) * 0.08f * SR / B);
     std::fill(out, out + B, 0.f); std::fill(aux, aux + B, 0.f);
     auto hush = [&](Extra &c, double at) { int n = c.sent; c.sent = -1; if (n >= 0 && !rings(k, n)) emit(at, 3, 0x80 | k, n); };
     for (int j = 0; j < TR_VOICES - 1; j++) {
@@ -1603,7 +1609,7 @@ bool tr_song(int n, bool on, bool loop) { return n >= 0 && n <= TR_SONG && ui(SO
 bool tr_song_go(int i) { return in(i, TR_SONG) && ui(SONG_GO, i, 0, 0); }
 bool tr_song_moved(int a, int f) { return in(a, TR_SONG) && in(f, TR_SONG) && ui(SONG_MOVED, a, f, 0); }
 bool tr_scale(int p, int f) { return in(p, 4096) && in(f, 256) && ui(SCALE, p, f, 0); }
-bool tr_hand(int t, int chord) { return in(t, TR_TRACKS) && ui(HAND, t, std::max(0, std::min(255, chord)), 0); }
+bool tr_hand(int t, int chord, int strum) { return in(t, TR_TRACKS) && ui(HAND, t, std::max(0, std::min(255, chord)), std::max(0, std::min(101, strum))); }
 bool tr_chord_scale(int p, int r) { return in(p, 4096) && in(r, 12) && ui(CHORDAL, p & 4095 ? p : 4095, r, 0); }
 int tr_chord(int kind, int voicing, int p, int root, int note, int *out) {
     // la place de chaque note : en degrés pour les gammes de sept ou huit notes, sinon l'intervalle visé ; 12 : l'octave, exacte

@@ -16,11 +16,13 @@ enum Chord {
     static func packed(_ kind: Int, _ spread: Int) -> Int { kind < 0 ? 0 : 1 + min(kinds.count - 1, kind) + kinds.count * (min(voicings.count - 1, max(-1, spread)) + 1) }
     static func unpacked(_ n: Int) -> (Int, Int) { n <= 0 || n > kinds.count * (voicings.count + 1) ? (-1, -1) : ((n - 1) % kinds.count, (n - 1) / kinds.count - 1) }
     /// Les réglages d'une piste, avec l'accord d'un pas à la place du sien.
-    static func worn(_ s: [Float], _ n: Int) -> [Float] {
-        let (k, v) = unpacked(n); guard k >= 0 else { return s }
-        var o = s; o[P.chord] = Float(k); if v >= 0 { o[P.voicing] = Float(v) }; return o
+    static func worn(_ s: [Float], _ n: Int, _ strum: Int = -1) -> [Float] {
+        let (k, v) = unpacked(n); guard k >= 0 || strum >= 0 else { return s }
+        var o = s; if strum >= 0 { o[P.strum] = Float(strum) / 100 }; guard k >= 0 else { return o }; o[P.chord] = Float(k); if v >= 0 { o[P.voicing] = Float(v) }; return o
     }
-    static func worn(_ s: [Float], _ x: Step?) -> [Float] { x.map { worn(s, packed($0.chord, $0.spread)) } ?? s }
+    static func worn(_ s: [Float], _ x: Step?) -> [Float] { x.map { worn(s, packed($0.chord, $0.spread), $0.strum) } ?? s }
+    /// Trois notes empilées ; en escalier quand elles partent l'une après l'autre. `q` : en bas à droite.
+    static func stack(_ q: CGPoint, rolled: Bool) { for j in 0..<3 { CGRect(x: q.x - 8 - (rolled ? 2.5 * CGFloat(2 - j) : 0), y: q.y - CGFloat(j) * 3.5, width: rolled ? 5 : 8, height: 1.8).fill() } }
     static func notes(_ s: [Float], _ scale: Scale, on n: Int) -> [Int] {
         if EngineInfo.drums.contains(Int(s[P.engine])) { return [n] }
         var out = [Int32](repeating: 0, count: Int(TR_VOICES))
@@ -62,6 +64,7 @@ final class ChordPanel {
     private var held: Spot?
     private var step: Step? { chosen().map { lane().steps[$0] } }
     /// Les réglages que montre l'écran : ceux de la piste, ou du pas choisi.
+    private var owned: Bool { step.map { $0.chord >= 0 || $0.strum >= 0 } ?? false }
     private var worn: [Float] { Chord.worn(project().sounds[track()], step) }
     private static let strip = CGRect(x: 12, y: 200, width: 692, height: 38)
     private var heads: [Int] { let l = lane(); return (0..<l.length).filter { l.steps[$0].on } }
@@ -89,7 +92,7 @@ final class ChordPanel {
             return CGRect(x: b.minX + CGFloat(i) * w, y: b.minY, width: CGFloat(n - i) * w - 2, height: b.height)
         }
     }
-    var spots: [Spot] { Chord.kinds.indices.map { .kind($0) } + Chord.voicings.indices.map { .voicing($0) } + [.strum, .scale, (step?.chord ?? -1) >= 0 ? .follow : .guess] + heads.map { .step($0) } + degrees.indices.map { .degree($0) }
+    var spots: [Spot] { Chord.kinds.indices.map { .kind($0) } + Chord.voicings.indices.map { .voicing($0) } + [.strum, .scale, owned ? .follow : .guess] + heads.map { .step($0) } + degrees.indices.map { .degree($0) }
         + (Self.low...Self.high).sorted { Face.blackIn.contains($0 % 12) && !Face.blackIn.contains($1 % 12) }.map { .key($0) } }
     /// `exact` : dans la suite, le pas sous la souris, même au milieu d'un accord.
     func at(_ q: CGPoint, exact: Bool = false) -> Spot? {
@@ -107,6 +110,7 @@ final class ChordPanel {
         switch s {
         case .kind(let i): set(P.chord, Float(i))
         case .voicing(let i): set(P.voicing, Float(i))
+        case .strum where (step?.strum ?? -1) >= 0 && q.x < box(.strum).minX + 70: held = nil; set(P.strum, -1)       // le mot, pas la glissière : ce pas suit de nouveau la piste
         case .strum: hold(true); drag(q)
         case .scale: openScale()
         case .guess: guess()
@@ -137,16 +141,17 @@ final class ChordPanel {
         switch hovered {
         case .kind(let i): return Chord.kinds[i].name + " : " + Chord.kinds[i].what
         case .voicing(let i): return Chord.voicings[i].name + " : " + Chord.voicings[i].what
+        case .strum where (step?.strum ?? -1) >= 0: return "L'égrené de ce pas seul · clic sur le mot ÉGRENÉ : celui de la piste"
         case .strum: return "Les notes partent l'une après l'autre, comme sur une guitare, jusqu'à 80 ms d'écart"
         case .scale: return "Les accords prennent leurs notes dans cette gamme, même si GAMME est arrêtée · clic : en changer"
-        case .follow: return "Ce pas reprend l'accord de la piste"
+        case .follow: return "Ce pas reprend l'accord et l'égrené de la piste"
         case .step(let i): return lane().steps[i].on ? "Pas \(i + 1) : clic pour lui donner son accord · Majuscule : un pas précis, pour en ajouter un" : "Pas \(i + 1), vide : clic, puis un degré, pour y poser un accord"
         case .guess: return "Cherche la gamme qui va le mieux aux notes de tous tes motifs"
         case .key(let n): return Say.note(n) + " : " + notes(s, n).map(Say.note).joined(separator: " ")
         case .degree(let i): return notes(s, degrees[i]).map(Say.note).joined(separator: " ") + " · tenir pour l'écouter · REC et lecture : il s'écrit"
         case nil:
             let e = Int(s[P.engine])
-            if let i = chosen() { return "Pas \(i + 1) seul : sa forme, son étalement, et son degré · flèches : le pas d'à côté · un second clic : toute la piste" }
+            if let i = chosen() { return "Pas \(i + 1) seul : forme, étalement, égrené, degré · flèches : le pas d'à côté · un second clic : toute la piste" }
             if s[P.chord] > 0, e == 6 || e == 14 { return "\(EngineInfo.all[e].short) joue déjà un accord avec HARMONICS : ici, ils s'ajoutent" }
             return s[P.chord] < 0.5 ? "Choisis une forme : chaque note de la piste deviendra un accord, toujours dans la gamme" : "Chaque note de la piste joue cet accord · clique dans la suite, juste au-dessus, pour donner le sien à un pas"
         }
@@ -158,10 +163,11 @@ final class ChordPanel {
         for i in 0..<l.length { Ink.c(0xF2F2F2, i % 16 == 0 ? 0.3 : i % 4 == 0 ? 0.14 : 0.05).setFill(); CGRect(x: b.minX + CGFloat(i) * w, y: b.maxY - (i % 4 == 0 ? 8 : 4), width: 1, height: i % 4 == 0 ? 8 : 4).fill() }
         if all.isEmpty { Ink.center(Ink.text("LA SUITE EST VIDE · clique un endroit, puis un degré", 9.5, Ink.c(0xF2F2F2, 0.5)), b.midX, b.midY - 3) }
         for (k, i) in all.enumerated() {
-            let s = l.steps[i], r = box(.step(i)), on = pick == i, here = now >= i && now < (k + 1 < all.count ? all[k + 1] : l.length), own = s.chord >= 0, x = Chord.worn(p.sounds[t], s)
+            let s = l.steps[i], r = box(.step(i)), on = pick == i, here = now >= i && now < (k + 1 < all.count ? all[k + 1] : l.length), own = s.chord >= 0 || s.strum >= 0, x = Chord.worn(p.sounds[t], s)
             (on ? Ink.orange : hovered == .step(i) ? Ink.c(0x4A443E) : here ? Ink.c(0x6B645C) : Ink.c(own ? 0x37322D : 0x24211E)).setFill(); Ink.round(r, 4).fill()
             let ink = on ? Ink.black : own ? Ink.paper : Ink.c(0xF2F2F2, 0.55), n = Chord.notes(x, p.scale, on: p.heard(t, s.note) + Int(p.sounds[t][P.tune])), kind = Int(x[P.chord])
             if own { (on ? Ink.black : Ink.orange).setFill(); CGRect(x: r.minX + 4, y: r.minY + 3, width: min(12, r.width - 8), height: 2).fill() }
+            if kind > 0, x[P.strum] > 0.005, r.width > 34 { ink.withAlphaComponent(s.strum >= 0 || on ? 1 : 0.5).setFill(); Chord.stack(CGPoint(x: r.maxX - 4, y: r.minY + 10), rolled: true) }
             let name = kind == 0 ? Say.note(max(0, min(127, n[0]))) : Chord.name(kind, n), wide = Ink.text(name, 12, ink, bold: true).size().width
             if r.width > wide + 4 { Ink.center(Ink.text(name, 12, ink, bold: true), r.midX, r.midY - (kind > 0 ? 3 : 0)); if kind > 0, r.width > 52 { Ink.center(Ink.text(Chord.kinds[kind].name, 7, ink.withAlphaComponent(0.7)), r.midX, r.maxY - 7) } }
             else if r.width > 20 { Ink.center(Ink.text(Say.notes[((n[0] % 12) + 12) % 12], min(9, r.width / 2.6), ink, bold: true), r.midX, r.midY) }
@@ -177,14 +183,14 @@ final class ChordPanel {
             let r = box(b), on = on && !faint, rest = faint ? Ink.c(0x5E574F) : Ink.c(0x1F1F1F); (on ? Ink.orange : hovered == b ? Ink.c(0x3A3A3A) : rest).setFill(); Ink.round(r, 4).fill()
             Ink.center(Ink.text(name, size, on ? Ink.black : dim ? soft : ink, bold: true), r.midX, r.midY)
         }
-        chip(.scale, p.scale.name, false, 9.5); if own == true { chip(.follow, "COMME LA PISTE", false, 9.5) } else { chip(.guess, "TROUVER LA GAMME", false, 9.5) }
+        chip(.scale, p.scale.name, false, 9.5); if owned { chip(.follow, "COMME LA PISTE", false, 9.5) } else { chip(.guess, "TROUVER LA GAMME", false, 9.5) }
         for (i, k) in Chord.kinds.enumerated() { chip(.kind(i), k.name, i == kind, dim: drum, faint: i == kind && own == false) }
         for (i, v) in Chord.voicings.enumerated() { chip(.voicing(i), v.name, i == Int(s[P.voicing]) && kind > 0, dim: kind == 0, faint: i == Int(s[P.voicing]) && kind > 0 && own != nil && (step?.spread ?? -1) < 0) }
         let b = box(.strum), v = CGFloat(s[P.strum]), bar = CGRect(x: b.minX + 80, y: b.midY - 3, width: b.width - 86, height: 6)
         Ink.c(hovered == .strum ? 0x3A3A3A : 0x1F1F1F).setFill(); Ink.round(b, 4).fill()
         Ink.text("ÉGRENÉ \(Int((v * 80).rounded()))", 9, kind == 0 ? soft : ink, bold: true).draw(at: CGPoint(x: b.minX + 7, y: b.midY - 6))
         Ink.c(0x0A0A0A).setFill(); Ink.round(bar, 3).fill()
-        (kind == 0 ? soft : Ink.orange).setFill(); Ink.round(CGRect(x: bar.minX, y: bar.minY, width: max(6, bar.width * v), height: 6), 3).fill()
+        (kind == 0 || step != nil && step!.strum < 0 ? soft : Ink.orange).setFill(); Ink.round(CGRect(x: bar.minX, y: bar.minY, width: max(6, bar.width * v), height: 6), 3).fill()
 
         // le clavier : l'accord qui sonne, ou celui qu'on montre du doigt
         let last = withUnsafeBytes(of: st.heard) { Int($0.bindMemory(to: Int32.self)[t]) }

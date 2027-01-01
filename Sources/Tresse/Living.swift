@@ -154,5 +154,12 @@ extension Motifs {
         live("DIMANCHE MATIN", 96, 0.25, MINEUR, "CHAUD | DISCO | SHAKER | BONGO | FRANCHE | GLOCKEN | ORGUE | AAH",
              "BOOM BAP | DEUX ET QUATRE | GALOP | . | =C2!+6 . F1+6 . C2!+6 . A1+6 . D2!+6 . F1+6 . G1!+6 . G1+3 B1+3 | =.+27 G4+1 E4+1 .+27 D5+1 B4+1 | =C4!:TRI+6 . F3:SIX+6 . C4!:TRI+6 . A3:SEPT+6 . D4!:SEPT+6 . F3:SEPT+6 . G3!:SUS4+6 . G3:SEPT+6 . | =E4,+31 D4+31",
              chords: [7: (TRI, PRES, 0.25)], [go(7, P.filter, 64, .wave(-0.55, 0, 1)), go(8, P.filter, 64, .wave(-0.4, 0, 1))], 0.95, lift: 1),
+        // l'égrené, pas par pas : plaqué, gratté, roulé
+        live("NUIT AU REFUGE", 84, 0.1, MINEUR, "ROND | FEUTRÉE | SHAKER | BONGO | CONTREBASSE | FLÛTE | GUITARE | OOH",
+             "BOOM BAP | UN SEUL | GALOP | . | =A1!+7 E2+5 . . F1!+7 C2+5 . . C2!+7 G1+5 . . G1!+7 D2+5 . . | =.+7 E4+3 D4+3 C4+7 .+11 G4+3 E4+3 D4+7 .+7 | =A3!:TRI~45+3 . . A3,:TRI~10+1 . . A3:TRI~25+3 . . F3!:SEPT~45+3 . . F3,:SEPT~10+1 . . F3:SEPT~25+3 . . C4!:TRI~45+3 . . C4,:TRI~10+1 . . C4:SIX~25+3 . . G3!:SUS4~45+3 . . G3,:SUS4~10+1 . . G3:TRI~75+3 . . | .",
+             chords: [7: (TRI, PRES, 0.3)], [go(7, P.filter, 64, .wave(-0.5, 0, 1)), go(6, P.delay, 64, .line([0.1, 0.5]))], 1, lift: 2),
+        live("BOSSA DE MINUIT", 68, 0, MINEUR, "ROND | RIM | SHAKER | WOODBLOCK | CONTREBASSE | VIBRAPHONE | GUITARE SÈCHE | AAH",
+             "BOOM BAP | UN SEUL | CROCHES | . | =D2!+5 . A1+7 . G1!+5 . D2+7 . C2!+5 . G1+7 . A1!+5 . E2+7 . | =.+7 F4+3 E4+3 .+7 D4+7 .+7 E4+3 D4+3 .+7 C4+7 | =D4!:NEUF~0+2 . . D4,:SEPT~0+1 . D4:NEUF~35+2 . . D4,:SEPT~0+1 . G3!:SEPT~0+2 . . G3,:SEPT~0+1 . G3:SIX~35+2 . . G3,:SEPT~0+1 . C4!:SEPT~0+2 . . C4,:SEPT~0+1 . C4:NEUF~35+2 . . C4,:SEPT~0+1 . A3!:NEUF~0+2 . . A3,:SEPT~0+1 . A3:SEPT~35+2 . . A3,:SEPT~0+1 . | .",
+             chords: [7: (SEPT, PRES, 0)], [go(7, P.filter, 64, .wave(-0.5, 0, 1)), go(6, P.pan, 32, .wave(-0.4, 0.4, 1)), go(6, P.reverb, 64, .line([0.15, 0.6]))], 1, lift: 2),
     ]
 }

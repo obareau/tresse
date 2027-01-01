@@ -11,16 +11,20 @@ struct Step: Equatable {
     var lock = SIMD4<Float>(repeating: -1)
     /// L'accord propre au pas et son étalement ; -1 : ceux de la piste.
     var chord = -1, spread = -1
+    /// Son égrené, de 0 à 100 ; -1 : celui de la piste.
+    var strum = -1
+    /// L'accord et l'égrené, comme le moteur les prend pour les doigts.
+    var worn: (chord: Int, strum: Int) { (Chord.packed(chord, spread), 1 + max(-1, min(100, strum))) }
 
     var locked: Bool { lock.max() >= 0 }
     var c: tr_step {
         tr_step(on: on ? 1 : 0, note: UInt8(clamping: note), vel: UInt8(clamping: vel), prob: UInt8(clamping: prob), ratchet: UInt8(clamping: ratchet),
-                slide: slide ? 1 : 0, len: UInt8(clamping: len), spare: UInt8(clamping: when), lock: (lock[0], lock[1], lock[2], lock[3]), chord: UInt8(Chord.packed(chord, spread)))
+                slide: slide ? 1 : 0, len: UInt8(clamping: len), spare: UInt8(clamping: when), lock: (lock[0], lock[1], lock[2], lock[3]), chord: UInt8(worn.chord), strum: UInt8(worn.strum))
     }
     init(on: Bool = false, note: Int = 48, vel: Int = 100) { self.on = on; self.note = note; self.vel = vel }
     init(_ s: tr_step) {
         on = s.on != 0; note = Int(s.note); vel = Int(s.vel); prob = Int(s.prob); ratchet = Int(s.ratchet); slide = s.slide != 0; len = Int(s.len); when = min(2, Int(s.spare))
-        lock = SIMD4(s.lock.0, s.lock.1, s.lock.2, s.lock.3); (chord, spread) = Chord.unpacked(Int(s.chord))
+        lock = SIMD4(s.lock.0, s.lock.1, s.lock.2, s.lock.3); (chord, spread) = Chord.unpacked(Int(s.chord)); strum = min(100, Int(s.strum) - 1)
     }
 }
 
@@ -155,7 +159,7 @@ struct Project: Equatable {
 // MARK: le fichier .tresse : du JSON, où chaque réglage porte son nom et où seuls les pas utiles sont écrits.
 
 private struct FileStep: Codable {
-    var pas: Int, note: Int, force: Int?, chance: Int?, coups: Int?, lie: Bool?, duree: Int?, eteint: Bool?, quand: String?, verrous: [String: Float]?, accord: String?, etalement: String?
+    var pas: Int, note: Int, force: Int?, chance: Int?, coups: Int?, lie: Bool?, duree: Int?, eteint: Bool?, quand: String?, verrous: [String: Float]?, accord: String?, etalement: String?, egrene: Int?
 }
 /// Un point par pas ; null : pas de point.
 private struct FileMotion: Codable { var longueur: Int, points: [Float?] }
@@ -189,7 +193,7 @@ extension Project {
                     let locks = (0..<4).filter { s.lock[$0] >= 0 }.map { (P.all[$0].key, s.lock[$0]) }
                     return FileStep(pas: i + 1, note: s.note, force: s.vel == 100 ? nil : s.vel, chance: s.prob == 100 ? nil : s.prob, coups: s.ratchet == 1 ? nil : s.ratchet,
                                     lie: s.slide ? true : nil, duree: s.len == 4 ? nil : s.len, eteint: s.on ? nil : true, quand: [nil, "fill", "sauf-fill"][s.when], verrous: locks.isEmpty ? nil : Dictionary(uniqueKeysWithValues: locks),
-                                    accord: s.chord < 0 ? nil : Chord.kinds[s.chord].name, etalement: s.chord < 0 || s.spread < 0 ? nil : Chord.voicings[s.spread].name)
+                                    accord: s.chord < 0 ? nil : Chord.kinds[s.chord].name, etalement: s.chord < 0 || s.spread < 0 ? nil : Chord.voicings[s.spread].name, egrene: s.strum < 0 ? nil : s.strum)
                 }, mouvements: l.motion.isEmpty ? nil : Dictionary(uniqueKeysWithValues: l.motion.map { k, m in
                     (P.all[k].key, filed(m))
                 }))
@@ -210,14 +214,14 @@ extension Project {
         var files: [String: Data] = [:]
         if carrying { for t in sampled where !Waves.isOurs(waves[t]) { guard let d = Waves.data(waves[t]) else { throw Waves.Missing(name: Waves.title(waves[t])) }; files[waves[t]] = d } }
         // une version d'avant les WAV refuse ce projet, plutôt que de le jouer faux
-        return try e.encode(FileProject(version: patterns.contains { $0.lanes.contains { $0.steps.contains { $0.chord >= 0 } } } ? 5 : sounds.filter { Int($0[P.engine]) == Waves.engine }.map { $0[P.grain] > 0 ? 4 : $0[P.beats] > 0 ? 3 : 2 }.max() ?? 1, nom: name, sons: labels, general: named(global, G.all), pistes: sounds.map { named($0, P.all) }, motifs: motifs, arpeges: arpeges.isEmpty ? nil : arpeges, morceau: morceau, gamme: gamme, macro: vise, wav: waves.allSatisfy(\.isEmpty) ? nil : waves, fichiers: files.isEmpty ? nil : files))
+        return try e.encode(FileProject(version: patterns.contains { $0.lanes.contains { $0.steps.contains { $0.strum >= 0 } } } ? 6 : patterns.contains { $0.lanes.contains { $0.steps.contains { $0.chord >= 0 } } } ? 5 : sounds.filter { Int($0[P.engine]) == Waves.engine }.map { $0[P.grain] > 0 ? 4 : $0[P.beats] > 0 ? 3 : 2 }.max() ?? 1, nom: name, sons: labels, general: named(global, G.all), pistes: sounds.map { named($0, P.all) }, motifs: motifs, arpeges: arpeges.isEmpty ? nil : arpeges, morceau: morceau, gamme: gamme, macro: vise, wav: waves.allSatisfy(\.isEmpty) ? nil : waves, fichiers: files.isEmpty ? nil : files))
     }
 
     /// Les WAV qu'un fichier apporte, à ranger dans la bibliothèque avant de l'ouvrir.
     static func cargo(_ data: Data) -> [String: Data] { (try? JSONDecoder().decode(FileProject.self, from: data))?.fichiers ?? [:] }
     init(data: Data) throws {
         guard let f = try? JSONDecoder().decode(FileProject.self, from: data), f.format == "tresse" else { throw Unreadable() }
-        guard f.version <= 5 else { throw TooNew() }
+        guard f.version <= 6 else { throw TooNew() }
         self.init()
         func read(_ d: [String: Float], _ k: [Knob]) -> [Float] { k.map { $0.clamp(d[$0.key] ?? $0.start) } }
         name = f.nom
@@ -261,6 +265,7 @@ extension Project {
                     x.when = s.quand == "fill" ? 1 : s.quand == "sauf-fill" ? 2 : 0
                     for i in 0..<4 { if let v = s.verrous?[P.all[i].key], v.isFinite { x.lock[i] = min(1, max(0, v)) } }
                     if let k = Chord.kinds.firstIndex(where: { $0.name == s.accord }) { x.chord = k; x.spread = Chord.voicings.firstIndex { $0.name == s.etalement } ?? -1 }
+                    if let v = s.egrene { x.strum = min(100, max(0, v)) }
                     lane.steps[s.pas - 1] = x
                 }
                 for k in P.moves {

@@ -91,9 +91,9 @@ struct ArpMotif {
     }
 }
 extension tr_step: Equatable {
-    static let rest = tr_step(on: 0, note: 64, vel: 100, prob: 100, ratchet: 1, slide: 0, len: 50, spare: 0, lock: (-1, -1, -1, -1), chord: 0)
+    static let rest = tr_step(on: 0, note: 64, vel: 100, prob: 100, ratchet: 1, slide: 0, len: 50, spare: 0, lock: (-1, -1, -1, -1), chord: 0, strum: 0)
     public static func == (a: tr_step, b: tr_step) -> Bool {
-        a.on == b.on && a.note == b.note && a.vel == b.vel && a.prob == b.prob && a.ratchet == b.ratchet && a.slide == b.slide && a.len == b.len && a.spare == b.spare && a.lock == b.lock && a.chord == b.chord
+        a.on == b.on && a.note == b.note && a.vel == b.vel && a.prob == b.prob && a.ratchet == b.ratchet && a.slide == b.slide && a.len == b.len && a.spare == b.spare && a.lock == b.lock && a.chord == b.chord && a.strum == b.strum
     }
 }
 

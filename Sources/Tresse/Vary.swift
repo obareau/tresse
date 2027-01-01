@@ -59,7 +59,7 @@ enum Vary {
         func accent(_ d: inout Dice) { if let i = d.pick(hits()) { let v = l.steps[i].vel; l.steps[i].vel = v > 88 ? v - 18 - d.below(20) : min(122, v + 18 + d.below(20)) } }
         func swap(_ d: inout Dice) {
             guard let i = d.pick(free()), let j = d.pick(free().filter { l.steps[$0] != l.steps[i] }) else { return }
-            (l.steps[i].note, l.steps[j].note) = (l.steps[j].note, l.steps[i].note); (l.steps[i].lock, l.steps[j].lock) = (l.steps[j].lock, l.steps[i].lock); (l.steps[i].chord, l.steps[j].chord) = (l.steps[j].chord, l.steps[i].chord); (l.steps[i].spread, l.steps[j].spread) = (l.steps[j].spread, l.steps[i].spread)
+            (l.steps[i].note, l.steps[j].note) = (l.steps[j].note, l.steps[i].note); (l.steps[i].lock, l.steps[j].lock) = (l.steps[j].lock, l.steps[i].lock); (l.steps[i].chord, l.steps[j].chord) = (l.steps[j].chord, l.steps[i].chord); (l.steps[i].spread, l.steps[j].spread) = (l.steps[j].spread, l.steps[i].spread); (l.steps[i].strum, l.steps[j].strum) = (l.steps[j].strum, l.steps[i].strum)
             if r == .drum { (l.steps[i].vel, l.steps[j].vel) = (l.steps[j].vel, l.steps[i].vel) }
         }
         /// Un coup de plus, plus doux, né du précédent ; de préférence en fin de phrase et hors des temps.

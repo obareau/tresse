@@ -9,8 +9,9 @@ extern "C" {
 enum { TR_TRACKS = 8, TR_PATTERNS = 16, TR_STEPS = 64, TR_LOCKS = 4, TR_SCOPE = 1024, TR_RATE = 48000 };
 
 /// chord : 0, l'accord de la piste ; sinon celui du pas, 1 + la forme + TR_CHORDS × l'étalement (0 : celui de la piste, puis 1 à TR_VOICINGS).
+/// strum : 0, l'égrené de la piste ; sinon celui du pas, 1 + des centièmes.
 /// Un pas. len : durée en huitièmes de pas. spare : 0 toujours, 1 seulement pendant FILL, 2 jamais pendant FILL. lock : HARMONICS, TIMBRE, MORPH, DECAY ; négatif = celui de la piste.
-typedef struct { uint8_t on, note, vel, prob, ratchet, slide, len, spare; float lock[TR_LOCKS]; uint8_t chord; } tr_step;
+typedef struct { uint8_t on, note, vel, prob, ratchet, slide, len, spare; float lock[TR_LOCKS]; uint8_t chord, strum; } tr_step;
 
 /// Les réglages d'une piste. Les quatre premiers se verrouillent par pas.
 enum {
@@ -111,8 +112,8 @@ enum { TR_CHORDS = 11, TR_VOICINGS = 5, TR_VOICES = 4 };
 int tr_chord(int kind, int voicing, int pitches, int root, int note, int *out);
 /// La gamme où se bâtissent les accords, même quand la gamme commune est arrêtée.
 bool tr_chord_scale(int pitches, int root);
-/// L'accord des notes jouées à la main sur cette piste, écrit comme celui d'un pas ; 0 : celui de la piste.
-bool tr_hand(int track, int chord);
+/// L'accord des notes jouées à la main sur cette piste, écrit comme celui d'un pas, et leur égrené ; 0 : celui de la piste.
+bool tr_hand(int track, int chord, int strum);
 // Le morceau : des parties jouées dans l'ordre. Un tour dure la piste la plus longue du motif.
 enum { TR_SONG = 64 };
 /// Comment une partie finit. FILL, ROULEMENT, SANS KICK et ROULE prennent la dernière mesure, les deux filtres les deux dernières,

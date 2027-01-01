@@ -112,7 +112,7 @@ final class Machine: NSView {
         braid.chord.octave = { [weak self] in self?.octave ?? 3 }
         braid.chord.openScale = { [weak self] in self?.show(.scale) }
         braid.chord.guess = { [weak self] in self?.guessChordScale() }
-        braid.chord.hold = { [weak self] on in if on { self?.store.begin() } else { self?.store.end("Égrené") } }
+        braid.chord.hold = { [weak self] on in if on { self?.store.begin() } else { self?.endStrum() } }
         braid.chord.set = { [weak self] p, v in self?.setChord(p, v) }
         braid.chord.play = { [weak self] n in
             guard let self else { return }
@@ -330,11 +330,11 @@ final class Machine: NSView {
 
     @objc func toggleChordPanel() { show(.chord) }
     /// Le moteur sait quel accord jouent les doigts : celui du pas choisi, s'il en a un.
-    private var hand = (0, 0)
+    private var hand = (0, 0, 0)
     private func pushHand() {
-        let now = (track, step.map { Chord.packed($0.chord, $0.spread) } ?? 0); guard now != hand else { return }
-        if hand.0 != now.0, hand.1 != 0 { _ = tr_hand(Int32(hand.0), 0) }
-        if tr_hand(Int32(now.0), Int32(now.1)) { hand = now }
+        let w = step?.worn ?? (0, 0), now = (track, w.0, w.1); guard now != hand else { return }
+        if hand.0 != now.0, hand.1 + hand.2 != 0 { _ = tr_hand(Int32(hand.0), 0, 0) }
+        if tr_hand(Int32(now.0), Int32(now.1), Int32(now.2)) { hand = now }
     }
     private func chooseChord(_ i: Int) {
         chosen = chosen == i ? nil : i; page = i / 16; pushHand()
@@ -343,11 +343,20 @@ final class Machine: NSView {
     }
     private func followChord() {
         guard let i = chosen else { return }
-        let t = track, q = pattern; store.change("Accord du pas") { $0.patterns[q].lanes[t].steps[i].chord = -1; $0.patterns[q].lanes[t].steps[i].spread = -1 }
+        let t = track, q = pattern; store.change("Accord du pas") { $0.patterns[q].lanes[t].steps[i].chord = -1; $0.patterns[q].lanes[t].steps[i].spread = -1; $0.patterns[q].lanes[t].steps[i].strum = -1 }
         pushHand(); tell("Pas \(i + 1) : comme la piste"); redraw(.pad(t, i % 16))
+    }
+    private func endStrum() {
+        store.end("Égrené"); pushHand()
+        if let i = chosen, let s = step, s.strum >= 0 { tell("Pas \(i + 1) : " + (s.strum == 0 ? "plaqué" : "égrené, \(Int((Double(s.strum) * 0.8).rounded())) ms d'une note à l'autre")); if s.on, !state.playing { taste(s.note, 0.6) } }
     }
     private func setChord(_ p: Int, _ v: Float, track whole: Bool = false) {
         let t = track, q = pattern
+        if !whole, p == P.strum, let i = chosen, !EngineInfo.drums.contains(Int(sound[P.engine])) {       // l'égrené de ce pas seul ; négatif : celui de la piste
+            let n = v < 0 ? -1 : Int((min(1, v) * 100).rounded())
+            if store.open { store.edit { $0.patterns[q].lanes[t].steps[i].strum = n } } else { store.change("Égrené du pas") { $0.patterns[q].lanes[t].steps[i].strum = n }; if n < 0 { tell("Pas \(i + 1) : l'égrené de la piste") } }
+            pushHand(); redraw(.pad(t, i % 16)); return redraw(.chord)
+        }
         if !whole, p != P.strum, let i = chosen, !EngineInfo.drums.contains(Int(sound[P.engine])) {
             let g = p == P.chord && v > 0 && store.project.scale == Scale() ? store.project.guessScale() : nil, base = Int(sound[P.chord])
             store.change("Accord du pas") {
@@ -1713,8 +1722,11 @@ final class Machine: NSView {
                 Ink.center(Ink.text("\(Waves.slice(s.lock[P.morph] >= 0 ? s.lock[P.morph] : store.project.sounds[t][P.morph], of: n) + 1)", 11, ink, bold: true), r.midX, r.maxY - 10)
             } else if s.chord > 0, !EngineInfo.drums.contains(engine(t)) {      // un accord à lui : son nom, et trois notes empilées
                 let n = Chord.name(s.chord, chordOf(s, t)); Ink.center(Ink.text(n, n.count > 7 ? 7.5 : n.count > 5 ? 8.5 : 9.5, ink, bold: true), r.midX, r.maxY - 10)
-                ink.setFill(); for j in 0..<3 { CGRect(x: r.maxX - 14, y: r.maxY - 21 - CGFloat(j) * 3.5, width: 8, height: 1.8).fill() }
-            } else { Ink.center(Ink.text(Say.note(max(0, store.project.heard(t, s.note))), 9.5, ink, bold: true), r.midX, r.maxY - 10) }
+                ink.setFill(); Chord.stack(CGPoint(x: r.maxX - 6, y: r.maxY - 21), rolled: Chord.worn(store.project.sounds[t], s)[P.strum] > 0.005)
+            } else {
+                Ink.center(Ink.text(Say.note(max(0, store.project.heard(t, s.note))), 9.5, ink, bold: true), r.midX, r.maxY - 10)
+                if s.strum >= 0, s.chord < 0, store.project.sounds[t][P.chord] > 0, !EngineInfo.drums.contains(engine(t)) { ink.setFill(); Chord.stack(CGPoint(x: r.maxX - 6, y: r.maxY - 21), rolled: s.strum > 0) }
+            }
             ink.setFill()
             if s.ratchet > 1 { for j in 0..<s.ratchet { CGRect(x: r.minX + 6 + CGFloat(j) * 6, y: r.minY + 8, width: 4, height: 4).fill() } }
             if s.locked { let p = NSBezierPath(); p.move(to: CGPoint(x: r.maxX - 12, y: r.minY + 2)); p.line(to: CGPoint(x: r.maxX - 2, y: r.minY + 2)); p.line(to: CGPoint(x: r.maxX - 2, y: r.minY + 12)); p.close(); (mine ? Ink.paper : Ink.orange).setFill(); p.fill() }
