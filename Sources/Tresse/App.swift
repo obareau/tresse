@@ -130,6 +130,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     @objc func arp() { machine.toggleArpPanel() }
     @objc func arpOn() { machine.toggleArp() }
     @objc func motifs() { machine.toggleMotifs() }
+    @objc func vary() { machine.toggleVaryPanel() }
     @objc func lfo() { machine.toggleLfoPanel() }
     @objc func scale() { machine.toggleScalePanel() }
     @objc func song() { machine.toggleSongPanel() }
@@ -240,7 +241,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         sub("Arpège", [item("Régler l'arpégiateur", #selector(arp), "E"), item("Marche, arrêt sur cette piste", #selector(arpOn), "e")])
         sub("Gamme", [item("Choisir la gamme commune", #selector(scale), "K")])
         sub("Morceau", [item("Composer le morceau", #selector(song), "M"), item("Enregistrer le morceau entier", #selector(songTake))])
-        sub("Motif", [item("Parcourir les motifs", #selector(motifs), "B"), .separator(), item("Garder le motif en cours…", #selector(keepMotif), "G"), item("Garder les notes de la piste…", #selector(keepPart)), .separator(), item("Ouvrir le dossier de mes sons et motifs", #selector(showMine))])
+        sub("Motif", [item("Parcourir les motifs", #selector(motifs), "B"), item("Varier le motif en cours", #selector(vary), "V"), .separator(), item("Garder le motif en cours…", #selector(keepMotif), "G"), item("Garder les notes de la piste…", #selector(keepPart)), .separator(), item("Ouvrir le dossier de mes sons et motifs", #selector(showMine))])
         sub("MIDI", []).delegate = target
         sub("Horloge", []).delegate = target
         sub("Sortie", []).delegate = target

@@ -446,6 +446,7 @@ enum SelfTest {
         if arp { m.track(5); m.toggleArpPanel(); store.edit { $0.arps[5][A.on] = 1; $0.arps[5][A.order] = 2; $0.arps[5][A.chord] = 8; if CommandLine.arguments.contains("--transpose") { $0.arps[5][A.mode] = 1; $0.arps[5].load("École de Berlin/" + arpLibrary[3].motifs[1].name) } }; _ = tr_note(5, 57, 100); _ = render(0.4) }
         if motifs, CommandLine.arguments.contains("--fin") { m.braid.family = 0; m.braid.reveal(Motifs.families[0].motifs.count - 1) }
         if sounds, let i = CommandLine.arguments.firstIndex(of: "--famille"), let f = Int(CommandLine.arguments[i + 1]) { m.braid.family = f; m.braid.reveal(Presets.families[f].presets.count - 1) }
+        if CommandLine.arguments.contains("--variations") { m.tick(); m.toggleVaryPanel(); m.braid.vary.choose(3); m.tick(); m.tick() }
         if CommandLine.arguments.contains("--lfo") {
             m.track(7)
             store.edit { p in
@@ -604,6 +605,27 @@ enum SelfTest {
                 click(.scale, .shift); check(!store.project.scale.on && b.open == .scale, "Majuscule-clic : arrêtée"); right(.scale); check(store.project.scale.on, "clic droit : en marche"); tap(.on); check(!store.project.scale.on, "le bouton de l'écran aussi")
                 tap(.guess); check(store.project.scale.on, "D'APRÈS MES PAS : \(store.project.scale.name)"); store.undo.undo(); check(!store.project.scale.on, "et ça s'annule")
                 if b.open == .scale { click(.scale) }; check(!b.browsing, "GAMME de nouveau : la tresse revient"); store.edit { $0 = was }; m.track(0); go()
+            }
+            // les variations
+            do {
+                let was = store.project, b = m.braid, k = b.bounds.width / BraidView.size.width, v = b.vary
+                func tap(_ s: VaryPanel.Spot) { let r = VaryPanel.box(s), q = b.convert(CGPoint(x: r.midX * k, y: r.midY * k), to: nil); b.mouseDown(with: ev(.leftMouseDown, q)); b.mouseUp(with: ev(.leftMouseUp, q)); go() }
+                check(VaryPanel.spots.allSatisfy { s in let r = VaryPanel.box(s); return v.at(CGPoint(x: r.midX, y: r.midY)) == s }, "chaque carte, dose et piste de l'écran répond")
+                if b.browsing { key(53) }; store.edit { $0.patterns[0] = Factory.project.patterns[2]; $0.patterns[1] = Factory.project.patterns[0]; $0.patterns[6] = Pattern(); for q in 2..<6 { $0.patterns[q] = Factory.project.patterns[1] } }
+                click(.pattern(0)); go(); click(.vary); check(b.open == .vary && v.cards.count == 8 && v.now == 0, "VARIER : l'original et sept voisins")
+                let base = store.project.patterns[0], first = v.cards
+                tap(.card(3)); check(store.project.patterns[0] == first[3] && v.now == 3 && v.cards == first, "un clic met la variation 3 en place, l'original reste sur sa carte")
+                tap(.card(0)); check(store.project.patterns[0] == base && v.now == 0, "un clic sur L'ORIGINAL le ramène")
+                tap(.card(5)); tap(.fresh); check(v.cards[0] == base && v.cards[1...] != first[1...] && v.now == -1 && store.project.patterns[0] == first[5], "EN TIRER D'AUTRES : sept nouvelles, même original, et celle qui joue continue")
+                tap(.dose(0)); tap(.track(0)); tap(.track(1)); check(v.cards.dropFirst().allSatisfy { $0.lanes[0] == base.lanes[0] && $0.lanes[1] == base.lanes[1] }, "pistes 1 et 2 décochées : elles ne bougent plus"); tap(.track(0)); tap(.track(1)); tap(.dose(1))
+                tap(.card(0)); tap(.aside); check(store.project.patterns[6].isEmpty, "POSER À CÔTÉ demande d'abord une variation")
+                tap(.card(2)); let two = store.project.patterns[0]; tap(.aside); check(store.project.patterns[6] == two && store.project.patterns[0] == base && v.now == 0, "POSER À CÔTÉ : la variation dans le motif 7, l'original revenu")
+                store.undo.undo(); check(store.project.patterns[6].isEmpty && store.project.patterns[0] == two && v.cards[0] == base, "⌘Z défait les deux d'un coup")
+                click(.pattern(1)); go(); check(v.cards[0] == store.project.patterns[1], "un autre motif a ses propres variations"); click(.pattern(0)); go(); check(v.cards[0] == base, "et le premier retrouve son original")
+                store.edit { $0.patterns[0].lanes[5].steps[1] = Step(on: true, note: 60) }; check(v.cards[0] == store.project.patterns[0] && v.now == 0, "retouché à la main : il devient le nouvel original")
+                m.next(1); check(v.now == 1, "⌘↓ : la suivante")
+                store.edit { $0.patterns[0] = Pattern() }; go(); check(v.cards.count == 1, "motif vide : rien à varier"); tap(.card(0)); tap(.card(4)); check(store.project.patterns[0].isEmpty, "et rien ne se pose")
+                click(.vary); check(!b.browsing, "VARIER de nouveau : la tresse revient"); store.edit { $0 = was }; m.track(0); go()
             }
             // les LFO
             do {
@@ -878,6 +900,43 @@ enum SelfTest {
             let mute = (0..<8).filter { s.parts[$0] != nil && hits($0) == 0 }
             check(v.allSatisfy(\.isFinite) && peak(v[...]) <= 0.96 && rms(v[...]) > 0.03 && over < 5 && mute.isEmpty, String(format: "%2d %@ : %.0f BPM, corps %.3f, limiteur %.1f dB", i + 1, s.name, s.tempo, rms(v[...]), max(0, over)) + (odd.isEmpty ? "" : ", \(odd.count) notes de passage") + (mute.isEmpty ? "" : ", muettes : \(mute)"))
         }
+        print("— les variations")
+        var faults: [String] = [], moved = [0, 0, 0], total = 0, thin = 0
+        for s in all[0].motifs {
+            let st = Store(), m = Machine(store: st); m.tick(); m.toggleMotifs(); m.loadMotif(s)
+            let p = st.project, base = p.patterns[0], scale = p.guessScale()?.pitches ?? 4095
+            for dose in 0..<3 {
+                var seen: [Pattern] = []
+                for seed in 0..<12 {
+                    let v = Vary.make(p, 0, dose: dose, tracks: Set(0..<trackCount), seed: seed); total += 1
+                    if v != Vary.make(p, 0, dose: dose, tracks: Set(0..<trackCount), seed: seed) { faults.append("\(s.name) : pas reproductible") }
+                    if v == base { thin += 1 }; if !seen.contains(v) { seen.append(v) }
+                    for t in 0..<trackCount {
+                        let a = base.lanes[t], b = v.lanes[t], n = a.length, first = a.steps.firstIndex(where: \.on)
+                        if b.length != n || a.steps[n...] != b.steps[n...] || a.isEmpty != b.isEmpty { faults.append("\(s.name) piste \(t + 1) : longueur ou silence") }
+                        if let f = first, !b.steps[f].on || b.steps[f].note != a.steps[f].note { faults.append("\(s.name) piste \(t + 1) : le premier coup a bougé") }
+                        if Int(p.sounds[t][P.engine]) == 21, (0..<n).contains(where: { $0 % 4 == 0 && a.steps[$0].on && !b.steps[$0].on }) { faults.append("\(s.name) : un temps du kick est parti") }
+                        let mine = Set(a.steps.filter(\.on).map { $0.note % 12 }), up = Int(p.sounds[t][P.tune])
+                        if b.steps.prefix(n).contains(where: { $0.on && !mine.contains($0.note % 12) && scale >> (($0.note + up) % 12) & 1 == 0 }) { faults.append("\(s.name) piste \(t + 1) : hors de la gamme") }
+                        if b.steps.contains(where: { $0.on && !(12...115).contains($0.note) || !(1...127).contains($0.vel) || !(1...255).contains($0.len) || !(1...4).contains($0.ratchet) }) { faults.append("\(s.name) piste \(t + 1) : pas hors bornes") }
+                        moved[dose] += zip(a.steps, b.steps).filter { $0 != $1 }.count
+                    }
+                }
+                if seen.count < 8 { faults.append("\(s.name), \(Vary.doses[dose]) : \(seen.count) variations seulement") }
+            }
+            let one = Vary.make(p, 0, dose: 2, tracks: [4], seed: 3)
+            if (0..<trackCount).contains(where: { $0 != 4 && one.lanes[$0] != base.lanes[$0] }) { faults.append("\(s.name) : une piste décochée a bougé") }
+        }
+        check(faults.isEmpty, "\(total) variations : longueurs, temps forts, gamme et bornes tiennent " + Set(faults).sorted().prefix(8).joined(separator: " ; "))
+        check(thin == 0, "aucune n'est l'original (\(thin))")
+        check(moved[0] * 2 < moved[1] && moved[1] * 3 < moved[2] * 2, "PEU, MOYEN, FORT : \(moved.map { String(format: "%.1f", Double($0) / Double(total / 3)) }.joined(separator: ", ")) pas changés en moyenne")
+        var loud: [String] = []
+        for (i, s) in all[0].motifs.enumerated() where i % 4 == 0 {
+            tr_boot(); let st = Store(), m = Machine(store: st); _ = render(0.05); m.tick(); m.toggleMotifs(); m.loadMotif(s)
+            let v = Vary.make(st.project, 0, dose: 2, tracks: Set(0..<trackCount), seed: i); st.edit { $0.patterns[0] = v }; m.tick(); _ = tr_play(true); let (l, r) = render(6)
+            if !(l + r).allSatisfy(\.isFinite) || peak((l + r)[...]) > 0.96 || rms(l[...]) < 0.02 { loud.append(s.name) }
+        }
+        check(loud.isEmpty, "elles sonnent, sans saturer " + loud.joined(separator: ", "))
         print(bad == 0 ? "\nTOUT EST BON" : "\n\(bad) ÉCHEC(S)")
         return bad == 0 ? 0 : 1
     }

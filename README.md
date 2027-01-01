@@ -20,6 +20,7 @@ Au premier lancement, Espace fait jouer un projet de départ.
 - **La voix** : l'oscillateur VOIX dit 92 mots anglais (couleurs, chiffres, lettres, alphabet radio, vocabulaire de synthé) et des voyelles. Chaque pas peut dire le sien, et l'affiche : clic droit sur le pas, HARMONICS choisit la banque, MORPH le mot. 31 motifs parlés sont fournis.
 - **Les tiens** : GARDER CE SON, GARDER LE MOTIF (huit pistes, avec sons, arpégiateurs, gamme et tempo) ou GARDER LA PISTE (une seule, avec son son et son arpégiateur), dans les catalogues ou au clic droit. Ils restent d'un projet à l'autre, dans `~/Library/Application Support/Tresse`.
 - **Un séquenceur** de 16 motifs, 1 à 64 pas par piste, chaque piste à sa longueur. Par pas : note, force, durée, chance, répétitions, liaison, et des réglages verrouillés.
+- **Des variations** : la touche VARIER propose sept versions voisines du motif, dessinées à côté de l'original, avec en orange ce qui change. Un clic les fait entendre à sa place. Les temps forts tiennent et les notes restent dans la gamme ; on choisit la dose (PEU, MOYEN, FORT) et les pistes qui bougent. POSER À CÔTÉ met la variation dans le prochain motif vide : un A et un A′ pour le morceau.
 - **La gamme commune** : une tonique et l'un des 18 modes, de MINEUR à HIRAJOSHI, pour toutes les pistes mélodiques. Pas, arpèges, clavier et MIDI jouent la note la plus proche dans la gamme ; les percussions n'y vont jamais, et chaque piste peut rester libre. Les pas ne sont pas réécrits : gamme arrêtée, ils retrouvent leurs notes. D'APRÈS MES PAS devine la gamme des motifs déjà posés.
 - **Le morceau** : des parties posées dans l'ordre, chacune avec son motif, son nombre de tours et ses pistes muettes. PLAY les joue à la suite, une fois ou en boucle. Cliquer une partie y va à la mesure suivante ; PRISE DU MORCEAU l'enregistre du début à la fin. Jusqu'à 64 parties, gardées dans le projet.
 - **L'écran** : une tresse à huit brins. Chaque brin vibre avec le son de sa piste, chaque perle est un pas.
@@ -38,6 +39,8 @@ Au premier lancement, Espace fait jouer un projet de départ.
 - **Ableton Link** : tempo et début de mesure partagés avec les autres apps Link du réseau ; le départ et l'arrêt aussi, si l'on veut. Menu Horloge, ou en bas à droite de la façade.
 
 ![La façade](docs/facade.png)
+
+![Les variations d'un motif](docs/variations.png)
 
 ![Les deux LFO d'une piste](docs/lfo.png)
 
@@ -64,6 +67,7 @@ Au premier lancement, Espace fait jouer un projet de départ.
 | Clic droit sur une piste ou un motif | garder, semer, décaler, copier, coller, vider |
 | Majuscule-clic sur un motif | enchaîne jusqu'à lui |
 | ⌘B, ⌘G | parcourir les sons, garder celui de la piste |
+| ⇧⌘V | varier le motif en cours |
 | ⇧⌘L | régler les deux LFO de la piste |
 | ⇧⌘B, ⇧⌘G | parcourir les motifs, garder celui en cours |
 | ⌘↓, ⌘↑ | le suivant, le précédent, dans le catalogue ouvert |

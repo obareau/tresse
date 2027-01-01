@@ -88,6 +88,14 @@ final class Machine: NSView {
         remote.tell = { [weak self] in if !$0.isEmpty { self?.tell($0) } }
         remote.onChange = { [weak self] in self?.needsDisplay = true }
         remote.load()
+        braid.vary.project = { [weak self] in self?.store.project ?? Project() }
+        braid.vary.pattern = { [weak self] in self?.pattern ?? 0 }
+        braid.vary.tell = { [weak self] in self?.tell($0) }
+        braid.vary.put = { [weak self] v in
+            guard let self else { return }
+            let q = self.pattern; self.store.change("Variation") { $0.patterns[q] = v }; self.chosen = nil; self.needsDisplay = true
+        }
+        braid.vary.aside = { [weak self] v, base in self?.layAside(v, base) ?? false }
         braid.lfo.sound = { [weak self] in self?.sound ?? P.all.map(\.start) }
         braid.lfo.set = { [weak self] p, v in self?.setLfo(p, v) }
         braid.lfo.live = { [weak self] p, v in self?.set(.param(p), v) }
@@ -187,6 +195,19 @@ final class Machine: NSView {
         recorder.start(store.project.name.isEmpty ? "Morceau" : store.project.name, bars: n, halt: true, tracks: split ? stemNames : [])
         if recorder.busy { _ = tr_play(true); tell("Le morceau s'enregistre : \(n) mesure\(n > 1 ? "s" : "")") }
         redraw(.take)
+    }
+
+    // MARK: les variations
+
+    @objc func toggleVaryPanel() { show(.vary) }
+    /// La variation va dans le prochain motif vide, et l'original revient à sa place.
+    private func layAside(_ v: Pattern, _ base: Pattern) -> Bool {
+        let q = pattern, all = store.project.patterns
+        guard let to = (1..<patternCount).map({ (q + $0) % patternCount }).first(where: { all[$0].isEmpty }) else { tell("Les seize motifs sont pris : vides-en un, clic droit sur sa touche"); return false }
+        store.change("Poser la variation") { $0.patterns[to] = v; $0.patterns[q] = base }
+        chosen = nil; needsDisplay = true
+        tell("La variation est dans le motif \(to + 1), l'original est revenu dans le motif \(q + 1)")
+        return true
     }
 
     // MARK: les LFO
@@ -454,7 +475,7 @@ final class Machine: NSView {
         braid.open = braid.open == c ? nil : c
         showPlace()
         redraw(.sounds); redraw(.motifs); redraw(.shelf); redraw(.split); redraw(.arp)
-        redraw(.song); redraw(.scale); redraw(.lfo)
+        redraw(.song); redraw(.scale); redraw(.lfo); redraw(.vary)
         if braid.open == .takes { takes.reload(except: recorder.writing) }
     }
     /// Ouvre le catalogue là où la piste a son son ; sinon à la famille qui ressemble à son moteur.
@@ -485,7 +506,7 @@ final class Machine: NSView {
         loadSound(all[f].presets[k])
     }
     /// Suivant, précédent : dans le catalogue ouvert, celui des sons par défaut.
-    func next(_ d: Int) { if braid.open == .scale { let n = Scale.modes.count; editScale("Mode") { $0.mode = ($0.mode + d + n) % n } } else if braid.open == .song { let n = store.project.song.parts.count; if n > 0 { goPart((Int(tr_state().songFrom) + d + n) % n) } } else if braid.open == .takes { nextTake(d) } else if braid.open == .arp { braid.arp.next(d); braid.needsDisplay = true } else if braid.open == .motifs { nextMotif(d) } else { nextSound(d) } }
+    func next(_ d: Int) { if braid.open == .vary { braid.vary.step(d) } else if braid.open == .scale { let n = Scale.modes.count; editScale("Mode") { $0.mode = ($0.mode + d + n) % n } } else if braid.open == .song { let n = store.project.song.parts.count; if n > 0 { goPart((Int(tr_state().songFrom) + d + n) % n) } } else if braid.open == .takes { nextTake(d) } else if braid.open == .arp { braid.arp.next(d); braid.needsDisplay = true } else if braid.open == .motifs { nextMotif(d) } else { nextSound(d) } }
 
     // MARK: les motifs
 
@@ -788,6 +809,7 @@ final class Machine: NSView {
         case .song: if shift { editSong("Morceau") { $0.on.toggle(); return nil } } else { toggleSongPanel() }
         case .arp: if shift { toggleArp() } else { toggleArpPanel() }
         case .lfo: toggleLfoPanel()
+        case .vary: toggleVaryPanel()
         case .scale: if shift { editScale("Gamme") { $0.on.toggle() } } else { toggleScalePanel() }
         case .tempo where state.sync == 1 || state.sync == 2: tell("Le tempo vient de l'horloge MIDI reçue · Horloge, en bas à droite, pour reprendre la main")
         case .tempo: store.begin(); startValue = store.project.global[G.tempo]
@@ -1113,7 +1135,11 @@ final class Machine: NSView {
             if i == 0 { Ink.text("PAGE", 9, Ink.c(0xE8E4DC, 0.55), kern: 1).draw(at: CGPoint(x: 40, y: 380)) }
         case .follow:
             (follow ? Ink.orange : Ink.cap).setFill(); Ink.round(r, 4).fill()
-            Ink.center(Ink.text("SUIVRE", 9.5, follow ? Ink.black : Ink.paper, bold: follow, kern: 1), r.midX, r.midY)
+            Ink.center(Ink.text("SUIVRE", 9.5, follow ? Ink.black : Ink.paper, bold: follow, kern: 0.5), r.midX, r.midY)
+        case .vary:
+            let on = braid.open == .vary
+            (on ? Ink.orange : Ink.cap).setFill(); Ink.round(r, 4).fill()
+            Ink.center(Ink.text("VARIER", 9.5, on ? Ink.black : Ink.paper, bold: on, kern: 0.5), r.midX, r.midY)
         case .track(let t):
             let on = t == track, q = silent(t)
             (on ? Ink.orange : Ink.cap).setFill(); Ink.round(r, 7).fill()
@@ -1273,6 +1299,7 @@ final class Machine: NSView {
         case .sounds: return "SONS — \(Presets.families.reduce(0) { $0 + $1.presets.count }) presets par famille, et les tiens"
         case .motifs: return "MOTIFS — \(Motifs.families[0].motifs.count) ensembles pour les huit pistes, \(Motifs.families.dropFirst().reduce(0) { $0 + $1.motifs.count }) parties pour la piste choisie, et les tiens"
         case .song: return "MORCEAU — poser les motifs dans l'ordre, avec leurs tours et leurs pistes muettes · Majuscule-clic : le jouer, ou non"
+        case .vary: return "VARIER — des versions voisines du motif \(pattern + 1), à écouter d'un clic · l'original reste là"
         case .lfo: return "LFO — les deux LFO de la piste \(track + 1) : leur forme, leur vitesse, ce qu'ils font bouger · les trois boutons du dessus règlent le premier"
         case .scale: return "GAMME — " + (store.project.scale.on ? store.project.scale.name : "arrêtée") + " · accorde les pistes mélodiques entre elles · Majuscule-clic ou clic droit : marche, arrêt"
         case .tempo: return "TEMPO — glisser de haut en bas ; Majuscule : plus fin"
