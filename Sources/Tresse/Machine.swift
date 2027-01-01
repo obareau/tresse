@@ -88,6 +88,10 @@ final class Machine: NSView {
         remote.tell = { [weak self] in if !$0.isEmpty { self?.tell($0) } }
         remote.onChange = { [weak self] in self?.needsDisplay = true }
         remote.load()
+        braid.lfo.sound = { [weak self] in self?.sound ?? P.all.map(\.start) }
+        braid.lfo.set = { [weak self] p, v in self?.setLfo(p, v) }
+        braid.lfo.live = { [weak self] p, v in self?.set(.param(p), v) }
+        braid.lfo.hold = { [weak self] on in if on { self?.store.begin() } else { self?.store.end("Force du LFO") } }
         braid.scale.project = { [weak self] in self?.store.project ?? Project() }
         braid.scale.edit = { [weak self] n, f in self?.editScale(n, f) }
         braid.scale.guess = { [weak self] in self?.guessScale() }
@@ -183,6 +187,16 @@ final class Machine: NSView {
         recorder.start(store.project.name.isEmpty ? "Morceau" : store.project.name, bars: n, halt: true, tracks: split ? stemNames : [])
         if recorder.busy { _ = tr_play(true); tell("Le morceau s'enregistre : \(n) mesure\(n > 1 ? "s" : "")") }
         redraw(.take)
+    }
+
+    // MARK: les LFO
+
+    @objc func toggleLfoPanel() { show(.lfo) }
+    private func setLfo(_ p: Int, _ v: Float) {
+        store.begin(); set(.param(p), v); store.end(P.all[p].name)
+        let n = P.lfos.firstIndex { $0.rate == p || $0.dest == p || $0.shape == p } ?? 0
+        if sound[P.lfos[n].amt] == 0 { tell("Le LFO \(n + 1) a sa FORCE à zéro : monte-la pour l'entendre") }
+        redraw(.lfo)
     }
 
     // MARK: la gamme
@@ -402,6 +416,7 @@ final class Machine: NSView {
             }
         }
         redraw(.dial(d)); redraw(captionBox)
+        if d == .param(P.lfoAmt) || d == .param(P.lfo2Amt) { redraw(.lfo) }
         if d == .global(G.tempo) { redraw(.tempo) }
         if let i = chosen { redraw(.pad(track, i % 16)) }
     }
@@ -439,7 +454,7 @@ final class Machine: NSView {
         braid.open = braid.open == c ? nil : c
         showPlace()
         redraw(.sounds); redraw(.motifs); redraw(.shelf); redraw(.split); redraw(.arp)
-        redraw(.song); redraw(.scale)
+        redraw(.song); redraw(.scale); redraw(.lfo)
         if braid.open == .takes { takes.reload(except: recorder.writing) }
     }
     /// Ouvre le catalogue là où la piste a son son ; sinon à la famille qui ressemble à son moteur.
@@ -772,6 +787,7 @@ final class Machine: NSView {
         case .motifs: toggleMotifs()
         case .song: if shift { editSong("Morceau") { $0.on.toggle(); return nil } } else { toggleSongPanel() }
         case .arp: if shift { toggleArp() } else { toggleArpPanel() }
+        case .lfo: toggleLfoPanel()
         case .scale: if shift { editScale("Gamme") { $0.on.toggle() } } else { toggleScalePanel() }
         case .tempo where state.sync == 1 || state.sync == 2: tell("Le tempo vient de l'horloge MIDI reçue · Horloge, en bas à droite, pour reprendre la main")
         case .tempo: store.begin(); startValue = store.project.global[G.tempo]
@@ -1114,6 +1130,17 @@ final class Machine: NSView {
         case .scale:
             let open = braid.open == .scale, s = store.project.scale, k = Ink.key(r, 6, down: down || open, open ? Ink.orange : Ink.cap)
             Ink.center(Ink.text(s.on ? Say.notes[s.root] : "GAMME", s.on ? 11 : 9, open ? Ink.black : s.on ? Ink.orange : Ink.paper, bold: true), k.midX, k.midY)
+        case .lfo:
+            let open = braid.open == .lfo, k = Ink.key(r, 6, down: down || open, open ? Ink.orange : Ink.cap)
+            for l in 0..<2 {                                // chacun avec sa forme ; allumé quand il agit
+                let c = P.lfos[l], on = sound[c.amt] > 0, x = k.minX + 14 + CGFloat(l) * 66, p = NSBezierPath(), ink = open ? Ink.black : on ? Ink.orange : Ink.c(0xE8E4DC, 0.5)
+                Ink.text("LFO \(l + 1)", 9, ink, bold: true).draw(at: CGPoint(x: x, y: k.midY - 6))
+                for n in 0...24 {
+                    let s = Int32(sound[c.shape]), t = Double(n) / 24 * (s > 4 ? 4 : 1.25), q = CGPoint(x: x + 32 + CGFloat(n) * 0.85, y: k.midY - CGFloat(tr_lfo(s, Int32(t), t - floor(t), 3, 0)) * 4)
+                    n == 0 ? p.move(to: q) : p.line(to: q)
+                }
+                p.lineWidth = 1.4; ink.setStroke(); p.stroke()
+            }
         case .octave(let d):
             let k = Ink.key(r, 6, down: down, Ink.cap)
             Ink.center(Ink.text(d > 0 ? "+" : "−", 15, Ink.paper, bold: true), k.midX, k.midY)
@@ -1246,6 +1273,7 @@ final class Machine: NSView {
         case .sounds: return "SONS — \(Presets.families.reduce(0) { $0 + $1.presets.count }) presets par famille, et les tiens"
         case .motifs: return "MOTIFS — \(Motifs.families[0].motifs.count) ensembles pour les huit pistes, \(Motifs.families.dropFirst().reduce(0) { $0 + $1.motifs.count }) parties pour la piste choisie, et les tiens"
         case .song: return "MORCEAU — poser les motifs dans l'ordre, avec leurs tours et leurs pistes muettes · Majuscule-clic : le jouer, ou non"
+        case .lfo: return "LFO — les deux LFO de la piste \(track + 1) : leur forme, leur vitesse, ce qu'ils font bouger · les trois boutons du dessus règlent le premier"
         case .scale: return "GAMME — " + (store.project.scale.on ? store.project.scale.name : "arrêtée") + " · accorde les pistes mélodiques entre elles · Majuscule-clic ou clic droit : marche, arrêt"
         case .tempo: return "TEMPO — glisser de haut en bas ; Majuscule : plus fin"
         case .engine(let i): let e = EngineInfo.all[i]; return "\(e.name) — H : \(e.h) · T : \(e.t) · M : \(e.m)"

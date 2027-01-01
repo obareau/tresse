@@ -35,7 +35,7 @@ struct Pattern: Equatable {
 /// Un réglage : son nom dans le fichier, son nom sur la façade, ses bornes.
 struct Knob {
     let id: Int, key: String, name: String, low: Float, high: Float, start: Float, steps: Int?, hint: String
-    var bipolar: Bool { low < 0 }
+    var bipolar: Bool { low < 0 && low == -high }
     init(_ id: Int, _ key: String, _ name: String, _ low: Float, _ high: Float, _ start: Float, steps: Int? = nil, _ hint: String) {
         self.id = id; self.key = key; self.name = name; self.low = low; self.high = high; self.start = start; self.steps = steps; self.hint = hint
     }
@@ -43,7 +43,11 @@ struct Knob {
 }
 enum P {
     static let harm = 0, timbre = 1, morph = 2, decay = 3, color = 4, fmAmt = 5, timbreAmt = 6, morphAmt = 7, engine = 8, tune = 9, aux = 10, hold = 11,
-               glide = 12, filter = 13, drive = 14, delay = 15, reverb = 16, pan = 17, level = 18, mute = 19, lfoRate = 20, lfoAmt = 21, lfoDest = 22, trim = 23
+               glide = 12, filter = 13, drive = 14, delay = 15, reverb = 16, pan = 17, level = 18, mute = 19, lfoRate = 20, lfoAmt = 21, lfoDest = 22, trim = 23,
+               lfoShape = 24, lfo2Rate = 25, lfo2Amt = 26, lfo2Dest = 27, lfo2Shape = 28
+    /// Les réglages de chaque LFO.
+    static let lfos = [(rate: lfoRate, amt: lfoAmt, dest: lfoDest, shape: lfoShape), (rate: lfo2Rate, amt: lfo2Amt, dest: lfo2Dest, shape: lfo2Shape)]
+    private static let slow = -Float(TR_LFO_LONG), fast = Float(TR_LFO_RATES - 1 - TR_LFO_LONG)
     static let all: [Knob] = [
         Knob(0, "harmonics", "HARMONICS", 0, 1, 0.5, ""),
         Knob(1, "timbre", "TIMBRE", 0, 1, 0.5, ""),
@@ -65,10 +69,15 @@ enum P {
         Knob(17, "pan", "PAN", -1, 1, 0, "la place dans la stéréo"),
         Knob(18, "niveau", "NIVEAU", 0, 1, 0.7, "le volume de la piste"),
         Knob(19, "muet", "MUET", 0, 1, 0, steps: 2, ""),
-        Knob(20, "lfo-vitesse", "LFO", 0, Float(TR_LFO_RATES - 1), 4, steps: Int(TR_LFO_RATES), "la durée d'un tour du LFO, calée sur le tempo"),
-        Knob(21, "lfo-force", "FORCE", 0, 1, 0, "la force du LFO"),
-        Knob(22, "lfo-but", "VERS", 0, Float(TR_LFO_DESTS - 1), 0, steps: Int(TR_LFO_DESTS), "ce que le LFO fait bouger"),
+        Knob(20, "lfo-vitesse", "LFO 1", slow, fast, 4, steps: Int(TR_LFO_RATES), "la durée d'un tour du premier LFO, calée sur le tempo"),
+        Knob(21, "lfo-force", "FORCE", 0, 1, 0, "la force du premier LFO"),
+        Knob(22, "lfo-but", "VERS", 0, Float(TR_LFO_DESTS - 1), 0, steps: Int(TR_LFO_DESTS), "ce que le premier LFO fait bouger"),
         Knob(23, "calibre", "CALIBRE", 0, 8, 1, ""),
+        Knob(24, "lfo-forme", "FORME", 0, Float(TR_LFO_SHAPES - 1), 0, steps: Int(TR_LFO_SHAPES), "la forme du premier LFO"),
+        Knob(25, "lfo2-vitesse", "LFO 2", slow, fast, 6, steps: Int(TR_LFO_RATES), "la durée d'un tour du second LFO, calée sur le tempo"),
+        Knob(26, "lfo2-force", "FORCE 2", 0, 1, 0, "la force du second LFO"),
+        Knob(27, "lfo2-but", "VERS 2", 0, Float(TR_LFO_DESTS - 1), 4, steps: Int(TR_LFO_DESTS), "ce que le second LFO fait bouger"),
+        Knob(28, "lfo2-forme", "FORME 2", 0, Float(TR_LFO_SHAPES - 1), 0, steps: Int(TR_LFO_SHAPES), "la forme du second LFO"),
     ]
 }
 enum G {
@@ -234,7 +243,8 @@ struct EngineInfo {
 enum Say {
     static let notes = ["DO", "DO#", "RÉ", "RÉ#", "MI", "FA", "FA#", "SOL", "SOL#", "LA", "LA#", "SI"]
     static func note(_ n: Int) -> String { notes[n % 12] + "\(n / 12 - 1)" }
-    static let lfoRates = ["4 MES", "2 MES", "1 MES", "3/4", "1/2", "3/8", "1/4", "3/16", "1/8", "1/16", "1/32"]
+    static let lfoRates = ["16 MES", "8 MES", "4 MES", "2 MES", "1 MES", "3/4", "1/2", "3/8", "1/4", "3/16", "1/8", "1/16", "1/32"]
+    static let lfoShapes = ["SINUS", "TRIANGLE", "RAMPE QUI MONTE", "RAMPE QUI TOMBE", "CARRÉ", "HASARD PAR PALIERS", "HASARD LISSE"]
     static let dests = ["TIMBRE", "MORPH", "HARMO", "HAUTEUR", "FILTRE", "NIVEAU", "PAN"]
     static let echoes = ["1/32", "1/16T", "1/16", "1/8T", "1/16.", "1/8", "1/4T", "1/8.", "1/4", "1/4.", "1/2"]
     static func percent(_ v: Float) -> String { "\(Int((v * 100).rounded()))" }
@@ -242,8 +252,9 @@ enum Say {
         switch p {
         case P.harm: return engine == Speech.engine ? Speech.place(v) : EngineInfo.choice(engine, v) ?? percent(v)
         case P.tune: return String(format: "%+d", Int(v))
-        case P.lfoRate: return lfoRates[Int(v)]
-        case P.lfoDest: return dests[Int(v)]
+        case P.lfoRate, P.lfo2Rate: return lfoRates[Int(v) + Int(TR_LFO_LONG)]
+        case P.lfoDest, P.lfo2Dest: return dests[Int(v)]
+        case P.lfoShape, P.lfo2Shape: return lfoShapes[Int(v)]
         case P.engine: return EngineInfo.all[Int(v)].short
         case P.pan: return abs(v) < 0.01 ? "C" : (v < 0 ? "G" : "D") + percent(abs(v))
         case P.filter: return abs(v) < 0.03 ? "—" : (v < 0 ? "PB " : "PH ") + percent(abs(v))

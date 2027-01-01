@@ -22,10 +22,15 @@ enum {
     TR_GLIDE, TR_FILTER, TR_DRIVE, TR_DELAY, TR_REVERB, TR_PAN, TR_LEVEL, TR_MUTE,
     TR_LFO_RATE, TR_LFO_AMT, TR_LFO_DEST,
     TR_TRIM,                                                // le gain qui met les presets au même niveau
+    TR_LFO_SHAPE, TR_LFO2_RATE, TR_LFO2_AMT, TR_LFO2_DEST, TR_LFO2_SHAPE,
     TR_PARAMS
 };
 enum { TR_TEMPO, TR_SWING, TR_DLY_TIME, TR_DLY_FEED, TR_ROOM, TR_PUMP, TR_SATUR, TR_VOLUME, TR_GLOBALS };
-enum { TR_LFO_RATES = 11, TR_DLY_TIMES = 11, TR_LFO_DESTS = 7 };
+/// La vitesse d'un LFO va de -TR_LFO_LONG (16 mesures) à TR_LFO_RATES - 1 - TR_LFO_LONG ; 0 vaut 4 mesures depuis la première version, et y reste.
+enum { TR_LFO_RATES = 13, TR_LFO_LONG = 2, TR_LFO_SHAPES = 7, TR_DLY_TIMES = 11, TR_LFO_DESTS = 7 };
+/// Un LFO, de -1 à 1, au tour `turn` et à la phase `phase` (0 à 1). Le hasard est le même à chaque PLAY.
+/// 0 sinus, 1 triangle, 2 rampe qui monte, 3 rampe qui tombe, 4 carré, 5 hasard par paliers, 6 hasard lisse.
+float tr_lfo(int shape, int turn, double phase, int track, int which);
 extern const float tr_lfo_steps[TR_LFO_RATES], tr_dly_steps[TR_DLY_TIMES];
 
 /// À appeler une fois avant tout, ou pour repartir de zéro quand rien ne joue.
@@ -108,6 +113,7 @@ typedef struct {
     float tempo; int32_t sync;                              // le tempo joué ; 0 : le nôtre ; 1 : attend une horloge MIDI ; 2 : la suit ; 3 : Ableton Link
     float duck;                                             // le gain de la pompe
     int32_t heard[TR_TRACKS];                               // la dernière hauteur partie, TON compris
+    double lfo[2 * TR_TRACKS];                              // les deux LFO de chaque piste, en tours depuis PLAY
     int32_t song, turn, songNext, songFrom;                 // la partie en cours et ses tours finis ; celle qui attend ; celle d'où part PLAY. -1 : aucune
 } tr_state_t;
 tr_state_t tr_state(void);

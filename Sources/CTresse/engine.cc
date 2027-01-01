@@ -14,8 +14,25 @@
 #include "plaits/dsp/voice.h"
 #include "rings/dsp/fx/reverb.h"
 
-const float tr_lfo_steps[TR_LFO_RATES] = {64, 32, 16, 12, 8, 6, 4, 3, 2, 1, 0.5f};
+const float tr_lfo_steps[TR_LFO_RATES] = {256, 128, 64, 32, 16, 12, 8, 6, 4, 3, 2, 1, 0.5f};
 const float tr_dly_steps[TR_DLY_TIMES] = {0.5f, 2 / 3.f, 1, 4 / 3.f, 1.5f, 2, 8 / 3.f, 3, 4, 6, 8};
+
+static float chance(int turn, int track, int which) {       // -1 à 1
+    uint32_t h = uint32_t(turn) * 2654435761u ^ uint32_t(track * 2 + which + 1) * 2246822519u;
+    h ^= h >> 15; h *= 2246822519u; h ^= h >> 13; h *= 3266489917u; h ^= h >> 16;
+    return float(h >> 8) / 8388607.5f - 1;
+}
+float tr_lfo(int shape, int turn, double x, int track, int which) {
+    switch (shape) {
+        case 1: return float(x < 0.25 ? 4 * x : x < 0.75 ? 2 - 4 * x : 4 * x - 4);
+        case 2: return float(2 * x - 1);
+        case 3: return float(1 - 2 * x);
+        case 4: return x < 0.5 ? 1 : -1;
+        case 5: return chance(turn, track, which);
+        case 6: { float a = chance(turn, track, which), b = chance(turn + 1, track, which); return a + (b - a) * float(0.5 - 0.5 * std::cos(M_PI * x)); }
+        default: return float(std::sin(2 * M_PI * x));
+    }
+}
 
 namespace {
 
@@ -96,7 +113,7 @@ struct Track {
     int again; double againAt, againEvery; tr_step againStep;
     int held; int heldStep; double heldFrom; int heldPattern; tr_step heldWrite;
     int64_t skip;
-    double lfo;
+    double lfo[2]; int turns[2];
     float gain, panL, panR, sendD, sendR, drive, aux, cut, trim;
     Svf lp, hp;
 };
@@ -177,6 +194,7 @@ std::atomic<int> sTake{0}, sTakeBars{0};
 std::atomic<double> sTakeAt{0};
 std::atomic<float> peaks[10], scope[TR_TRACKS][TR_SCOPE];
 std::atomic<uint32_t> scopeAt{0}, hits[TR_TRACKS];
+std::atomic<double> lfoAt[TR_TRACKS][2];
 std::atomic<float> sTempo; std::atomic<int> sSync;
 std::atomic<int> sPattern, sQueued, sStep[TR_TRACKS], sArp[TR_TRACKS], sNote[TR_TRACKS], sHeard[TR_TRACKS];
 std::atomic<bool> sPlaying, sRec;
@@ -198,7 +216,7 @@ void Engine::boot() {
         std::fill(x.lock, x.lock + TR_LOCKS, -1.f);
         x.gate = false; x.gateLeft = 0; x.low = 0; x.wait = 0;
         std::fill(x.gates, x.gates + kLead, 0.f);
-        x.again = 0; x.held = -1; x.heldStep = -1; x.skip = -1; x.lfo = 0;
+        x.again = 0; x.held = -1; x.heldStep = -1; x.skip = -1; x.lfo[0] = x.lfo[1] = 0; x.turns[0] = x.turns[1] = 0;
         x.trim = x.chip = x.gain = x.sendD = x.sendR = x.drive = x.aux = x.cut = 0; x.panL = x.panR = 0.7f;
         x.lp = Svf(); x.hp = Svf();
         for (int q = 0; q < TR_PATTERNS; q++) {
@@ -689,7 +707,7 @@ void Engine::handle(const Cmd &c) {
                 if (c.b) lk_join(); else { lk_play(at); others = lk_shares_start(); }
                 pos = lk_beat(at) * 4; outTick = int64_t(std::ceil(pos * 6 - 1e-6));
             }
-            for (auto &x : t) { x.lfo = 0; x.again = 0; x.skip = -1; }
+            for (auto &x : t) { x.lfo[0] = x.lfo[1] = 0; x.turns[0] = x.turns[1] = 0; x.again = 0; x.skip = -1; }
             for (Arp &a : arp) { if (a.step) a.clear(); a.origin = 0; a.tick = 0; a.restart(); }
         } else {
             songIn = false; songNext = -1;
@@ -775,20 +793,30 @@ void Engine::voice(int k, float *l, float *r, float *dl, float *rv) {
     std::copy_backward(x.gates, x.gates + kLead - 1, x.gates + kLead);
     x.gates[0] = trig;
 
-    int di = std::max(0, std::min(TR_LFO_RATES - 1, int(p[TR_LFO_RATE] + 0.5f)));
-    x.lfo += perBlock() / tr_lfo_steps[di];
-    x.lfo -= std::floor(x.lfo);
-    float w = float(std::sin(2 * M_PI * x.lfo)) * p[TR_LFO_AMT];
-    int dest = int(p[TR_LFO_DEST] + 0.5f);
+    // les deux LFO s'ajoutent quand ils visent la même chose ; sur le niveau, ils se multiplient
+    float mod[TR_LFO_DESTS] = {}, swell = 1;
+    for (int i = 0; i < 2; i++) {
+        static const int at[2][4] = {{TR_LFO_RATE, TR_LFO_AMT, TR_LFO_DEST, TR_LFO_SHAPE}, {TR_LFO2_RATE, TR_LFO2_AMT, TR_LFO2_DEST, TR_LFO2_SHAPE}};
+        int di = std::max(0, std::min(TR_LFO_RATES - 1, int(std::lround(p[at[i][0]])) + TR_LFO_LONG));
+        x.lfo[i] += perBlock() / tr_lfo_steps[di];
+        if (double n = std::floor(x.lfo[i])) { x.lfo[i] -= n; x.turns[i] += int(n); }
+        lfoAt[k][i].store(x.turns[i] + x.lfo[i], std::memory_order_relaxed);
+        float amt = p[at[i][1]];
+        if (amt == 0) continue;
+        float w = tr_lfo(int(p[at[i][3]] + 0.5f), x.turns[i], x.lfo[i], k, i) * amt;
+        int dest = std::max(0, std::min(TR_LFO_DESTS - 1, int(p[at[i][2]] + 0.5f)));
+        if (dest == 5) swell *= 1 - 0.5f * amt + 0.5f * w;
+        else mod[dest] += dest == 3 ? w * std::fabs(amt) * 12 : dest == 4 ? w * 0.6f : dest == 6 ? w : w * 0.5f;
+    }
     auto val = [&](int i) { return x.lock[i] >= 0 ? x.lock[i] : p[i]; };
     auto unit = [](float v) { return std::max(0.f, std::min(1.f, v)); };
 
     int engine = int(p[TR_ENGINE] + 0.5f);
     plaits::Patch a;
-    a.note = x.note + p[TR_TUNE] + kTuning + (dest == 3 ? w * std::fabs(p[TR_LFO_AMT]) * 12 : 0);
-    a.harmonics = unit(val(TR_HARM) + (dest == 2 ? w * 0.5f : 0));
-    a.timbre = unit(val(TR_TIMBRE) + (dest == 0 ? w * 0.5f : 0));
-    a.morph = unit(val(TR_MORPH) + (dest == 1 ? w * 0.5f : 0));
+    a.note = x.note + p[TR_TUNE] + kTuning + mod[3];
+    a.harmonics = unit(val(TR_HARM) + mod[2]);
+    a.timbre = unit(val(TR_TIMBRE) + mod[0]);
+    a.morph = unit(val(TR_MORPH) + mod[1]);
     a.frequency_modulation_amount = p[TR_FM_AMT];
     a.timbre_modulation_amount = p[TR_TIMBRE_AMT];
     a.morph_modulation_amount = p[TR_MORPH_AMT];
@@ -814,10 +842,10 @@ void Engine::voice(int k, float *l, float *r, float *dl, float *rv) {
     x.voice.Render(a, m, f, B);
 
     float lv = p[TR_LEVEL], wantGain = quiet(k) ? 0 : lv * lv * 1.6f * gain;
-    if (dest == 5) wantGain *= 1 - 0.5f * p[TR_LFO_AMT] + 0.5f * w;
-    float pan = std::max(-1.f, std::min(1.f, p[TR_PAN] + (dest == 6 ? w : 0)));
+    wantGain *= swell;
+    float pan = std::max(-1.f, std::min(1.f, p[TR_PAN] + mod[6]));
     float wl = std::cos((pan + 1) * float(M_PI) / 4), wr = std::sin((pan + 1) * float(M_PI) / 4);
-    x.cut += (std::max(-1.f, std::min(1.f, p[TR_FILTER] + (dest == 4 ? w * 0.6f : 0))) - x.cut) * 0.05f;
+    x.cut += (std::max(-1.f, std::min(1.f, p[TR_FILTER] + mod[4])) - x.cut) * 0.05f;
     x.lp.set(21000.f * std::pow(2.f, std::min(0.f, x.cut + 0.02f) * 9));
     x.hp.set(18.f * std::pow(2.f, std::max(0.f, x.cut - 0.02f) * 9));
     float dg0 = x.gain, s0 = x.sendD, s1 = x.sendR, l0 = x.panL, r0 = x.panR;
@@ -1014,7 +1042,7 @@ tr_state_t tr_state(void) {
     tr_state_t s;
     s.song = sSong; s.turn = sTurn; s.songNext = sSongNext; s.songFrom = sSongFrom;
     s.playing = sPlaying; s.rec = sRec; s.pattern = sPattern; s.queued = sQueued; s.pos = sPos; s.duck = sDuck; s.tempo = sTempo; s.sync = sSync;
-    for (int k = 0; k < TR_TRACKS; k++) { s.step[k] = sStep[k]; s.hits[k] = hits[k]; s.arp[k] = sArp[k]; s.note[k] = sNote[k]; s.heard[k] = sHeard[k]; }
+    for (int k = 0; k < TR_TRACKS; k++) { s.step[k] = sStep[k]; s.hits[k] = hits[k]; s.arp[k] = sArp[k]; s.note[k] = sNote[k]; s.heard[k] = sHeard[k]; for (int i = 0; i < 2; i++) s.lfo[2 * k + i] = lfoAt[k][i].load(std::memory_order_relaxed); }
     return s;
 }
 void tr_peaks(float *o) { for (int i = 0; i < 10; i++) o[i] = peaks[i].exchange(0); }

@@ -15,15 +15,16 @@ Au premier lancement, Espace fait jouer un projet de départ.
 ## Ce qu'elle fait
 
 - **Huit voix Plaits**, compilées depuis le code d'origine d'Emilie Gillet : analogique, FM 6 opérateurs, tables d'ondes, accords, parole, cordes, percussions… HARMONICS, TIMBRE, MORPH, comme sur le module.
-- **296 presets**, rangés en onze familles, des kicks aux textures. La touche SONS ouvre le catalogue sur l'écran ; un clic charge et fait entendre.
-- **Des motifs prêts à jouer** : 61 ensembles pour les huit pistes, du dub au gabber, et 264 parties pour la piste choisie (kicks, basses, arpèges, accords, voix, rythmes euclidiens…). La touche MOTIFS les ouvre. Chacun arrive avec les sons de son style ; un bouton permet de ne prendre que les notes.
+- **362 presets**, rangés en onze familles, des kicks aux textures. La touche SONS ouvre le catalogue sur l'écran ; un clic charge et fait entendre.
+- **Des motifs prêts à jouer** : 78 ensembles pour les huit pistes, du dub au gabber, avec de l'industriel, du dark ambient et du glitch, et 321 parties pour la piste choisie (kicks, basses, arpèges, accords, voix, rythmes euclidiens…). La touche MOTIFS les ouvre. Chacun arrive avec les sons de son style ; un bouton permet de ne prendre que les notes.
 - **La voix** : l'oscillateur VOIX dit 92 mots anglais (couleurs, chiffres, lettres, alphabet radio, vocabulaire de synthé) et des voyelles. Chaque pas peut dire le sien, et l'affiche : clic droit sur le pas, HARMONICS choisit la banque, MORPH le mot. 31 motifs parlés sont fournis.
 - **Les tiens** : GARDER CE SON, GARDER LE MOTIF (huit pistes, avec sons, arpégiateurs, gamme et tempo) ou GARDER LA PISTE (une seule, avec son son et son arpégiateur), dans les catalogues ou au clic droit. Ils restent d'un projet à l'autre, dans `~/Library/Application Support/Tresse`.
 - **Un séquenceur** de 16 motifs, 1 à 64 pas par piste, chaque piste à sa longueur. Par pas : note, force, durée, chance, répétitions, liaison, et des réglages verrouillés.
 - **La gamme commune** : une tonique et l'un des 18 modes, de MINEUR à HIRAJOSHI, pour toutes les pistes mélodiques. Pas, arpèges, clavier et MIDI jouent la note la plus proche dans la gamme ; les percussions n'y vont jamais, et chaque piste peut rester libre. Les pas ne sont pas réécrits : gamme arrêtée, ils retrouvent leurs notes. D'APRÈS MES PAS devine la gamme des motifs déjà posés.
 - **Le morceau** : des parties posées dans l'ordre, chacune avec son motif, son nombre de tours et ses pistes muettes. PLAY les joue à la suite, une fois ou en boucle. Cliquer une partie y va à la mesure suivante ; PRISE DU MORCEAU l'enregistre du début à la fin. Jusqu'à 64 parties, gardées dans le projet.
 - **L'écran** : une tresse à huit brins. Chaque brin vibre avec le son de sa piste, chaque perle est un pas.
-- **Les effets** : filtre et saturation par piste, écho calé sur le tempo, réverbération (celle de Rings), LFO, et la POMPE, où la piste 1 creuse les autres.
+- **Les effets** : filtre et saturation par piste, écho calé sur le tempo, réverbération (celle de Rings), et la POMPE, où la piste 1 creuse les autres.
+- **Deux LFO par piste**, calés sur le tempo, de seize mesures à la triple croche : sinus, triangle, deux rampes, carré, hasard par paliers, hasard lisse. Chacun fait bouger TIMBRE, MORPH, HARMONICS, la hauteur, le filtre, le niveau ou le pan. La touche sous le mélange ouvre leur écran : on voit la courbe avancer, on la tire pour régler sa force, et sous VOIX elle traverse les voyelles. Le hasard est le même à chaque PLAY : une prise se refait à l'identique.
 - **FILL**, à tenir : les pas au hasard jouent tous, et les percussions remplissent les trous, de plus en plus vers la fin de la mesure ; la grosse caisse ne bouge pas. Chaque pas peut aussi être réservé au FILL, ou s'y taire : clic droit sur le pas, puis TOUJOURS. Une piste qui a ses propres pas de FILL joue ceux-là, et rien d'autre.
 - **Quatre effets à tenir** : ROULE prend les deux pas qui suivent et les répète en boucle, puis de plus en plus serré ; FILTRE coupe les aigus peu à peu ; ÉCHO y jette tout, sauf les grosses caisses ; BANDE ralentit jusqu'à l'arrêt. Lâchés, la musique reprend là où elle en serait. Ils s'entendent dans les prises, pistes séparées comprises.
 - **Un arpégiateur par piste**, repris d'[Arpège](https://github.com/obareau/arpege) : 22 façons d'égrener un accord tenu, ou l'un de ses 304 motifs transposé par la touche jouée. Du 1/4 au 1/32, triolets compris, sur 1 à 4 octaves, avec MAINTIEN. Une seule touche peut faire tout l'accord, les pas du séquenceur s'égrènent aussi, même sur une seule note, et REC écrit l'arpège dans les pas.
@@ -37,6 +38,8 @@ Au premier lancement, Espace fait jouer un projet de départ.
 - **Ableton Link** : tempo et début de mesure partagés avec les autres apps Link du réseau ; le départ et l'arrêt aussi, si l'on veut. Menu Horloge, ou en bas à droite de la façade.
 
 ![La façade](docs/facade.png)
+
+![Les deux LFO d'une piste](docs/lfo.png)
 
 ![Le catalogue des motifs](docs/motifs.png)
 
@@ -61,6 +64,7 @@ Au premier lancement, Espace fait jouer un projet de départ.
 | Clic droit sur une piste ou un motif | garder, semer, décaler, copier, coller, vider |
 | Majuscule-clic sur un motif | enchaîne jusqu'à lui |
 | ⌘B, ⌘G | parcourir les sons, garder celui de la piste |
+| ⇧⌘L | régler les deux LFO de la piste |
 | ⇧⌘B, ⇧⌘G | parcourir les motifs, garder celui en cours |
 | ⌘↓, ⌘↑ | le suivant, le précédent, dans le catalogue ouvert |
 | ⇧⌘K | la gamme commune ; Majuscule-clic sur GAMME : marche ou arrêt |
@@ -81,6 +85,7 @@ En REC pendant la lecture, tourner HARMONICS, TIMBRE, MORPH ou DECAY écrit le m
 - macOS demande l'accès au réseau local la première fois qu'on allume Link.
 - La gamme accorde les notes jouées, pas l'intérieur des oscillateurs ACCORD, CORDES et PUCE : leur accord garde ses intervalles.
 - Chaque piste joue une note à la fois ; les accords viennent des oscillateurs ACCORD, CORDES et PUCE.
+- Un LFO qui vise la hauteur glisse librement : la gamme commune ne le rattrape pas. Un contrôleur MIDI règle le premier LFO, pas le second.
 - Les sons appartiennent au projet, pas au motif : changer de motif garde les mêmes sons.
 
 ## Construire

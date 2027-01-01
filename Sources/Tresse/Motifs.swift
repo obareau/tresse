@@ -103,6 +103,12 @@ enum Motifs {
         hits("MARCHE LENTE", "X.......X......."),
         hits("CŒUR", "X.x............."),
         hits("CINQ TEMPS", "X...x...X.x.x......."),
+        hits("FONDERIE", "X...X..xX...X.xx"),
+        hits("PRESSE", "X.....X...X..... X.....X...X.X.2."),
+        hits("CORPS À CORPS", "X...X...X...X..x X...X...X...XxX."),
+        hits("UN COUP AU LOIN", "X............... ................ ..........o..... ................"),
+        hits("COUPURES", "X..2......x.3... X.x.......4..?.."),
+        hits("SAUT DE DISQUE", "X.xX.xX........."),
     ]
     private static let snares = [
         hits("DEUX ET QUATRE", "....X.......X..."), hits("FANTÔMES", "....X.o....oX.o."), hits("BREAK", "....X..o.o..X..o"), hits("DEMI-TEMPS", "........X......."),
@@ -119,6 +125,12 @@ enum Motifs {
         hits("EN FIN DE TOUR", "............X.XX"),
         hits("UN SEUL", "............X..."),
         hits("CINQ TEMPS", "........X.......X..."),
+        hits("PRESSE", "....X..x....X.2."),
+        hits("RIVETS", "..x...x...x.X2x."),
+        hits("SOUPAPE", "..............X. ......X.......X."),
+        hits("COUPURES", "....X...?.2..... ....X.4...?...3?"),
+        hits("ACCROC", "....X......3.... ....X.X?.......2"),
+        hits("AU FOND DU TUNNEL", "................ ........X......."),
     ]
     private static let hats = [
         hits("CONTRETEMPS", "..O...O...O...O."), hits("CROCHES", "x.o.x.o.x.o.x.o."), hits("DOUBLES", "XoxoXoxoXoxoXoxo"), hits("HOUSE", "o.Ooo.Ooo.Ooo.Oo"), hits("DISCO", "xoOoxoOoxoOoxoOo"),
@@ -135,6 +147,11 @@ enum Motifs {
         hits("SOUFFLE", "O.......O......."),
         hits("NEUF PAS", "x.xo.x.o."),
         hits("CINQ TEMPS", "x.o.x.o.x.o.x.o.x.O."),
+        hits("CHAÎNE DE MONTAGE", "X.xoX.xoX.xoX2xo"),
+        hits("ÉTINCELLES", "..?..2.?....?.3."),
+        hits("FRITURE", "?4?.2?.?3?..?2?4"),
+        hits("MOUCHES", "x?.x?2.?x.?4.?x."),
+        hits("COURANT D'AIR", "o............... ........o......."),
     ]
     private static let percs = [
         hits("CLAVE SON", "x..x..x...x.x..."), hits("CLAVE RUMBA", "x..x...x..x.x..."), hits("CLAVE BOSSA", "x..x..x...x..x.."), hits("CINQUILLO", "x.xx.xx.x.xx.xx."),
@@ -152,6 +169,14 @@ enum Motifs {
         hits("HUIT CONTRE CINQ", "x.xx."),
         hits("QUESTION", "x..x..x......... ................", [0, 7, 5]),
         hits("PLUIE DE CLICS", "?o?.?oo?.?o?o.??"),
+        hits("ENCLUME", "....X.....x.X...", [0, 0, 7]),
+        hits("CHAÎNE", "x..xx..x.xx.x..x", [0, 0, 5]),
+        hits("BARILS", "X..x..x.X..x..22", [0, 5, 3, 0, 7]),
+        hits("TUYAUX", "x.....x...x..... ..x.....x....x..", [0, 7, 3, 10]),
+        hits("GOUTTES LENTES", "?......?.....?.. ...?......?.....", [0, 7, 12, 3]),
+        hits("OSSEMENTS", "..x.....?..o?... ......x.....o.?.", [0, -5, 3]),
+        hits("ERREURS", "4..?.3..?2...4.?", [0, 12, 7, 3]),
+        hits("BITS", "x2.?x.3.?.x?.4.. x.?3.x.2?..x4.?.", [0, 12, 3, 7, -12]),
     ]
     private static let basses = [
         notes("OCTAVES", "A1! . A2 . A1! . A2 . A1! . A2 . G1! . G2 ."), notes("CONTRETEMPS", x(4, ". . A1! -")), notes("ROULANTE", x(4, ". A1 A1, A1")), notes("TENUE", "A1! " + x(15, "-")),
@@ -175,6 +200,13 @@ enum Motifs {
         notes("PULSATION", "A1! - . . A1, - . . A1 - . . A1, - . ."),
         notes("CINQ TEMPS", "A1! - - . C2 - . . E1! - . G1 - . A1 - . . E1 ."),
         notes("FA SOL LA MI", ["F1", "G1", "A1", "E1"].map { "\($0)! . . \($0) . . \($0) ." }.joined(separator: " ")),
+        notes("CORPS À CORPS", "A1! A1 A2, A1 A1! A1 A2, C2 A1! A1 A2, A1 G1! G1 G2, A1"),
+        notes("COURROIE", x(3, "A1! . A1 A1,") + " C2! . G1 G1,"),
+        notes("TURBINE", "A1! " + x(15, "-") + " F1! " + x(7, "-") + " E1! " + x(7, "-")),
+        notes("FOREUSE", "A1! - . A1 - . A1! - . . E1! - . G1~ - ."),
+        notes("ABYSSE", "A1! " + x(31, "-") + " F1! " + x(31, "-")),
+        notes("FAILLE", "A1! " + x(23, "-") + " E1~ " + x(7, "-")),
+        notes("COUPURES", "A1! . . A1* . . A2! . . G1? . A1* . C2? . ."),
     ]
     private static let arps = [
         notes("MONTÉE", x(4, "A3! C4 E4 A4")), notes("DESCENTE", x(4, "A4! E4 C4 A3")), notes("ALLER-RETOUR", x(2, "A3! C4 E4 A4 C5! A4 E4 C4")), notes("DEUX OCTAVES", x(2, "A3! C4 E4 A4 C5 E5 A5 E5")),
@@ -192,6 +224,10 @@ enum Motifs {
         notes("SEPT PAS", "A3! C4 E4 A4 G4 E4 C4"),
         notes("CINQ TEMPS", x(5, "A3! C4 E4 C4")),
         notes("FA SOL LA MI", x(2, "F3! A3 C4 A3") + " " + x(2, "G3! B3 D4 B3") + " " + x(2, "A3! C4 E4 C4") + " " + x(2, "E3! G3 B3 G3")),
+        notes("CIRCUIT OUVERT", "A3! . C5? A4* . E4? . A5! . . C4* . G4? E5 . ."),
+        notes("CODE-BARRES", "A4!* A4 . A4? E5* . A4 . C5? A4* . . G4! G4? . A4*"),
+        notes("PISTONS", x(2, "A2! A2, C3 A2 A2! E3 A2, D3")),
+        notes("SPIRALE LENTE", "A3! - - - . . . . E4 - - - . . . . C4! - - - . . . . B3 - - - . . . ."),
     ]
     private static let tunes = [
         notes("APPEL", "A4! - . C5 - . E5! - . . . D5 . . G4 ."), notes("RÉPONSE", ". . . . . . . . E5! - D5 C5 - A4 - ."), notes("LANCINANT", "E5! . . D5 . . C5 . . E5! . . D5 . B4 ."), notes("BERCEUSE", "E4! - - - G4 - A4 - C5! - B4 - G4 - - ."),
@@ -210,6 +246,16 @@ enum Motifs {
         notes("JAZZ", "E5! - . C5 D5 . A4 . . C5 . G4 A4 - . ."),
         notes("CINQ TEMPS", "A4! - - . C5 - . . E5 - D5 - . . C5 - B4 - . ."),
         notes("FA SOL LA MI", "A4! - - . C5 . A4 . B4! - - . D5 . B4 . C5! - - . E5 . C5 . B4! - - . G4 . E4 ."),
+        notes("SIRÈNE D'USINE", "A3! " + x(11, "-") + " . . . . E4! " + x(11, "-") + " . . . ."),
+        notes("SCIE", "A3! . . A3 . C4! . . A3 . . G3 . A3! . ."),
+        notes("GLAS", "A2! " + x(15, "-") + " . . . . . . . . . . . . . . . . F2 " + x(15, "-") + " " + x(16, ".")),
+        notes("PIANO HANTÉ", ". . . . A4, - - - . . . . . . C5, - - - - . . . . . B4, - - - . . . ."),
+        notes("SOUFFLES", "A2, " + x(23, "-") + " . . . . . . . ."),
+        notes("MACHINERIE", "A1 " + x(31, "-")),
+        notes("NÉON", "A3 - - - - - . . . . A3, - . . . ."),
+        notes("PAQUETS PERDUS", "A4* . . E5? . . C5* . . . A4? G4 . . E5* ."),
+        notes("SIGNAL", "A4, - - - . . . . . . A4, - . . . . E5, - - - - . . . . . . . . . . ."),
+        notes("VERRE PILÉ", ". . E5? . . . A5? . . C5? . . . . . E5?*"),
     ]
     private static let harmony = [
         notes("CONTRETEMPS", x(4, ". . A3:m7 .")), notes("DUB", ". . . A3!:m9 . . . . . . . . . . . ."), notes("DUB À DEUX", ". . A3!:m9 . . . . . . A3,:m9 . . . . . ."), notes("HOUSE", "A3!:m7 . . A3:m7 . . A3:m7 . . . G3!:sus4 . . G3:sus4 . ."),
@@ -227,6 +273,11 @@ enum Motifs {
         notes("SYNTHWAVE", "A3!:m - - - - - - - - - - - - - - . F3!:M - - - - - - . G3!:M - - - - - - ."),
         notes("CINQ TEMPS", "A3!:m7 - - . . . . . A3:m7 - . . D3!:69 - - . . . . ."),
         notes("FA SOL LA MI", ["F3!:M7", "G3!:69", "A3!:m7", "E3!:m7"].map { "\($0) - - - - . . ." }.joined(separator: " ")),
+        notes("USINE", "A3!:5 . . . . . A3:5 . . . G3!:5 . . . C4:5 ."),
+        notes("CATACOMBES", "A3!:m9 " + x(31, "-") + " F3!:M7 " + x(31, "-")),
+        notes("NUIT POLAIRE", "A3!:sus4 " + x(31, "-") + " E3!:m7 " + x(31, "-")),
+        notes("ACCORD BRISÉ", "A3!:m9 - - - - - . . F3!:M7 - - . E3*:m7 . . ."),
+        notes("BANDE FROISSÉE", "A3!:m9 " + x(13, "-") + " . . F3!:M9 " + x(9, "-") + " . . G3:69 - - -"),
     ]
     /// Des paroles : VOIX les dit, un autre oscillateur n'en garde que les notes.
     private static let spoken = [
@@ -261,20 +312,26 @@ enum Motifs {
         notes("MANTRA", "A2!=O - - - - - - - A2=U - - - - - - -"),
         notes("APPEL", "E3!=E - - . C3=O - . . A2=A - - - - - . ."),
         notes("HOQUET", "A3!=A . . C4=O . . A3=A . . E4!=I . . D4=O . C4=A ."),
+        notes("CONTREMAÎTRE", "A2!=machine . . . . . . . A2=operator . . . . . . ."),
+        notes("MATRICULE", "A2!=zero . A2=seven . A2!=three . . . A2!=x . A2=four . . . . ."),
+        notes("INCANTATION", "A2!=O " + x(15, "-") + " C3=U " + x(7, "-") + " B2=A " + x(7, "-")),
+        notes("SPECTRES", ". . . . A3,=A " + x(11, "-") + " . . . . E3,=O " + x(11, "-")),
+        notes("MESSAGE CORROMPU", "A2!=alpha . . . A2*=echo . . A2?=zulu . . A2*=delta . . A2?=x . ."),
+        notes("VOYELLES HACHÉES", "A2! - - . A2* . C3 - - . . A2? G2* . . ."),
     ]
     private static let evens = [(2, 5), (3, 7), (3, 8), (5, 8), (4, 9), (5, 9), (3, 10), (4, 11), (5, 12), (7, 12), (5, 13), (3, 16), (5, 16), (7, 16), (9, 16), (11, 16)].map { even($0, $1) }
 
     /// Le son qui va au style de chaque partie ; le premier cité sert à celles qui ne sont pas nommées.
     private static let voices: [String: String] = [
-        "KICKS": "CLUB: QUATRE TEMPS, ROULANT; 909: QUATRE ET RELANCE, DEUX TEMPS; HANGAR: TECHNO CASSÉ; ROND: BOOM BAP; POUSSIÈRE: HIP-HOP LENT; LONG 808: TRAP, DRILL; PROFOND: DEMI-TEMPS, MARCHE LENTE; SEC: ÉLECTRO, BREAK, DRUM AND BASS; BÉTON: DUBSTEP; CHAUD: TROIS-TROIS-DEUX, DISCO LOURD; SOURD: SUR LE TROIS, PRESQUE RIEN, CŒUR; GABBER: MARTEAU; CUIR: VALSE, AFRO, CINQ TEMPS; BOUM: FOOTWORK; DISTO LONGUE: PHONK, INDUSTRIEL; BOIS CREUX: BOSSA; POP: MOTORIK, ROCK",
-        "CAISSES": "CLAP: DEUX ET QUATRE, CONTRETEMPS, CLAP DOUBLE; GRENIER: FANTÔMES; CLAIRE: BREAK, FIN DE PHRASE; GRASSE: DEMI-TEMPS, ROCK; 808: TRAP ROULÉE, DRILL; RIM: TROIS-TROIS-DEUX, RIM DUB, AFRO, UN SUR TROIS; SÈCHE: ÉLECTRO, ROULEMENT; CLAP SEC: GARAGE, FOOTWORK; CASSÉE: DÉCALÉE; PEAU SEULE: MARCHE; PAPIER: AU HASARD, BALAIS; BÂTONS: SAMBA; HALL: EN FIN DE TOUR, UN SEUL; FEUTRÉE: CINQ TEMPS",
-        "HATS": "FERMÉ: CONTRETEMPS, CROCHES, HOUSE, OUVERT SUR QUATRE; FIN: DOUBLES, DUB, CINQ PAS; SOIE: DISCO; RIDE: NOIRES, JAZZ, CINQ TEMPS; VINYLE: BOOM BAP; 808 FERMÉ: TRAP, TRAP FOLLE, DRILL, PHONK; BRUIT COURT: GARAGE, BREAK; MÉTAL: ÉLECTRO, SEPT PAS; SHAKER: GALOP, AFRO; ACIDE: VAPEUR, MITRAILLE; SABLE: AU HASARD, NEUF PAS; BOÎTE: FOOTWORK; CYMBALE: SOUFFLE",
-        "PERCUS": "WOODBLOCK: CLAVE SON, CLAVE RUMBA, CLAVE BOSSA, BOIS EN DOUZE, CINQUILLO; AGOGO: CLOCHE EN DOUZE, AGOGO; CONGA: CONGAS, SYNCOPE; TOM GRAVE: TOMS QUI TOMBENT; GOUTTE: GOUTTES, UN SUR TROIS; CLOCHE À VACHE: CLOCHE À VACHE, CLOCHES PHONK; BONGO: RÉPONSE, QUESTION; TÔLE: CINQ PAS, HUIT CONTRE CINQ; VERRE: SEPT PAS; BOUTEILLE: ONZE PAS; TABLA: TABLA; LATINE: SHEKERE; DJEMBÉ: TOMS AFRO; CLIC: TÉLÉGRAPHE, TIC TAC, PLUIE DE CLICS; KETTLE: GAMELAN",
-        "BASSES": "RONDE: HOUSE PROFONDE, CONTRETEMPS, CROCHES, LA FA DO SOL; FUNK: OCTAVES, FUNK; FM SÈCHE: ROULANTE, PULSATION; SUB: TENUE, DUB, REGGAE; ACIDE: ACIDE 1, SEPT PAS; ACIDE CARRÉE: ACIDE 2; CAOUTCHOUC: ACIDE 3; FRANCHE: GARAGE; FM GRONDANTE: TECHNO; 808 CHANTANTE: LONGUE 808, DRILL, PHONK, FOOTWORK; REESE: DRUM AND BASS; CONTREBASSE: PROMENADE, BOSSA; SYNTHÉ DX: LA SOL FA MI, SYNTHWAVE; ÉLECTRIQUE: AFRO, CINQ TEMPS; MOOGUE: MOTORIK, FA SOL LA MI; TB FM: ITALO; RÂPE: INDUSTRIELLE",
-        "ARPÈGES": "SÉQUENCE: MONTÉE, SÉQUENCE, MINEUR SEPT; PINCÉ: DESCENTE, ALLER-RETOUR, DEUX OCTAVES; CARRÉ DOUX: EN CROCHES, PÉDALE; LASER: TROIS CONTRE QUATRE, SEPT PAS; ANALOGUE 6: SUSPENDU, LA SOL FA MI; CRISTAL: CASCADE, ÉTOILES; TRANSE: TRANSE; 8 BITS: TREMBLÉ, LA FA DO SOL; FM PURE: AU HASARD; ANALOGUE 4: ITALO, FA SOL LA MI; LUTH: KORA; REBOND: MINIMAL; HARPE: HARPE; BOÎTE À MUSIQUE: BALLET; MARIMBA: CINQ TEMPS",
-        "MÉLODIES": "CARRÉ DOUX: APPEL, RÉPONSE, SAUTS; CS 80: LANCINANT, LENTE, LA FA DO SOL, HYMNE; BOÎTE À MUSIQUE: BERCEUSE; SCIE: GLISSADE; GLOCKEN: TROIS NOTES, DRILL; CRISTAL: PLUIE FINE, AU LOIN; THÉRÉMINE: SIRÈNE; MARIMBA: CINQ PAS, BALAFON; KOTO: SEPT PAS; VIBRAPHONE: BLUES, JAZZ, CINQ TEMPS; 8 BITS: MACHINE À ÉCRIRE; AGOGO: PHONK; FLÛTE: FLÛTE; KALIMBA: KALIMBA; CUIVRE: CUIVRES; CHROME: FA SOL LA MI",
-        "VOIX": "SPEAKER: COMPTE, VALSE, SYNTHÉTISEUR, CINQ TEMPS; HAUT-PARLEUR: COMPTE À REBOURS, FEUX; SPEAKERINE: UN DEUX, COULEURS, A B C; TÉLÉPHONE: TÉLÉPHONE; SOURIS: ALPHABET, MÉLODIE DE LETTRES; PRESSÉ: V C A, AU HASARD, MODULAIRE, BÉGAIEMENT; BAVARD: RADIO; DUB PARLÉ: TANGO, SIRÈNE PARLÉE; TALKIE-WALKIE: WHISKEY; OGRE: MACHINE; ORDINATEUR: ÉLECTRONIQUE, TIC TAC; RADIO LOINTAINE: FRÉQUENCE; VOYELLES: VOYELLES; SAM: YAOURT; SCAT: SCAT; TÉNOR: CHŒUR, APPEL; MOINES: MANTRA; HOQUET: HOQUET",
-        "ACCORDS": "HOUSE: CONTRETEMPS, HOUSE, PIANO HOUSE; DUB MINEUR: DUB; DUB NEUF: DUB À DEUX; STAB RAVE: RAVE, TROIS-TROIS-DEUX; CORDES LONGUES: TENU, DEUX ACCORDS, LA FA DO SOL, SYNTHWAVE; SKA: REGGAE, SKANK; DEEP: POULS, AFRO; SOLINA: LA SOL FA MI; JAZZ: BOSSA, JAZZ, CINQ TEMPS; CORDES COURTES: TRANSE, NOIRES; GARAGE: GARAGE; DUB PROFOND: SOUPIRS; MAJ7 DOUX: FA SOL LA MI",
+        "KICKS": "CLUB: QUATRE TEMPS, ROULANT; 909: QUATRE ET RELANCE, DEUX TEMPS; HANGAR: TECHNO CASSÉ; ROND: BOOM BAP; POUSSIÈRE: HIP-HOP LENT; LONG 808: TRAP, DRILL; PROFOND: DEMI-TEMPS, MARCHE LENTE; SEC: ÉLECTRO, BREAK, DRUM AND BASS; BÉTON: DUBSTEP; CHAUD: TROIS-TROIS-DEUX, DISCO LOURD; SOURD: SUR LE TROIS, PRESQUE RIEN, CŒUR; GABBER: MARTEAU; CUIR: VALSE, AFRO, CINQ TEMPS; BOUM: FOOTWORK; DISTO LONGUE: PHONK, INDUSTRIEL; BOIS CREUX: BOSSA; POP: MOTORIK, ROCK; PILON: FONDERIE; PRESSE: PRESSE; MARTEAU-PIQUEUR: CORPS À CORPS; SOUTERRAIN: UN COUP AU LOIN; COUP NUMÉRIQUE: COUPURES, SAUT DE DISQUE",
+        "CAISSES": "CLAP: DEUX ET QUATRE, CONTRETEMPS, CLAP DOUBLE; GRENIER: FANTÔMES; CLAIRE: BREAK, FIN DE PHRASE; GRASSE: DEMI-TEMPS, ROCK; 808: TRAP ROULÉE, DRILL; RIM: TROIS-TROIS-DEUX, RIM DUB, AFRO, UN SUR TROIS; SÈCHE: ÉLECTRO, ROULEMENT; CLAP SEC: GARAGE, FOOTWORK; CASSÉE: DÉCALÉE; PEAU SEULE: MARCHE; PAPIER: AU HASARD, BALAIS; BÂTONS: SAMBA; HALL: EN FIN DE TOUR, UN SEUL; FEUTRÉE: CINQ TEMPS; PLAQUE: PRESSE; RIVET: RIVETS; JET DE VAPEUR: SOUPAPE; BÉGAYÉE: COUPURES; DISQUE SAUTÉ: ACCROC; HALL: AU FOND DU TUNNEL",
+        "HATS": "FERMÉ: CONTRETEMPS, CROCHES, HOUSE, OUVERT SUR QUATRE; FIN: DOUBLES, DUB, CINQ PAS; SOIE: DISCO; RIDE: NOIRES, JAZZ, CINQ TEMPS; VINYLE: BOOM BAP; 808 FERMÉ: TRAP, TRAP FOLLE, DRILL, PHONK; BRUIT COURT: GARAGE, BREAK; MÉTAL: ÉLECTRO, SEPT PAS; SHAKER: GALOP, AFRO; ACIDE: VAPEUR, MITRAILLE; SABLE: AU HASARD, NEUF PAS; BOÎTE: FOOTWORK; CYMBALE: SOUFFLE; LIME: CHAÎNE DE MONTAGE; ÉTINCELLE: ÉTINCELLES; FRITURE: FRITURE; MOUCHE: MOUCHES; COURANT D'AIR: COURANT D'AIR",
+        "PERCUS": "WOODBLOCK: CLAVE SON, CLAVE RUMBA, CLAVE BOSSA, BOIS EN DOUZE, CINQUILLO; AGOGO: CLOCHE EN DOUZE, AGOGO; CONGA: CONGAS, SYNCOPE; TOM GRAVE: TOMS QUI TOMBENT; GOUTTE: GOUTTES, UN SUR TROIS; CLOCHE À VACHE: CLOCHE À VACHE, CLOCHES PHONK; BONGO: RÉPONSE, QUESTION; TÔLE: CINQ PAS, HUIT CONTRE CINQ; VERRE: SEPT PAS; BOUTEILLE: ONZE PAS; TABLA: TABLA; LATINE: SHEKERE; DJEMBÉ: TOMS AFRO; CLIC: TÉLÉGRAPHE, TIC TAC, PLUIE DE CLICS; KETTLE: GAMELAN; ENCLUME: ENCLUME; CHAÎNE: CHAÎNE; BARIL: BARILS; TUYAU FRAPPÉ: TUYAUX; GOUTTE DE CAVE: GOUTTES LENTES; OS: OSSEMENTS; ERREUR: ERREURS; BIT CASSÉ: BITS",
+        "BASSES": "RONDE: HOUSE PROFONDE, CONTRETEMPS, CROCHES, LA FA DO SOL; FUNK: OCTAVES, FUNK; FM SÈCHE: ROULANTE, PULSATION; SUB: TENUE, DUB, REGGAE; ACIDE: ACIDE 1, SEPT PAS; ACIDE CARRÉE: ACIDE 2; CAOUTCHOUC: ACIDE 3; FRANCHE: GARAGE; FM GRONDANTE: TECHNO; 808 CHANTANTE: LONGUE 808, DRILL, PHONK, FOOTWORK; REESE: DRUM AND BASS; CONTREBASSE: PROMENADE, BOSSA; SYNTHÉ DX: LA SOL FA MI, SYNTHWAVE; ÉLECTRIQUE: AFRO, CINQ TEMPS; MOOGUE: MOTORIK, FA SOL LA MI; TB FM: ITALO; RÂPE: INDUSTRIELLE; PISTON: CORPS À CORPS; COURROIE: COURROIE; TURBINE: TURBINE; FOREUSE: FOREUSE; ABYSSE: ABYSSE; PLAQUE TECTONIQUE: FAILLE; BASSE CASSÉE: COUPURES",
+        "ARPÈGES": "SÉQUENCE: MONTÉE, SÉQUENCE, MINEUR SEPT; PINCÉ: DESCENTE, ALLER-RETOUR, DEUX OCTAVES; CARRÉ DOUX: EN CROCHES, PÉDALE; LASER: TROIS CONTRE QUATRE, SEPT PAS; ANALOGUE 6: SUSPENDU, LA SOL FA MI; CRISTAL: CASCADE, ÉTOILES; TRANSE: TRANSE; 8 BITS: TREMBLÉ, LA FA DO SOL; FM PURE: AU HASARD; ANALOGUE 4: ITALO, FA SOL LA MI; LUTH: KORA; REBOND: MINIMAL; HARPE: HARPE; BOÎTE À MUSIQUE: BALLET; MARIMBA: CINQ TEMPS; CIRCUIT OUVERT: CIRCUIT OUVERT; CODE-BARRES: CODE-BARRES; PISTON: PISTONS; CLOCHE FÊLÉE: SPIRALE LENTE",
+        "MÉLODIES": "CARRÉ DOUX: APPEL, RÉPONSE, SAUTS; CS 80: LANCINANT, LENTE, LA FA DO SOL, HYMNE; BOÎTE À MUSIQUE: BERCEUSE; SCIE: GLISSADE; GLOCKEN: TROIS NOTES, DRILL; CRISTAL: PLUIE FINE, AU LOIN; THÉRÉMINE: SIRÈNE; MARIMBA: CINQ PAS, BALAFON; KOTO: SEPT PAS; VIBRAPHONE: BLUES, JAZZ, CINQ TEMPS; 8 BITS: MACHINE À ÉCRIRE; AGOGO: PHONK; FLÛTE: FLÛTE; KALIMBA: KALIMBA; CUIVRE: CUIVRES; CHROME: FA SOL LA MI; SIRÈNE D'USINE: SIRÈNE D'USINE; SCIE CIRCULAIRE: SCIE; CLOCHE NOYÉE: GLAS; PIANO HANTÉ: PIANO HANTÉ; SOUFFLE PROFOND: SOUFFLES; MACHINERIE: MACHINERIE; NÉON MOURANT: NÉON; DONNÉES PERDUES: PAQUETS PERDUS; SIGNAL PERDU: SIGNAL; VERRE BRISÉ: VERRE PILÉ",
+        "VOIX": "SPEAKER: COMPTE, VALSE, SYNTHÉTISEUR, CINQ TEMPS; HAUT-PARLEUR: COMPTE À REBOURS, FEUX; SPEAKERINE: UN DEUX, COULEURS, A B C; TÉLÉPHONE: TÉLÉPHONE; SOURIS: ALPHABET, MÉLODIE DE LETTRES; PRESSÉ: V C A, AU HASARD, MODULAIRE, BÉGAIEMENT; BAVARD: RADIO; DUB PARLÉ: TANGO, SIRÈNE PARLÉE; TALKIE-WALKIE: WHISKEY; OGRE: MACHINE; ORDINATEUR: ÉLECTRONIQUE, TIC TAC; RADIO LOINTAINE: FRÉQUENCE; VOYELLES: VOYELLES; SAM: YAOURT; SCAT: SCAT; TÉNOR: CHŒUR, APPEL; MOINES: MANTRA; HOQUET: HOQUET; CONTREMAÎTRE: CONTREMAÎTRE, MATRICULE; INCANTATION: INCANTATION; SPECTRES: SPECTRES; MESSAGE CORROMPU: MESSAGE CORROMPU; VOYELLES HACHÉES: VOYELLES HACHÉES",
+        "ACCORDS": "HOUSE: CONTRETEMPS, HOUSE, PIANO HOUSE; DUB MINEUR: DUB; DUB NEUF: DUB À DEUX; STAB RAVE: RAVE, TROIS-TROIS-DEUX; CORDES LONGUES: TENU, DEUX ACCORDS, LA FA DO SOL, SYNTHWAVE; SKA: REGGAE, SKANK; DEEP: POULS, AFRO; SOLINA: LA SOL FA MI; JAZZ: BOSSA, JAZZ, CINQ TEMPS; CORDES COURTES: TRANSE, NOIRES; GARAGE: GARAGE; DUB PROFOND: SOUPIRS; MAJ7 DOUX: FA SOL LA MI; STAB D'USINE: USINE; CATACOMBES: CATACOMBES; CRYPTE: NUIT POLAIRE; ACCORD BRISÉ: ACCORD BRISÉ; BANDE FROISSÉE: BANDE FROISSÉE",
     ]
     /// Où chercher un son cité sans sa famille, selon la piste ou l'étagère.
     private static let cupboards: [[String]] = [["KICKS"], ["CAISSES"], ["HATS"], ["PERCUS"], ["BASSES"], ["LEADS", "CLOCHES", "PERCUS"], ["ACCORDS", "NAPPES"], ["VOIX", "TEXTURES", "CLOCHES", "LEADS", "NAPPES"]]
@@ -446,6 +503,40 @@ enum Motifs {
             "QUATRE TEMPS | RIM DUB | DUB | . | DUB | . | DUB | VOIX/RADIO"),
         set("MONASTÈRE", 66, 0, "CAVE | HALL | LONG | TUBULAIRE | SOUS-MARIN | CRISTAL | CORDES GRAVES | MOINES",
             "CŒUR | EN FIN DE TOUR | SOUFFLE | . | TENUE | . | DEUX ACCORDS | VOIX/MANTRA"),
+        set("FONDERIE", 118, 0, "PILON | PLAQUE | LIME | ENCLUME | COURROIE | CIRCUIT OUVERT | STAB D'USINE | MACHINERIE",
+            "FONDERIE | PRESSE | CHAÎNE DE MONTAGE | ENCLUME | COURROIE | . | USINE | MACHINERIE"),
+        set("CORPS À CORPS", 126, 0, "PRESSE | CLAP SALE | LIME | CHAÎNE | PISTON | SÉQUENCE | STAB SOMBRE | CONTREMAÎTRE",
+            "CORPS À CORPS | DEUX ET QUATRE | CONTRETEMPS | CHAÎNE | CORPS À CORPS | . | . | VOIX/CONTREMAÎTRE"),
+        set("TÔLERIE", 98, 0.1, "PRESSE | TÔLE FROISSÉE | ACIDE | BARIL | FOREUSE | RÉSO | STAB D'USINE | SCIE CIRCULAIRE",
+            "PRESSE | DEMI-TEMPS | SEPT PAS | BARILS | FOREUSE | . | USINE | SCIE"),
+        set("HAUT FOURNEAU", 88, 0, "PILON | JET DE VAPEUR | ÉTINCELLE | TUYAU FRAPPÉ | TURBINE | CLOCHE FÊLÉE | NAPPE TOXIQUE | SIRÈNE D'USINE",
+            "DEMI-TEMPS | SOUPAPE | ÉTINCELLES | TUYAUX | TURBINE | . | . | SIRÈNE D'USINE"),
+        set("TROIS-HUIT", 140, 0, "MARTEAU-PIQUEUR | RIVET | LIME | ENCLUME | TRANSFORMATEUR | PISTON | STAB D'USINE | ARC ÉLECTRIQUE",
+            "INDUSTRIEL | RIVETS | CHAÎNE DE MONTAGE | CINQ PAS | INDUSTRIELLE | PISTONS | . | NÉON"),
+        set("POINTEUSE", 112, 0, "BÉTON | PLAQUE | MÉTAL | CLIC | PISTON | CODE-BARRES | STAB SOMBRE | CONTREMAÎTRE",
+            "QUATRE TEMPS | DÉCALÉE | DOUBLES | TIC TAC | COURROIE | . | USINE | VOIX/MATRICULE"),
+        set("CATACOMBES", 60, 0, "SOUTERRAIN | HALL | COURANT D'AIR | GOUTTE DE CAVE | ABYSSE | CLOCHE FÊLÉE | CATACOMBES | INCANTATION",
+            "UN COUP AU LOIN | . | COURANT D'AIR | GOUTTES LENTES | ABYSSE | . | CATACOMBES | VOIX/INCANTATION", 0.88),
+        set("NUIT POLAIRE", 54, 0, "SOUTERRAIN | FEUTRÉE | COURANT D'AIR | TRIANGLE | ABYSSE | CLOCHE FÊLÉE | NUIT POLAIRE | SPECTRES",
+            ". | . | SOUFFLE | . | FAILLE | SPIRALE LENTE | NUIT POLAIRE | VOIX/SPECTRES"),
+        set("STATION VIDE", 70, 0, "CAVE | JET DE VAPEUR | FRITURE | TUYAU FRAPPÉ | PLAQUE TECTONIQUE | CRISTAL | MATIÈRE NOIRE | SIGNAL PERDU",
+            "CŒUR | SOUPAPE | COURANT D'AIR | TUYAUX | ABYSSE | . | CATACOMBES | SIGNAL"),
+        set("RITUEL", 76, 0, "SOUTERRAIN | PEAU SEULE | SHAKER | OS | SOUS-MARIN | CLOCHE FÊLÉE | CRYPTE | INCANTATION",
+            "CŒUR | AU FOND DU TUNNEL | COURANT D'AIR | OSSEMENTS | TENUE | . | NUIT POLAIRE | VOIX/MANTRA"),
+        set("ÉGLISE ENGLOUTIE", 58, 0, "SOUTERRAIN | HALL | COURANT D'AIR | GOUTTE DE CAVE | SUB | PIANO HANTÉ | ORGUE NOYÉ | CLOCHE NOYÉE",
+            "UN COUP AU LOIN | . | . | GOUTTES LENTES | ABYSSE | MÉLODIES/PIANO HANTÉ | CATACOMBES | GLAS"),
+        set("ÉCLIPSE", 64, 0, "CAVE | HALL | GRÉSIL | VERRE | ABYSSE | PIANO HANTÉ | ÉCLIPSE | SOUFFLE PROFOND",
+            "UN COUP AU LOIN | AU FOND DU TUNNEL | ÉTINCELLES | . | FAILLE | SPIRALE LENTE | CATACOMBES | SOUFFLES"),
+        set("DISQUE RAYÉ", 108, 0.15, "COUP NUMÉRIQUE | DISQUE SAUTÉ | VINYLE | RAYURE | SUB | VERRE BRISÉ | BANDE FROISSÉE | DONNÉES PERDUES",
+            "SAUT DE DISQUE | ACCROC | FRITURE | BITS | DUB | . | BANDE FROISSÉE | PAQUETS PERDUS"),
+        set("MICROCOUPURES", 124, 0.1, "COUP NUMÉRIQUE | BÉGAYÉE | MOUCHE | ERREUR | BASSE CASSÉE | CODE-BARRES | GELÉS | VOYELLES HACHÉES",
+            "COUPURES | COUPURES | MOUCHES | ERREURS | COUPURES | . | DUB | VOIX/VOYELLES HACHÉES"),
+        set("ERREUR SYSTÈME", 142, 0, "MINIMAL | RIVET | FRITURE | BIT CASSÉ | BASSE CASSÉE | CIRCUIT OUVERT | ACCORD BRISÉ | MESSAGE CORROMPU",
+            "COUPURES | ACCROC | DOUBLES | ERREURS | COUPURES | CIRCUIT OUVERT | . | VOIX/MESSAGE CORROMPU"),
+        set("PAQUETS PERDUS", 92, 0.2, "MINIMAL | DISQUE SAUTÉ | MOUCHE | CLIC | SUB | CODE-BARRES | ACCORD BRISÉ | SIGNAL PERDU",
+            "SAUT DE DISQUE | UN SEUL | FRITURE | PLUIE DE CLICS | TENUE | CODE-BARRES | ACCORD BRISÉ | SIGNAL"),
+        set("GRILLE-PAIN", 134, 0, "PRESSE | BÉGAYÉE | ÉTINCELLE | BIT CASSÉ | TRANSFORMATEUR | TAMPON PLEIN | STAB SOMBRE | ARC ÉLECTRIQUE",
+            "FONDERIE | COUPURES | MOUCHES | BITS | TECHNO | CIRCUIT OUVERT | . | NÉON"),
     ]
     static let families: [Shelf] = [Shelf(name: "ENSEMBLES", motifs: sets)] + shelves.map { n, p in Shelf(name: n, motifs: p.map { x in Motif(name: x.name, parts: [x], kit: voice(n, x.name).map { [$0] }) }) }
     static var all: [Shelf] { families + [Shelf(name: "LES TIENS", motifs: mine)] }

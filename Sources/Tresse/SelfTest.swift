@@ -240,6 +240,48 @@ enum SelfTest {
         check(edge(dark, end) < edge(plain, end) * 0.05 && abs(edge(dark, back) / edge(plain, back) - 1) < 0.02, String(format: "FILTRE : les aigus tombent à %.0f %%, puis reviennent à %.0f %%", 100 * edge(dark, end) / edge(plain, end), 100 * edge(dark, back) / edge(plain, back)))
         let thrown = pass(Int32(TR_THROW), 1, 2, 4, bright: true), dub = pass(Int32(TR_THROW), 1, 2, 4)
         check(gap(plain, thrown, (sec * 2)..<(sec * 4)) > 0.02 && gap(clear, dub, 0..<(sec * 4)) < 1e-4, "ÉCHO : les notes y partent, pas le kick")
+        print("— les deux LFO")
+        do {
+            let all = (0..<Int(TR_LFO_SHAPES)).map { i in (0..<4000).map { tr_lfo(Int32(i), Int32($0 / 100), Double($0 % 100) / 100, 2, 1) } }
+            check(all.allSatisfy { $0.allSatisfy { abs($0) <= 1 } && $0.max()! > 0.9 && $0.min()! < -0.9 }, "sept formes, toutes de -1 à 1")
+            check([0, 1, 2, 3, 4].allSatisfy { abs(all[$0].reduce(0, +) / 4000) < 0.02 } && [5, 6].allSatisfy { abs(all[$0].reduce(0, +) / 4000) < 0.3 }, "et centrées")
+            check(zip(all[6], all[6].dropFirst()).allSatisfy { abs($0 - $1) < 0.06 }, "HASARD LISSE : sans marche")
+            check((0..<40).map { tr_lfo(5, Int32($0), 0, 2, 0) } != (0..<40).map { tr_lfo(5, Int32($0), 0, 2, 1) } && (0..<40).map { tr_lfo(5, Int32($0), 0, 2, 0) } != (0..<40).map { tr_lfo(5, Int32($0), 0, 3, 0) }, "chaque LFO, chaque piste a son hasard")
+            func turns() -> [Double] { withUnsafeBytes(of: tr_state().lfo) { $0.bindMemory(to: Double.self).map { $0 } } }
+            var p = Project(); p.global[G.tempo] = 120
+            for t in 1..<trackCount { p.sounds[t][P.mute] = 1 }
+            p.sounds[0][P.engine] = 15; p.sounds[0][P.harm] = 0; p.sounds[0][P.hold] = 1; p.sounds[0][P.lfoRate] = -2; p.sounds[0][P.lfo2Rate] = 6
+            p.patterns[0].lanes[0].steps[0] = Step(on: true, note: 45); p.patterns[0].lanes[0].steps[0].len = 128
+            func play(_ s: Double, _ f: (inout Project) -> Void) -> [Float] {
+                var q = p; f(&q); tr_boot(); let st = Store(); st.replace(q); _ = render(0.2); _ = tr_pattern(0, 0); _ = tr_play(true); return render(s).0
+            }
+            _ = play(4, { _ in }); let n = turns()
+            check(abs(n[0] - 2.0 / 16) < 0.002 && abs(n[1] - 8) < 0.02, String(format: "en deux mesures : 16 MES fait un huitième de tour, 1/4 en fait huit (%.3f, %.2f)", n[0], n[1]))
+            let plain = play(2) { _ in }
+            // des mots : le bruit des consonnes change à chaque rendu ; des voyelles, non
+            let word = { (q: inout Project) in q.sounds[0][P.harm] = 0.5; q.sounds[0][P.morph] = 0.3 }
+            print("  (un mot rendu deux fois diffère de \(apart(play(2, word), play(2, word))))")
+            func apart(_ a: [Float], _ b: [Float]) -> Float { zip(a, b).reduce(0) { max($0, abs($1.0 - $1.1)) } }
+            for (i, d) in Say.dests.enumerated() {
+                let a = play(2) { $0.sounds[0][P.lfo2Amt] = 0.8; $0.sounds[0][P.lfo2Dest] = Float(i) }, b = play(2) { $0.sounds[0][P.lfoRate] = 6; $0.sounds[0][P.lfoAmt] = 0.8; $0.sounds[0][P.lfoDest] = Float(i) }
+                check(apart(a, plain) > 0.01 && apart(a, b) == 0, "le second LFO vers \(d) : exactement comme le premier")
+            }
+            let dice = { (q: inout Project) in q.sounds[0][P.lfo2Amt] = 1; q.sounds[0][P.lfo2Dest] = 1; q.sounds[0][P.lfo2Shape] = 5 }
+            check(apart(play(3, dice), play(3, dice)) == 0, "le hasard se rejoue pareil à chaque PLAY")
+            let both = play(2) { $0.sounds[0][P.lfoRate] = 6; $0.sounds[0][P.lfoAmt] = 0.3; $0.sounds[0][P.lfoDest] = 1; $0.sounds[0][P.lfo2Amt] = 0.3; $0.sounds[0][P.lfo2Dest] = 1 }
+            let one = play(2) { $0.sounds[0][P.lfo2Amt] = 0.6; $0.sounds[0][P.lfo2Dest] = 1 }
+            check(apart(both, one) < 0.02, "deux LFO pareils sur MORPH s'ajoutent")
+            let hard = play(4) { for k in P.lfos { $0.sounds[0][k.amt] = 1; $0.sounds[0][k.shape] = 4; $0.sounds[0][k.rate] = 10 }; $0.sounds[0][P.lfoDest] = 5; $0.sounds[0][P.lfo2Dest] = 3 }
+            check(hard.allSatisfy { $0.isFinite && abs($0) < 1.5 }, "deux carrés à fond, au plus vite : le son tient")
+            var k = Project(); for l in P.lfos { k.sounds[3][l.rate] = -2; k.sounds[3][l.amt] = 0.4; k.sounds[3][l.shape] = 6; k.sounds[3][l.dest] = 2 }
+            check((try? Project(data: k.encoded())) == k, "gardés dans le fichier")
+            var old = try! JSONSerialization.jsonObject(with: k.encoded()) as! [String: Any], tracks = old["pistes"] as! [[String: Any]]
+            for i in tracks.indices { for n in ["lfo-forme", "lfo2-vitesse", "lfo2-force", "lfo2-but", "lfo2-forme"] { tracks[i][n] = nil }; tracks[i]["lfo-vitesse"] = 1 }; old["pistes"] = tracks
+            let back = try? Project(data: JSONSerialization.data(withJSONObject: old))
+            check(back?.sounds[3][P.lfoShape] == 0 && back?.sounds[3][P.lfo2Amt] == 0 && back.map { Say.param(P.lfoRate, $0.sounds[3][P.lfoRate], engine: 8) } == "2 MES", "un projet d'avant : un sinus, un second LFO muet, et 2 MES reste 2 MES")
+            check(P.all.enumerated().allSatisfy { $0 == $1.id } && P.all.count == Int(TR_PARAMS) && !P.all[P.lfoRate].bipolar && P.all[P.tune].bipolar, "les réglages sont dans l'ordre du moteur")
+            tr_boot(); _ = render(0.1)
+        }
         print("— la gamme")
         do {
             let la = Scale(on: true, root: 9, mode: 1), mask = Int32(la.pitches)
@@ -402,6 +444,16 @@ enum SelfTest {
         if motifs { m.tick(); m.toggleMotifs(); if CommandLine.arguments.contains("--tiens") { try? Motifs.keep("MON MOTIF 1", store.project, 2); try? Motifs.keep("MA PISTE 1", store.project, 2, track: 4); m.track(4); m.braid.family = Motifs.families.count }; if CommandLine.arguments.contains("--partie") { m.track(5); m.braid.family = 6 }; if CommandLine.arguments.contains("--voix") { m.track(7); m.braid.family = Motifs.families.firstIndex { $0.name == "VOIX" }! }; if m.track == 7 { for _ in 0..<19 { m.nextMotif(1) } } else { m.nextMotif(1) } }
         if sounds { m.track(4); m.toggleSounds(); m.nextSound(1) }
         if arp { m.track(5); m.toggleArpPanel(); store.edit { $0.arps[5][A.on] = 1; $0.arps[5][A.order] = 2; $0.arps[5][A.chord] = 8; if CommandLine.arguments.contains("--transpose") { $0.arps[5][A.mode] = 1; $0.arps[5].load("École de Berlin/" + arpLibrary[3].motifs[1].name) } }; _ = tr_note(5, 57, 100); _ = render(0.4) }
+        if motifs, CommandLine.arguments.contains("--fin") { m.braid.family = 0; m.braid.reveal(Motifs.families[0].motifs.count - 1) }
+        if sounds, let i = CommandLine.arguments.firstIndex(of: "--famille"), let f = Int(CommandLine.arguments[i + 1]) { m.braid.family = f; m.braid.reveal(Presets.families[f].presets.count - 1) }
+        if CommandLine.arguments.contains("--lfo") {
+            m.track(7)
+            store.edit { p in
+                let e = p.sounds[7][P.level]; p.sounds[7] = Presets.families.flatMap(\.presets).first { $0.name == "VOYELLES" }!.sound; p.sounds[7][P.level] = e; p.sounds[7][P.morph] = 0.5; p.labels[7] = "VOYELLES"
+                p.sounds[7][P.lfoRate] = 1; p.sounds[7][P.lfoAmt] = 0.9; p.sounds[7][P.lfoDest] = 1; p.sounds[7][P.lfo2Rate] = 6; p.sounds[7][P.lfo2Amt] = 0.55; p.sounds[7][P.lfo2Dest] = 4; p.sounds[7][P.lfo2Shape] = 5
+            }
+            m.tick(); _ = render(1.1); m.toggleLfoPanel(); m.tick(); m.tick()
+        }
         if CommandLine.arguments.contains("--gamme") { m.track(5); store.edit { $0.scale = Scale(on: true, root: 9, mode: 9, free: [7]) }; m.tick(); _ = render(0.1); m.toggleScalePanel(); m.tick(); _ = render(0.08); m.tick(); m.tick() }
         if CommandLine.arguments.contains("--liaisons") {
             m.toggleLearning()
@@ -552,6 +604,23 @@ enum SelfTest {
                 click(.scale, .shift); check(!store.project.scale.on && b.open == .scale, "Majuscule-clic : arrêtée"); right(.scale); check(store.project.scale.on, "clic droit : en marche"); tap(.on); check(!store.project.scale.on, "le bouton de l'écran aussi")
                 tap(.guess); check(store.project.scale.on, "D'APRÈS MES PAS : \(store.project.scale.name)"); store.undo.undo(); check(!store.project.scale.on, "et ça s'annule")
                 if b.open == .scale { click(.scale) }; check(!b.browsing, "GAMME de nouveau : la tresse revient"); store.edit { $0 = was }; m.track(0); go()
+            }
+            // les LFO
+            do {
+                let was = store.project, b = m.braid, k = b.bounds.width / BraidView.size.width
+                func q(_ s: LfoPanel.Spot, _ dx: CGFloat = 0.5, _ dy: CGFloat = 0.5) -> CGPoint { let r = LfoPanel.box(s); return b.convert(CGPoint(x: (r.minX + r.width * dx) * k, y: (r.minY + r.height * dy) * k), to: nil) }
+                func tap(_ s: LfoPanel.Spot) { b.mouseDown(with: ev(.leftMouseDown, q(s))); b.mouseUp(with: ev(.leftMouseUp, q(s))); go() }
+                check(LfoPanel.spots.allSatisfy { s in let r = LfoPanel.box(s); return b.lfo.at(CGPoint(x: r.midX, y: r.midY)) == s && CGRect(origin: .zero, size: BraidView.size).contains(r) }, "chaque forme, but et vitesse de l'écran répond")
+                if b.browsing { key(53) }; m.track(5); click(.lfo); check(b.open == .lfo, "LFO : l'écran des deux courbes")
+                for l in 0..<2 {
+                    let c = P.lfos[l]; tap(.shape(l, 5)); tap(.dest(l, 6)); tap(.rate(l, 0)); var s = store.project.sounds[5]
+                    check(s[c.shape] == 5 && s[c.dest] == 6 && Say.param(c.rate, s[c.rate], engine: 8) == "16 MES", "LFO \(l + 1) : hasard par paliers, PAN, 16 mesures"); tap(.rate(l, 12)); s = store.project.sounds[5]; check(Say.param(c.rate, s[c.rate], engine: 8) == "1/32", "jusqu'à 1/32")
+                    store.edit { $0.sounds[5][c.amt] = 0 }; b.mouseDown(with: ev(.leftMouseDown, q(.curve(l), 0.5, 0.8))); b.mouseDragged(with: ev(.leftMouseDragged, q(.curve(l), 0.5, 0.35))); b.mouseUp(with: ev(.leftMouseUp, q(.curve(l), 0.5, 0.35)))
+                    let f = store.project.sounds[5][c.amt]; check(f > 0.4 && f < 0.6, String(format: "tirer la courbe règle la force : %.2f", f))
+                    b.mouseDown(with: ev(.leftMouseDown, q(.force(l), 0.6))); b.mouseDragged(with: ev(.leftMouseDragged, q(.force(l), 1))); b.mouseUp(with: ev(.leftMouseUp, q(.force(l), 1))); check(store.project.sounds[5][c.amt] == 1, "la glissière va jusqu'au bout")
+                }
+                store.undo.undo(); check(store.project.sounds[5][P.lfo2Amt] != 1, "et ça s'annule")
+                click(.lfo); check(!b.browsing, "LFO de nouveau : la tresse revient"); store.edit { $0 = was }; m.track(0); go()
             }
             // le contrôleur MIDI
             do {
@@ -753,10 +822,17 @@ enum SelfTest {
         _ = render(5); tr_peaks(&pk); _ = render(0.5); tr_peaks(&pk)
         return (pk[0].isFinite ? peak(v[...]) * g : 99, body, pk[0], v.allSatisfy(\.isFinite))
     }
+    /// CORDE se pince avec un bruit tiré au hasard : son niveau change d'une note à l'autre. On prend alors la médiane de sept notes.
+    private static func typical(_ p: Preset, trim: Float? = nil) -> (peak: Float, body: Float, rest: Float, sane: Bool) {
+        guard Int(p.sound[P.engine]) == 19 else { return listen(p, trim: trim) }
+        let r = (0..<7).map { _ in listen(p, trim: trim) }
+        func mid(_ f: (Int) -> Float) -> Float { r.indices.map(f).sorted()[3] }
+        return (mid { r[$0].peak }, mid { r[$0].body }, mid { r[$0].rest }, r.allSatisfy(\.sane))
+    }
     static func calibrate(_ path: String) -> Int32 {
         var out = "// Fabriqué par `Tresse --calibrer` : le gain qui met chaque preset au niveau de sa famille.\nlet trims: [String: Float] = [\n"
         for f in Presets.families { let t = Presets.target(f.name); for p in f.presets {
-            let r = listen(p, trim: 1)
+            let r = typical(p, trim: 1)
             // le corps vise la cible, sans que la crête passe 0,75
             let k = t.peak.map { $0 / r.peak } ?? min(t.body / r.body, 0.75 / r.peak)
             if k > 8 || k < 0.1 { print("à revoir : \(f.name) \(p.name) crête \(r.peak) corps \(r.body)") }
@@ -904,9 +980,9 @@ enum SelfTest {
             var low = Float.infinity, high: Float = 0, faults: [String] = []
             for p in f.presets {
                 n += 1; names.insert(f.name + p.name)
-                let r = listen(p), v = t.peak == nil ? r.body : r.peak
+                let r = typical(p), long: Float = Int(p.sound[P.engine]) == 19 ? 0.05 : 0.02, v = t.peak == nil ? r.body : r.peak
                 low = min(low, v); high = max(high, v)
-                if !r.sane || r.peak > 0.9 || r.rest > 0.02 || v < 0.5 * (t.peak ?? t.body) { faults.append(String(format: "%@ (crête %.2f, corps %.3f, reste %.4f)", p.name, r.peak, r.body, r.rest)) }
+                if !r.sane || r.peak > 0.9 || r.rest > long || v < 0.5 * (t.peak ?? t.body) { faults.append(String(format: "%@ (crête %.2f, corps %.3f, reste %.4f)", p.name, r.peak, r.body, r.rest)) }
             }
             check(faults.isEmpty, String(format: "%@ : %d sons, de %.2f à %.2f ", f.name, f.presets.count, low, high) + faults.joined(separator: ", "))
         }

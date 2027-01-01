@@ -130,6 +130,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     @objc func arp() { machine.toggleArpPanel() }
     @objc func arpOn() { machine.toggleArp() }
     @objc func motifs() { machine.toggleMotifs() }
+    @objc func lfo() { machine.toggleLfoPanel() }
     @objc func scale() { machine.toggleScalePanel() }
     @objc func song() { machine.toggleSongPanel() }
     @objc func songTake() { machine.recordSong() }
@@ -235,7 +236,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                        item("Enregistrer une prise", #selector(take), "r"), item("Garder aussi chaque piste", #selector(split)), item("Étagère des prises", #selector(shelf), "R"), item("Ouvrir le dossier des prises", #selector(showTakes)), item("Choisir le dossier des prises…", #selector(chooseTakes))])
         sub("Édition", [item("Annuler", #selector(undoIt), "z"), item("Rétablir", #selector(redoIt), "Z")])
         let after = item("Suivant", #selector(soundAfter), String(UnicodeScalar(NSDownArrowFunctionKey)!)), before = item("Précédent", #selector(soundBefore), String(UnicodeScalar(NSUpArrowFunctionKey)!))
-        sub("Son", [item("Parcourir les sons", #selector(sounds), "b"), after, before, .separator(), item("Garder le son de la piste…", #selector(keepSound), "g")])
+        sub("Son", [item("Parcourir les sons", #selector(sounds), "b"), after, before, .separator(), item("Régler les deux LFO", #selector(lfo), "L"), .separator(), item("Garder le son de la piste…", #selector(keepSound), "g")])
         sub("Arpège", [item("Régler l'arpégiateur", #selector(arp), "E"), item("Marche, arrêt sur cette piste", #selector(arpOn), "e")])
         sub("Gamme", [item("Choisir la gamme commune", #selector(scale), "K")])
         sub("Morceau", [item("Composer le morceau", #selector(song), "M"), item("Enregistrer le morceau entier", #selector(songTake))])
