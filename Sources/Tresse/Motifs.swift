@@ -21,6 +21,8 @@ struct Part: Equatable {
 /// Un motif prêt à jouer : une partie pour la piste choisie, avec le son de son style, ou les huit avec leurs sons et leur tempo.
 struct Motif {
     var name: String, parts: [Part?], kit: [Preset]? = nil, tempo: Float = 120, swing: Float = 0
+    /// Un motif à toi revient aussi avec ses arpégiateurs et sa gamme.
+    var arps: [Arp]? = nil, scale: Scale? = nil
     var whole: Bool { parts.count > 1 }
 }
 struct Shelf { let name: String, motifs: [Motif] }
@@ -462,15 +464,15 @@ enum Motifs {
         mine = f.filter { $0.pathExtension == "tresse" }.compactMap { u in
             guard let p = try? Project(data: Data(contentsOf: u)) else { return nil }           // illisible : laissé où il est
             if u.pathComponents.contains(Self.single), let l = p.patterns[0].lanes.first { return Motif(name: u.deletingPathExtension().lastPathComponent, parts: [Part(lane: l, ours: false)],
-                                                                                                                              kit: p.sounds[0] == Project().sounds[0] ? nil : [Preset(name: p.labels[0], root: 48, sound: p.sounds[0])]) }   // avant la 0.3, le son n'y était pas
+                                                                                                                              kit: p.sounds[0] == Project().sounds[0] ? nil : [Preset(name: p.labels[0], root: 48, sound: p.sounds[0])], arps: [p.arps[0]]) }   // avant la 0.3, le son n'y était pas
             return Motif(name: u.deletingPathExtension().lastPathComponent, parts: p.patterns[0].lanes.map { Part(lane: $0, ours: false) },
-                         kit: (0..<trackCount).map { Preset(name: p.labels[$0], root: 48, sound: p.sounds[$0]) }, tempo: p.global[G.tempo], swing: p.global[G.swing])
+                         kit: (0..<trackCount).map { Preset(name: p.labels[$0], root: 48, sound: p.sounds[$0]) }, tempo: p.global[G.tempo], swing: p.global[G.swing], arps: p.arps, scale: p.scale)
         }
     }
     static func keep(_ name: String, _ p: Project, _ pattern: Int, track: Int? = nil) throws {
         var one = track == nil ? p : Project()
-        one.name = name; one.patterns = [Pattern](repeating: Pattern(), count: patternCount); one.patterns[0] = p.patterns[pattern]
-        if let t = track { one.patterns[0] = Pattern(); one.patterns[0].lanes[0] = p.patterns[pattern].lanes[t]; one.sounds[0] = p.sounds[t]; one.labels[0] = p.labels[t] }
+        one.name = name; one.song = Song(); one.patterns = [Pattern](repeating: Pattern(), count: patternCount); one.patterns[0] = p.patterns[pattern]
+        if let t = track { one.patterns[0] = Pattern(); one.patterns[0].lanes[0] = p.patterns[pattern].lanes[t]; one.sounds[0] = p.sounds[t]; one.labels[0] = p.labels[t]; one.arps[0] = p.arps[t] }
         // le même nom remplace, qu'il ait été un motif entier ou une piste seule
         let to = file(name, single: track != nil), other = file(name, single: track == nil)
         try FileManager.default.createDirectory(at: to.deletingLastPathComponent(), withIntermediateDirectories: true)

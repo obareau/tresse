@@ -688,8 +688,19 @@ enum SelfTest {
             _ = dialog(nil, ["Annuler"]) { m.keepMotif() }; check(Motifs.mine.isEmpty, "Annuler ne garde rien")
             _ = dialog(nil, ["Garder"]) { m.keepMotif() }; check(Motifs.mine.map(\.name) == ["MON MOTIF 1"] && Motifs.mine[0].whole, "garder le motif : MON MOTIF 1")
             m.track(4); let tune = lane(4, 4)
-            m.braid.family = 5; _ = dialog("", ["Garder"]) { m.braid.tap(CGRect(x: 630, y: 14, width: 0, height: 0)) }
+            m.braid.family = 5; _ = dialog("", ["Garder"]) { m.braid.tap(CGRect(x: 323, y: 14, width: 0, height: 0)) }
             check(Motifs.mine.map(\.name) == ["MON MOTIF 1", "MA PISTE 1"] && !Motifs.mine[1].whole && m.braid.family == Motifs.families.count, "le bouton GARDER LA PISTE : MA PISTE 1, et le catalogue montre LES TIENS")
+            do {        // un motif revient entier : arpégiateurs et gamme compris
+                store.edit { $0.arps[4][A.on] = 1; $0.arps[4][A.order] = 3; $0.arps[6][A.on] = 1; $0.scale = Scale(on: true, root: 1, mode: 14); $0.song = Song(parts: [SongPart()]) }
+                let full = store.project, q = Int(tr_state().pattern); m.braid.family = 5
+                _ = dialog("ENTIER", ["Garder"]) { m.braid.tap(CGRect(x: 630, y: 14, width: 0, height: 0)) }; check(Motifs.mine.contains { $0.name == "ENTIER" && $0.whole }, "GARDER LE MOTIF, depuis n'importe quel onglet")
+                store.edit { $0.arps = Project().arps; $0.scale = Scale(); $0.patterns[q] = Pattern(); $0.sounds[4][P.timbre] = 0.02 }
+                m.braid.withKit = true; m.loadMotif(Motifs.mine.first { $0.name == "ENTIER" }!)
+                check(store.project == full, "il revient à l'identique : notes, sons, arpégiateurs, gamme")
+                store.edit { $0.patterns[q].lanes[4].steps[3] = Step(on: true, note: 50) }
+                _ = dialog(nil, ["Garder", "Remplacer"]) { m.keepMotif() }; check(Motifs.mine.filter { $0.name.hasPrefix("ENTIER") }.count == 1 && Motifs.mine.first { $0.name == "ENTIER" }!.parts[4]!.lane.steps[3].note == 50, "le garder de nouveau propose son nom, et le met à jour")
+                store.edit { $0.arps = Project().arps; $0.scale = Scale(); $0.song = Song() }; try? Motifs.drop("ENTIER")
+            }
             Presets.load(); Motifs.load(); check(Presets.mine.count == 2 && Motifs.mine.count == 2, "tout se relit du disque")
             m.track(6); m.braid.tap(m.braid.cell(1)); check(lane(6, 4) == tune, "la piste gardée se pose sur une autre")
             for n in Motifs.mine.map(\.name) { try? Motifs.drop(n) }; for n in Presets.mine.map(\.name) { try? Presets.drop(n) }

@@ -492,9 +492,10 @@ final class Machine: NSView {
         let kit = braid.withKit ? m.kit : nil, q = pattern, t = track
         let roots = (0..<trackCount).map { i in m.whole ? kit?[i].root ?? home(i) : i == t ? kit?[0].root ?? home(i) : 0 }
         store.change("Motif") { p in
-            if let k = kit, !m.whole { p.sounds[t] = k[0].applied(to: p.sounds[t]); p.labels[t] = k[0].name }
+            if let k = kit, !m.whole { p.sounds[t] = k[0].applied(to: p.sounds[t]); p.labels[t] = k[0].name; if let a = m.arps { p.arps[t] = a[0] } }
             else if let k = kit {
                 for i in 0..<trackCount { p.sounds[i] = k[i].mixed(to: p.sounds[i]); p.labels[i] = k[i].name }
+                if let a = m.arps { p.arps = a }; if let s = m.scale { p.scale = s }
                 if tr_link_peers() == 0 { p.global[G.tempo] = G.all[G.tempo].clamp(m.tempo) }; p.global[G.swing] = G.all[G.swing].clamp(m.swing)
             }
             func lane(_ x: Part?, _ i: Int) -> Lane { x?.fitted(engine: Int(p.sounds[i][P.engine]), root: roots[i]) ?? Lane() }
@@ -521,11 +522,14 @@ final class Machine: NSView {
         let p = store.project.patterns[q]
         guard !(t.map { p.lanes[$0].isEmpty } ?? p.isEmpty) else { return tell(t == nil ? "Le motif \(q + 1) est vide : rien à garder" : "La piste \(t! + 1) est vide dans ce motif : rien à garder") }
         let taken = Set(Motifs.mine.map(\.name))
+        // un motif à toi, rechargé ou déjà gardé, se remplace sous son nom
+        let own = loaded.flatMap { l in l.family == Motifs.families.count && l.pattern == q && l.track == t && taken.contains(l.name) ? l.name : nil }
         guard let n = askName(t == nil ? "Garder le motif \(q + 1)" : "Garder les notes de la piste \(t! + 1)",
-                              t == nil ? "Il rejoindra LES TIENS, avec ses sons, leur mélange et son tempo." : "Elles rejoindront LES TIENS, et se poseront sur la piste de ton choix.",
-                              free(t == nil ? "MON MOTIF" : "MA PISTE", taken), taken) else { return }
+                              t == nil ? "Il rejoindra LES TIENS, avec ses sons, leur mélange, ses arpégiateurs, sa gamme et son tempo." : "Elles rejoindront LES TIENS, et se poseront sur la piste de ton choix.",
+                              own ?? free(t == nil ? "MON MOTIF" : "MA PISTE", taken), taken) else { return }
         do {
             try Motifs.keep(n, store.project, q, track: t)
+            loaded = (Motifs.families.count, n, q, t, t.map { [p.lanes[$0]] } ?? p.lanes)
             if braid.open == .motifs { braid.family = Motifs.families.count }
             tell("Gardé dans MOTIFS, LES TIENS : \(n)")
         } catch { NSAlert(error: error).runModal() }

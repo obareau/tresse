@@ -132,7 +132,7 @@ final class BraidView: NSView {
             return
         }
         if browsing {
-            if keepBox.contains(q) { open != .motifs ? keep?() : wholeShelf ? keepMotif?() : keepPart?() } else if open == .motifs, mineOpen, partBox.contains(q) { keepPart?() } else if offersKit, kitBox.contains(q) { withKit.toggle() }
+            if keepBox.contains(q) { open != .motifs ? keep?() : keepMotif?() } else if open == .motifs, partBox.contains(q) { keepPart?() } else if offersKit, kitBox.contains(q) { withKit.toggle() }
             else if let f = names.indices.first(where: { tab($0).contains(q) }) { family = f }
             else if let i = index(q) { if open == .motifs { chooseMotif?(Motifs.all[family].motifs[i]) } else { choose?(catalog[family].presets[i]) } }
             return
@@ -186,12 +186,12 @@ final class BraidView: NSView {
             (withKit ? Ink.orange : Ink.c(0x2E2E2E)).setFill(); Ink.round(kitBox, 4).fill()
             Ink.center(Ink.text(withKit ? (wholeShelf ? "AVEC SONS ET TEMPO" : "AVEC LE SON") : "NOTES SEULES", 10, withKit ? Ink.black : Ink.c(0xF2F2F2), bold: true, kern: 0.5), kitBox.midX, kitBox.midY)
         }
-        if motifs, mineOpen {
+        if motifs {
             Ink.c(0x2E2E2E).setFill(); Ink.round(partBox, 4).fill()
             Ink.center(Ink.text("GARDER LA PISTE \(scene.track + 1)…", 10, Ink.c(0xF2F2F2), bold: true, kern: 0.5), partBox.midX, partBox.midY)
         }
         Ink.c(0x2E2E2E).setFill(); Ink.round(keepBox, 4).fill()
-        Ink.center(Ink.text(!motifs ? "GARDER CE SON…" : wholeShelf ? "GARDER CE MOTIF…" : "GARDER LA PISTE…", 10, Ink.c(0xF2F2F2), bold: true, kern: 0.5), keepBox.midX, keepBox.midY)
+        Ink.center(Ink.text(!motifs ? "GARDER CE SON…" : "GARDER LE MOTIF \(scene.pattern + 1)…", 10, Ink.c(0xF2F2F2), bold: true, kern: 0.5), keepBox.midX, keepBox.midY)
         for (i, f) in names.enumerated() {
             let on = i == family, r = tab(i)
             (on ? Ink.orange : Ink.c(0x1A1A1A)).setFill(); Ink.round(r, 4).fill()
