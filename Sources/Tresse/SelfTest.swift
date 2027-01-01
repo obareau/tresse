@@ -669,6 +669,7 @@ enum SelfTest {
         if CommandLine.arguments.contains("--macros") { _ = tr_play(false); _ = tr_pattern(2, 2); _ = render(0.05); m.tick(); m.braid.family = Motifs.families.count - 1; m.loadMotif(Motifs.ridden[3]); m.track(6); m.tick(); _ = render(0.05); _ = tr_play(true); _ = render(5.7); m.tick(); m.tick() }
         if CommandLine.arguments.contains("--macro") {
             _ = tr_play(false); _ = tr_pattern(2, 2); _ = render(0.05); m.tick(); m.loadMotif(Motifs.ridden[0]); m.track(6); m.tick(); m.toggleMacroPanel(); _ = render(0.05); _ = tr_play(true); _ = render(6.6); m.tick(); m.tick()
+            if CommandLine.arguments.contains("--tiennes") { for n in ["MA MONTÉE", "GRANDE VAGUE", "TUNNEL", "FIN DE NUIT"] { try? Macros.keep(n, store.project.macro) }; m.loadMacro(Macros.mine[1]); m.braid.macro.show("TUNNEL"); store.edit { $0.global[G.macro] = 0.6 }; m.tick(); m.tick() }
             if CommandLine.arguments.contains("--viser") { m.toggleAiming(); m.tick(); m.tick() }
         }
         if CommandLine.arguments.contains("--variations") { m.tick(); m.toggleVaryPanel(); store.edit { $0.song = Song() }; m.builds = 0; m.buildSong(); m.braid.vary.choose(3); m.tick(); m.tick() }
@@ -1173,6 +1174,23 @@ enum SelfTest {
             }
             Presets.load(); Motifs.load(); check(Presets.mine.count == 2 && Motifs.mine.count == 2, "tout se relit du disque")
             m.track(6); m.braid.tap(m.braid.cell(1)); check(lane(6, 4) == tune, "la piste gardée se pose sur une autre")
+            // garder une macro
+            do {
+                let b = m.braid, v = b.macro, k = b.bounds.width / BraidView.size.width, was = store.project
+                func tap(_ s: MacroPanel.Spot) { let r = v.box(s), q = b.convert(CGPoint(x: r.midX * k, y: r.midY * k), to: nil); b.mouseDown(with: ev(.leftMouseDown, q)); b.mouseUp(with: ev(.leftMouseUp, q)); go() }
+                check(Macros.mine.isEmpty, "aucune macro à toi au départ"); if b.open != .macro || !b.browsing { click(.macro) }
+                tap(.clear); tap(.keep); check(Macros.mine.isEmpty && NSApp.modalWindow == nil, "GARDER sans rien de visé : rien"); tap(.recipe(1)); tap(.spring)
+                _ = dialog(nil, ["Annuler"]) { tap(.keep) }; check(Macros.mine.isEmpty, "Annuler ne garde rien")
+                _ = dialog(nil, ["Garder"]) { tap(.keep) }; let first = store.project.macro; check(Macros.mine == [first] && first.name == "NOYADE 1" && first.spring, "GARDER : NOYADE 1, avec REVIENT, et l'écran montre LES TIENNES"); check(v.spots.contains(.mine(0)) && !v.spots.contains(.recipe(0)), "à la place des douze")
+                let a = (0...trackCount).flatMap { v.row($0) }.first ?? Aim(t: 0, p: 0); store.edit { $0.macro.aims[a] = nil; $0.macro.touch() }; check(store.project.macro.name == "NOYADE 1 *", "retouchée, elle prend une étoile")
+                tap(.mine(0)); check(store.project.macro == first, "un clic la rend telle que gardée")
+                store.edit { $0.macro.aims[a] = nil; $0.macro.touch() }; _ = dialog(nil, ["Garder", "Remplacer"]) { tap(.keep) }; check(Macros.mine.count == 1 && Macros.mine[0].aims[a] == nil && Macros.mine[0].name == "NOYADE 1", "regardée sous son nom, elle se met à jour")
+                store.edit { $0 = Factory.project }; tap(.mine(0)); check(store.project.macro == Macros.mine[0], "elle sert dans un autre projet"); store.undo.undo(); check(store.project.macro.aims.isEmpty, "et ⌘Z la retire"); tap(.mine(0))
+                for i in 1...12 { try? Macros.keep("VAGUE \(i)", first) }; Macros.load(); check(Macros.mine.count == 13 && Macros.mine.last?.name == "VAGUE 12", "treize, relues du disque")
+                tap(.shelf); check(v.spots.contains(.mine(12)) && !v.spots.contains(.mine(0)), "la treizième est en page 2"); check(v.spots.allSatisfy { let r = v.box($0); return v.at(CGPoint(x: r.midX, y: r.midY)) == $0 }, "chaque touche répond"); tap(.shelf); check(v.spots.contains(.recipe(0)), "puis retour aux douze")
+                for n in Macros.mine.map(\.name) { try? Macros.drop(n) }; check(Macros.mine.isEmpty && store.project.macro.name == "NOYADE 1" && !store.project.macro.aims.isEmpty, "effacées du disque, celle du projet reste")
+                click(.macro); store.edit { $0 = was }; go()
+            }
             for n in Motifs.mine.map(\.name) { try? Motifs.drop(n) }; for n in Presets.mine.map(\.name) { try? Presets.drop(n) }
             check(Motifs.mine.isEmpty && Presets.mine.isEmpty, "et tout s'efface")
         }

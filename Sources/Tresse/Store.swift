@@ -150,7 +150,7 @@ final class Store {
     // MARK: le disque
 
     func load() {
-        Presets.load(); Motifs.load()
+        Presets.load(); Motifs.load(); Macros.load()
         defer { undo.removeAllActions() }
         let f = Store.current
         guard FileManager.default.fileExists(atPath: f.path) else { return edit { $0 = Factory.project } }

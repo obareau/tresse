@@ -62,6 +62,7 @@ final class Machine: NSView {
         braid.keepMotif = { [weak self] in self?.keepMotif() }
         braid.keepPart = { [weak self] in self?.keepPart() }
         braid.dropMotif = { n in do { try Motifs.drop(n) } catch { NSAlert(error: error).runModal() } }
+        braid.dropMacro = { n in do { try Macros.drop(n) } catch { NSAlert(error: error).runModal() } }
         braid.dropMine = { n in do { try Presets.drop(n) } catch { NSAlert(error: error).runModal() } }
         recorder.onProblem = { [weak self] in self?.problem = $0 }
         recorder.onTake = { [weak self] u in
@@ -127,6 +128,8 @@ final class Machine: NSView {
         braid.macro.aiming = { [weak self] in self?.store.aiming ?? false }
         braid.macro.toggleAim = { [weak self] in self?.toggleAiming() }
         braid.macro.pick = { [weak self] in self?.loadMacro($0) }
+        braid.macro.take = { [weak self] in self?.loadMacro($0) }
+        braid.macro.keep = { [weak self] in self?.keepMacro() }
         braid.macro.hold = { [weak self] on in if on { self?.settle(); self?.store.begin() } else { self?.store.end("MACRO") } }
         braid.macro.edit = { [weak self] n, f in
             guard let self else { return }
@@ -427,6 +430,12 @@ final class Machine: NSView {
         let a = r.aims(store.project)
         store.change("Macro") { $0.macro = Macro(name: r.name, aims: a, spring: $0.macro.spring); $0.global[G.macro] = 0 }
         tell("\(r.name) : tourne le gros bouton · \(r.hint)"); needsDisplay = true; braid.needsDisplay = true
+    }
+    /// Une macro à toi : telle que gardée, REVIENT compris.
+    func loadMacro(_ m: Macro) {
+        if store.aiming { toggleAiming() }; settle()
+        store.change("Macro") { $0.macro = m; $0.global[G.macro] = 0 }
+        tell("\(m.name) : tourne le gros bouton"); needsDisplay = true; braid.needsDisplay = true
     }
     /// Lâché, MACRO peut revenir tout seul : il retombe en un tiers de seconde, et le geste finit avec lui.
     private func fall() {
@@ -837,6 +846,19 @@ final class Machine: NSView {
             tell("Gardé dans SONS, LES TIENS : \(n)")
         } catch { NSAlert(error: error).runModal() }
     }
+    @objc func keepMacro() {
+        if store.aiming { toggleAiming() }; settle()
+        let m = store.project.macro, taken = Set(Macros.mine.map(\.name)), now = m.name.hasSuffix(" *") ? String(m.name.dropLast(2)) : m.name
+        guard !m.aims.isEmpty else { return tell("MACRO ne vise aucun bouton : rien à garder") }
+        // une macro à toi se remplace sous son nom ; une des douze en prend un nouveau
+        let idea = taken.contains(now) ? now : free(now.isEmpty ? "MA MACRO" : now, taken.union(Recipe.all.map(\.name)))
+        guard let n = askName("Garder la macro", "Elle rejoindra LES TIENNES, sans son tracé. Elle visera toujours les mêmes pistes.", idea, taken) else { return }
+        do {
+            try Macros.keep(n, m)
+            if m.name != n { store.change("Nom de la macro") { $0.macro.name = n } }
+            braid.macro.show(n); braid.needsDisplay = true; tell("Gardée dans MACRO, LES TIENNES : \(n)")
+        } catch { NSAlert(error: error).runModal() }
+    }
     private func free(_ base: String, _ taken: Set<String>) -> String {
         if !taken.contains(base), !base.hasPrefix("MON "), !base.hasPrefix("MA ") { return base }
         return (1...).lazy.map { "\(base) \($0)" }.first { !taken.contains($0) }!
@@ -856,7 +878,7 @@ final class Machine: NSView {
         if n.isEmpty { n = idea }
         guard taken.contains(n) else { return n }
         let b = NSAlert()
-        b.messageText = "Remplacer « \(n) » ?"; b.informativeText = "Tu en as déjà un de ce nom dans LES TIENS."
+        b.messageText = "Remplacer « \(n) » ?"; b.informativeText = "Ce nom est déjà pris par l'un des tiens."
         b.addButton(withTitle: "Remplacer"); b.addButton(withTitle: "Annuler")
         return b.runModal() == .alertFirstButtonReturn ? n : nil
     }

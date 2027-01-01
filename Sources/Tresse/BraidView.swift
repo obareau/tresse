@@ -18,7 +18,7 @@ final class BraidView: NSView {
     var browsing: Bool { open != nil }
     private var families: [Catalog: Int] = [:]
     var family: Int { get { families[open ?? .sounds] ?? 0 } set { families[open ?? .sounds] = newValue; first = 0; hovered = nil; needsDisplay = true } }
-    var chooseMotif: ((Motif) -> Void)?, keepMotif: (() -> Void)?, keepPart: (() -> Void)?, dropMotif: ((String) -> Void)?
+    var chooseMotif: ((Motif) -> Void)?, keepMotif: (() -> Void)?, keepPart: (() -> Void)?, dropMotif: ((String) -> Void)?, dropMacro: ((String) -> Void)?
     /// Un ensemble amène aussi ses sons et son tempo.
     var withKit = true { didSet { needsDisplay = true; if withKit != oldValue { onKit?(withKit) } } }
     var onKit: ((Bool) -> Void)?
@@ -161,7 +161,7 @@ final class BraidView: NSView {
     }
     override func rightMouseDown(with e: NSEvent) {
         if open == .vary { if let i = vary.part(spot(e)) { NSMenu.popUpContextMenu(song.menu(part: i), with: e, for: self) }; return }
-        if open == .macro { macro.drop(spot(e)); needsDisplay = true; return }
+        if open == .macro { if let n = macro.own(spot(e)) { eraseMenu(n, e) } else { macro.drop(spot(e)) }; needsDisplay = true; return }
         if open == .scale || open == .lfo || open == .moves || open == .chord { return }
         if open == .song { if let m = song.menu(spot(e)) { NSMenu.popUpContextMenu(m, with: e, for: self) }; return }
         if open == .takes {
@@ -169,12 +169,14 @@ final class BraidView: NSView {
             return
         }
         guard open != .arp, browsing, family == names.count - 1, let i = index(spot(e)) else { return }
-        let n = open == .motifs ? Motifs.mine[i].name : catalog[family].presets[i].name
+        eraseMenu(open == .motifs ? Motifs.mine[i].name : catalog[family].presets[i].name, e)
+    }
+    private func eraseMenu(_ n: String, _ e: NSEvent) {
         let m = NSMenu(), it = NSMenuItem(title: "Effacer « \(n) »", action: #selector(erase), keyEquivalent: "")
         it.target = self; it.representedObject = n; m.addItem(it)
         NSMenu.popUpContextMenu(m, with: e, for: self)
     }
-    @objc private func erase(_ i: NSMenuItem) { if let n = i.representedObject as? String { open == .motifs ? dropMotif?(n) : dropMine?(n) }; hovered = nil; needsDisplay = true }
+    @objc private func erase(_ i: NSMenuItem) { if let n = i.representedObject as? String { open == .macro ? dropMacro?(n) : open == .motifs ? dropMotif?(n) : dropMine?(n) }; hovered = nil; macro.hovered = nil; needsDisplay = true }
     override func scrollWheel(with e: NSEvent) {
         guard browsing, open != .arp, open != .scale, open != .lfo, open != .vary, open != .moves, open != .chord, open != .macro else { return }
         if open == .song {

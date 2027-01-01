@@ -125,12 +125,18 @@ struct Recipe {
 
 /// L'écran de MACRO : douze macros prêtes, ce que fait chaque piste, et la ligne que MACRO suit dans le motif.
 final class MacroPanel {
-    enum Spot: Hashable { case aim, spring, clear, span, wipe, recipe(Int), bar(Int, Int), ride }
+    enum Spot: Hashable { case aim, spring, clear, keep, shelf, span, wipe, recipe(Int), mine(Int), bar(Int, Int), ride }
     var project: () -> Project = { Project() }, pattern: () -> Int = { 0 }, now: () -> Float = { 0 }, aiming: () -> Bool = { false }
-    var edit: (String, (inout Project) -> Void) -> Void = { _, _ in }, hold: (Bool) -> Void = { _ in }, toggleAim: () -> Void = {}, pick: (Recipe) -> Void = { _ in }
+    var edit: (String, (inout Project) -> Void) -> Void = { _, _ in }, hold: (Bool) -> Void = { _ in }, toggleAim: () -> Void = {}, pick: (Recipe) -> Void = { _ in }, take: (Macro) -> Void = { _ in }, keep: () -> Void = {}
     var hovered: Spot?
     /// La durée d'un nouveau tracé, en mesures.
     private(set) var bars = 4
+    /// Ce que montre le tableau : 0, les douze prêtes ; ensuite les tiennes, douze par page.
+    private(set) var page = 0
+    private var pages: Int { max(1, (Macros.mine.count + 11) / 12) }
+    private var leaf: Int { min(page, pages) }
+    private var shown: Range<Int> { leaf == 0 ? 0..<0 : (leaf - 1) * 12..<min(Macros.mine.count, leaf * 12) }
+    func show(_ name: String) { if let i = Macros.mine.firstIndex(where: { $0.name == name }) { page = i / 12 + 1 } }
     var fresh: Int { ride?.length ?? bars * 16 }
     private var ride: Motion? { project().patterns[pattern()].ride }
     private var held: Spot?, last: (i: Int, v: Float)?, erasing = false
@@ -140,17 +146,20 @@ final class MacroPanel {
     func row(_ t: Int) -> [Aim] { let a = project().macro.aims; return (t == Aim.general ? Aim.globals : P.moves).map { Aim(t: t, p: $0) }.filter { a[$0] != nil } }
     func box(_ s: Spot) -> CGRect {
         switch s {
-        case .aim: return CGRect(x: 330, y: 5, width: 76, height: 18)
-        case .spring: return CGRect(x: 410, y: 5, width: 66, height: 18)
-        case .clear: return CGRect(x: 480, y: 5, width: 54, height: 18)
-        case .span: return CGRect(x: 538, y: 5, width: 54, height: 18)
-        case .wipe: return CGRect(x: 596, y: 5, width: 108, height: 18)
+        case .aim: return CGRect(x: 308, y: 5, width: 52, height: 18)
+        case .spring: return CGRect(x: 364, y: 5, width: 58, height: 18)
+        case .clear: return CGRect(x: 426, y: 5, width: 46, height: 18)
+        case .keep: return CGRect(x: 476, y: 5, width: 52, height: 18)
+        case .wipe: return CGRect(x: 532, y: 5, width: 88, height: 18)
+        case .shelf: return CGRect(x: 624, y: 5, width: 80, height: 18)
+        case .span: return CGRect(x: 52, y: 221, width: 46, height: 18)
+        case .mine(let i): return box(.recipe(i % 12))
         case .recipe(let i): return CGRect(x: 12 + CGFloat(i % 6) * 115.6, y: 29 + CGFloat(i / 6) * 17.5, width: 113, height: 15)
         case .bar(let t, let i): let w = min(119, (602 - 2) / CGFloat(max(1, row(t).count))); return CGRect(x: 102 + CGFloat(i) * w, y: 67 + CGFloat(t) * 16.7, width: w - 2, height: 14.7)
         case .ride: return Self.strip
         }
     }
-    var spots: [Spot] { [.aim, .spring, .clear, .span, .wipe, .ride] + Recipe.all.indices.map { .recipe($0) } + (0...trackCount).flatMap { t in row(t).indices.map { .bar(t, $0) } } }
+    var spots: [Spot] { [.aim, .spring, .clear, .keep, .shelf, .span, .wipe, .ride] + (leaf == 0 ? Recipe.all.indices.map { .recipe($0) } : shown.map { .mine($0) }) + (0...trackCount).flatMap { t in row(t).indices.map { .bar(t, $0) } } }
     func at(_ q: CGPoint) -> Spot? { spots.first { box($0).insetBy(dx: -1, dy: -0.8).contains(q) } }
 
     func down(_ q: CGPoint, erase: Bool) {
@@ -164,6 +173,9 @@ final class MacroPanel {
             if ride != nil { edit("Durée du tracé") { $0.patterns[k].ride?.length = n * 16 } }
         case .wipe: let k = pattern(); if ride != nil { edit("Effacer le tracé") { $0.patterns[k].ride = nil } }
         case .recipe(let i): pick(Recipe.all[i])
+        case .mine(let i): take(Macros.mine[i])
+        case .keep: keep()
+        case .shelf: page = leaf >= pages ? 0 : leaf + 1
         case .bar(let t, let i):
             let a = row(t)[i]
             if erase { edit("Ne plus viser") { $0.macro.aims[a] = nil; $0.macro.touch() } } else { held = .bar(t, i); hold(true); drag(q) }
@@ -194,6 +206,9 @@ final class MacroPanel {
     /// Clic droit : ne plus viser ce bouton.
     func drop(_ q: CGPoint) { if case .bar? = at(q) { down(q, erase: true) } }
 
+    /// La macro à toi sous la souris.
+    func own(_ q: CGPoint) -> String? { if case .mine(let i)? = at(q) { return Macros.mine[i].name }; return nil }
+
     private func hint() -> String {
         let p = project()
         switch hovered {
@@ -202,6 +217,9 @@ final class MacroPanel {
         case .clear: return "MACRO ne fait plus rien bouger · ⌘Z : revenir"
         case .span: return "La durée du tracé, puis il recommence : 1, 2 ou 4 mesures"
         case .wipe: return ride == nil ? "Pas de tracé dans ce motif" : "MACRO ne bouge plus tout seul dans ce motif"
+        case .keep: return p.macro.aims.isEmpty ? "Rien à garder : MACRO ne vise aucun bouton" : "Garder cette macro dans LES TIENNES, pour tous tes projets"
+        case .shelf: return leaf == 0 ? "Les macros que tu as gardées" : leaf < pages ? "La suite de tes macros" : "Revenir aux douze macros prêtes"
+        case .mine(let i): return Macros.mine.indices.contains(i) ? "\(Macros.mine[i].name) : \(Macros.mine[i].aims.count) boutons, sur les mêmes pistes que quand tu l'as gardée · clic droit : l'effacer" : ""
         case .recipe(let i): return Recipe.all[i].name + " : " + Recipe.all[i].hint
         case .bar(let t, let i):
             let r = row(t); guard r.indices.contains(i), let to = p.macro.aims[r[i]] else { return "" }
@@ -214,15 +232,18 @@ final class MacroPanel {
 
     func draw(_ st: tr_state_t) {
         let p = project(), m = p.macro, ink = Ink.c(0xF2F2F2), soft = Ink.c(0xF2F2F2, 0.5), x = CGFloat(now()), aim = aiming()
-        Ink.text("MACRO · " + (m.aims.isEmpty ? "VIDE" : m.name.isEmpty ? "LA TIENNE" : m.name) + " · \(Int((x * 100).rounded())) %", 11, Ink.orange, bold: true, kern: 0.6).draw(at: CGPoint(x: 14, y: 7))
+        Ink.text("MACRO · " + (m.aims.isEmpty ? "VIDE" : m.name.isEmpty ? "LA TIENNE" : String(m.name.prefix(26))) + " · \(Int((x * 100).rounded())) %", 11, Ink.orange, bold: true, kern: 0.6).draw(at: CGPoint(x: 14, y: 7))
         func chip(_ s: Spot, _ t: String, _ on: Bool, _ dim: Bool = false, _ size: CGFloat = 9.5) {
             let b = box(s); (on ? Ink.orange : hovered == s ? Ink.c(0x3A3A3A) : Ink.c(0x2E2E2E)).setFill(); Ink.round(b, 4).fill()
             Ink.center(Ink.text(t, size, on ? Ink.black : dim ? soft : ink, bold: true), b.midX, b.midY)
         }
         let r = ride
-        chip(.aim, aim ? "FINI" : "VISER", aim); chip(.spring, "REVIENT", m.spring); chip(.clear, "VIDER", false, m.aims.isEmpty)
+        chip(.aim, aim ? "FINI" : "VISER", aim); chip(.spring, "REVIENT", m.spring); chip(.clear, "VIDER", false, m.aims.isEmpty); chip(.keep, "GARDER", false, m.aims.isEmpty)
+        chip(.shelf, "LES TIENNES" + (leaf > 0 && pages > 1 ? " \(leaf)" : ""), leaf > 0)
         chip(.span, "\(max(1, (r?.length ?? bars * 16) / 16)) MES", false); chip(.wipe, "EFFACER TRACÉ", false, r == nil)
-        for (i, c) in Recipe.all.enumerated() { chip(.recipe(i), c.name, m.name == c.name, false, 9) }
+        if leaf == 0 { for (i, c) in Recipe.all.enumerated() { chip(.recipe(i), c.name, m.name == c.name, false, 9) } }
+        for i in shown { let n = Macros.mine[i].name; chip(.mine(i), n.count > 19 ? n.prefix(18) + "…" : n, m.name == n, false, 9) }
+        if leaf > 0, Macros.mine.isEmpty { Ink.center(Ink.text("AUCUNE POUR L'INSTANT · GARDER RANGE ICI CELLE QUE TU VIENS DE RÉGLER", 9, soft, bold: true), 358, 45) }
 
         for t in 0...trackCount {
             let y = 67 + CGFloat(t) * 16.7, all = row(t), e = t < trackCount ? Int(p.sounds[t][P.engine]) : 0
