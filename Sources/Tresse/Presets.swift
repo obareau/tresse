@@ -2,7 +2,7 @@ import Foundation
 
 /// Un son prêt à charger. Il ne touche ni au niveau, ni au pan, ni au muet : le mélange reste à toi.
 struct Preset: Equatable {
-    var name: String, root: Int, sound: [Float]
+    var name: String, root: Int, sound: [Float], wave = ""
     static let kept: Set<Int> = [P.level, P.pan, P.mute, P.chord, P.voicing, P.strum]
     func applied(to s: [Float]) -> [Float] { s.indices.map { Self.kept.contains($0) ? s[$0] : sound[$0] } }
     /// Le son avec son niveau et sa place, comme un ensemble l'amène ; seul le muet reste.
@@ -25,7 +25,8 @@ enum Presets {
     private static let HT = P.fmAmt, TI = P.timbreAmt, MO = P.morphAmt, AUX = P.aux, FI = P.filter, DR = P.drive, EC = P.delay, RV = P.reverb, HO = P.hold, GL = P.glide,
                        LR = P.lfoRate, LA = P.lfoAmt, LD = P.lfoDest, LS = P.lfoShape, R2 = P.lfo2Rate, A2 = P.lfo2Amt, D2 = P.lfo2Dest, S2 = P.lfo2Shape, CR = P.crush, BG = P.stutter
 
-    static let families: [Family] = [
+    static let families: [Family] = plaits + [Family(name: "WAV", presets: sliced)]
+    private static let plaits: [Family] = [
         Family(name: "KICKS", presets: [
             p("ROND", 21, 31, 0.12, 0.35, 0.42), p("PROFOND", 21, 28, 0.1, 0.25, 0.62), p("SEC", 21, 34, 0.25, 0.55, 0.22), p("CLUB", 21, 31, 0.3, 0.5, 0.4, 0.5, 0.5, [DR: 0.2]),
             p("LONG 808", 21, 29, 0.15, 0.3, 0.85), p("909", 21, 32, 0.4, 0.6, 0.42, 0.5, 0.5, [AUX: 1]), p("CARTON", 21, 38, 0.5, 0.7, 0.18, 0.5, 0.5, [AUX: 1, FI: -0.2]), p("BÉTON", 21, 30, 0.7, 0.6, 0.4, 0.5, 0.5, [DR: 0.5]),
@@ -199,6 +200,17 @@ enum Presets {
             p("SCIE ROUILLÉE", 8, 45, 0.55, 0.9, 0.9, 0.6, 0.6, [HO: 1, CR: 0.8, DR: 0.4, FI: -0.1]), p("TRANSISTOR", 9, 57, 0.4, 0.5, 0.4, 0.5, 0.5, [CR: 0.6, FI: 0.35, DR: 0.3]), p("CLOCHE EN MORCEAUX", 20, 69, 0.5, 0.4, 0.6, 0.6, 0.5, [CR: 0.5, BG: 5, RV: 0.4]), p("FIN DE TRANSMISSION", 17, 57, 0.5, 0.6, 0.7, 0.9, 0.5, [HO: 1, CR: 0.7, LR: 4, LA: 0.8, LD: 8, LS: 5, RV: 0.4]),
         ]),
     ]
+    /// Les sons qui jouent un WAV de Tresse. Découpés : toujours en 16.
+    private static func w(_ name: String, _ file: String, _ cut: Bool, _ start: Float = 0, _ size: Float = 1, _ d: Float = 1, _ more: [Int: Float] = [:]) -> Preset {
+        var x = p(name, Waves.engine, 60, cut ? Waves.harm(16) : 0, size, start, d, 0.5, more); x.wave = Waves.ours + file; return x
+    }
+    private static let sliced: [Preset] = [
+        w("BOUCLE DROITE", "BOUCLE DROITE", true), w("BOUCLE BRISÉE", "BOUCLE BRISÉE", true), w("BOUCLE D'USINE", "BOUCLE D'USINE", true), w("MIX EN MIETTES", "MORCEAU ENTIER", true), w("ROBOT DÉCOUPÉ", "PHRASE DE ROBOT", true), w("PIANO EN TRANCHES", "PIANO", true),
+        w("BOUCLE SÈCHE", "BOUCLE BRISÉE", true, 0, 0.45, 0.5), w("BOUCLE ÉCRASÉE", "BOUCLE BRISÉE", true, 0, 1, 1, [CR: 0.45, DR: 0.4]), w("BOUCLE AU RALENTI", "BOUCLE DROITE", true, 0, 1, 1, [P.tune: -12, FI: -0.1]), w("USINE À L'ENVERS", "BOUCLE D'USINE", true, 0, 1, 1, [AUX: 1, RV: 0.3]),
+        w("MIETTES LOINTAINES", "MORCEAU ENTIER", true, 0, 0.8, 0.7, [FI: 0.35, RV: 0.5, EC: 0.3]), w("ROBOT GRAVE", "PHRASE DE ROBOT", true, 0, 1, 1, [P.tune: -7, DR: 0.3]), w("CHŒUR GELÉ", "CHŒUR", false, 0.3, 0.5, 0.7, [HO: 1, RV: 0.4]), w("CHŒUR À L'ENVERS", "CHŒUR", false, 0, 0.6, 0.8, [HO: 1, AUX: 1, RV: 0.5]),
+        w("CORDE SUR BANDE", "CORDE", false), w("CORDE COURTE", "CORDE", false, 0, 1, 0.4, [EC: 0.25]), w("CORDE ASPIRÉE", "CORDE", false, 0, 0.35, 1, [AUX: 1, RV: 0.3]), w("CLOCHE SUR BANDE", "CLOCHE", false), w("CLOCHE ENGLOUTIE", "CLOCHE", false, 0, 1, 1, [P.tune: -12, RV: 0.6, FI: -0.2]),
+        w("PLUIE DE TÔLE", "PLUIE DE TÔLE", false, 0, 1, 0.8, [HO: 1, RV: 0.4]), w("TÔLE QUI TOURNE", "PLUIE DE TÔLE", false, 0.2, 0.06, 0.6, [HO: 1, DR: 0.3]), w("BASSE ENREGISTRÉE", "BASSE", false, 0, 1, 0.6, [HO: 1]), w("BASSE HACHÉE", "BASSE", false, 0.1, 1, 0.3, [BG: 2, DR: 0.3]), w("AIGUILLE PERDUE", "MORCEAU ENTIER", false, 0, 1, 0.8, [LR: 2, LA: 0.9, LD: 1, LS: 5, EC: 0.2]),
+    ]
     /// Ce que visent les niveaux d'une famille : une crête pour ce qui frappe, un corps pour ce qui dure.
     static func target(_ family: String) -> (peak: Float?, body: Float) {
         switch family {
@@ -210,7 +222,7 @@ enum Presets {
 
     // MARK: les tiens
 
-    private struct Mine: Codable { var nom: String, note: Int, reglages: [String: Float] }
+    private struct Mine: Codable { var nom: String, note: Int, reglages: [String: Float], wav: String? }
     static var file: URL { Store.folder.appendingPathComponent("mes-sons.json") }
     private(set) static var mine: [Preset] = []
     /// Faux si le fichier est là mais illisible : on ne l'écrasera pas.
@@ -220,7 +232,7 @@ enum Presets {
         guard let d = try? Data(contentsOf: file) else { mine = []; writable = !FileManager.default.fileExists(atPath: file.path); return }
         guard let m = try? JSONDecoder().decode([Mine].self, from: d) else { mine = []; writable = false; return }
         writable = true
-        mine = m.map { x in Preset(name: x.nom, root: max(0, min(127, x.note)), sound: P.all.map { $0.clamp(x.reglages[$0.key] ?? $0.start) }) }
+        mine = m.map { x in Preset(name: x.nom, root: max(0, min(127, x.note)), sound: P.all.map { $0.clamp(x.reglages[$0.key] ?? $0.start) }, wave: x.wav.flatMap { Waves.valid($0) ? $0 : nil } ?? "") }
     }
     struct Blocked: LocalizedError { var errorDescription: String? { "Le fichier mes-sons.json est illisible. Déplace-le, puis recommence." } }
     /// Garde un son ; le même nom remplace.
@@ -229,7 +241,7 @@ enum Presets {
     private static func write(_ list: [Preset]) throws {
         guard writable else { throw Blocked() }
         let e = JSONEncoder(); e.outputFormatting = [.prettyPrinted, .sortedKeys]
-        let m = list.map { p in Mine(nom: p.name, note: p.root, reglages: Dictionary(uniqueKeysWithValues: P.all.filter { !Preset.kept.contains($0.id) }.map { ($0.key, p.sound[$0.id]) })) }
+        let m = list.map { p in Mine(nom: p.name, note: p.root, reglages: Dictionary(uniqueKeysWithValues: P.all.filter { !Preset.kept.contains($0.id) }.map { ($0.key, p.sound[$0.id]) }), wav: p.wave.isEmpty ? nil : p.wave) }
         try FileManager.default.createDirectory(at: Store.folder, withIntermediateDirectories: true)
         try e.encode(m).write(to: file, options: .atomic)
         mine = list

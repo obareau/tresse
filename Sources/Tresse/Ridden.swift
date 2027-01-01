@@ -6,7 +6,7 @@ extension Motifs {
     private static func ride(_ recipe: String, _ n: Int, _ s: Shape, _ m: Motif) -> Motif {
         guard let r = Recipe.all.first(where: { $0.name == recipe }), let k = m.kit else { faults.append("\(m.name) : pas de macro \(recipe)"); return m }
         var p = Project(), o = m
-        for t in 0..<trackCount { p.sounds[t] = k[t].mixed(to: p.sounds[t]); if let x = m.parts[t] { p.patterns[0].lanes[t] = x.fitted(engine: Int(p.sounds[t][P.engine]), root: k[t].root) } }
+        for t in 0..<trackCount { p.put(k[t], on: t, mixed: true); if let x = m.parts[t] { p.patterns[0].lanes[t] = x.fitted(engine: Int(p.sounds[t][P.engine]), root: k[t].root) } }
         o.macro = Macro(name: r.name, aims: r.aims(p)); o.ride = drawn(Move(t: 0, p: P.drive, n: n, shape: s))
         return o
     }

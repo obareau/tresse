@@ -18,6 +18,7 @@ enum Vary {
     private static func role(_ p: Project, _ l: Lane, _ t: Int) -> Role {
         let e = Int(p.sounds[t][P.engine]), on = l.steps.prefix(l.length).filter(\.on)
         if EngineInfo.drums.contains(e) { return .drum }
+        if Waves.cut(p.sounds[t]) { return .block }
         if e == 14 || e == 6 || (e == 7 && p.sounds[t][P.harm] >= 1 / 11) || on.contains(where: { $0.lock[P.harm] >= 0 }) { return .block }
         return Set(on.map(\.note)).count == 1 && on.count > 3 && on[0].note >= 48 ? .drum : .tune
     }

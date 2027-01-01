@@ -3,12 +3,14 @@ import Foundation
 /// Ce que joue une piste. `drum` : les notes sont des écarts autour de 60, posés sur la note propre à la piste.
 /// `ours` : écrit pour le catalogue, donc ses verrous ne partent que vers les moteurs qui les comprennent.
 struct Part: Equatable {
-    var name = "", lane = Lane(), drum = false, ours = true, spoken = false
+    var name = "", lane = Lane(), drum = false, ours = true, spoken = false, sliced = false
     func fitted(engine: Int, root: Int) -> Lane {
         var l = lane
         for i in l.steps.indices where l.steps[i].on {
             if drum { l.steps[i].note = max(0, min(127, root + l.steps[i].note - 60)) }
-            if spoken {                                                                 // des mots : seule VOIX les dit, les autres jouent les notes
+            if sliced {                                                                 // des tranches : elles n'ont de sens que pour un WAV
+                if engine != Waves.engine { l.steps[i].lock[P.harm] = -1; l.steps[i].lock[P.morph] = -1 }
+            } else if spoken {                                                                 // des mots : seule VOIX les dit, les autres jouent les notes
                 if engine != Speech.engine { l.steps[i].lock[P.harm] = -1; l.steps[i].lock[P.morph] = -1 }
             } else if ours {
                 if ![6, 7, 14].contains(engine) { l.steps[i].lock[P.harm] = -1 }        // l'accord
@@ -59,7 +61,7 @@ enum Motifs {
     private static let chords = ["oct": 0, "5": 1, "sus4": 2, "m": 3, "m7": 4, "m9": 5, "m11": 6, "69": 7, "M9": 8, "M7": 9, "M": 10]
     /// Des notes, un mot par pas : « . » silence, « - » tient la précédente, « A2 » une note (A4 = 440 Hz).
     /// Après la note : ! forte, , douce, ~ liée, ? une fois sur deux, * répétée, :m7 l'accord.
-    /// `LA2=mot` : le pas dit ce mot.
+    /// `LA2=mot` : le pas dit ce mot. `C4/5` : il joue la tranche 5, sur 16.
     static func notes(_ name: String, _ s: String) -> Part {
         let w = s.split(separator: " ").map(String.init)
         var l = Lane(), last: Int?, held = 1
@@ -68,6 +70,7 @@ enum Motifs {
         for (i, x) in w.prefix(stepCount).enumerated() {
             if x == "." { last = nil; continue }
             if x == "-" { if let j = last { held += 1; l.steps[j].len = held * 8 - 2; if held > 32 { faults.append("\(name) : note de plus de deux mesures") } } else { faults.append("\(name) : tenue sans note") }; continue }
+            let bits = x.split(separator: "/").map(String.init), x = bits[0]
             let said = x.split(separator: "=").map(String.init), sides = said[0].split(separator: ":").map(String.init)
             var c = Array(sides[0]), t = Step(on: true, note: 48, vel: 92)
             while let e = c.last, "!,~?*".contains(e) {
@@ -79,9 +82,10 @@ enum Motifs {
             t.note = 12 * (o + 1) + n + (sharp ? 1 : 0); t.len = 5
             if sides.count > 1 { if let k = chords[sides[1]] { t.lock[P.harm] = (Float(k) + 0.5) / 11 } else { faults.append("\(name) : \(x)") } }
             if said.count > 1 { if let w = Speech.find(said[1]) { t.lock[P.harm] = w.harm; t.lock[P.morph] = w.morph } else { faults.append("\(name) : \(x)") } }
+            if bits.count > 1 { if let n = Int(bits[1]), (1...16).contains(n) { t.lock[P.morph] = (Float(n) - 0.5) / 16 } else { faults.append("\(name) : tranche \(bits[1])") } }
             l.steps[i] = t; last = i; held = 1
         }
-        return Part(name: name, lane: l, spoken: s.contains("="))
+        return Part(name: name, lane: l, spoken: s.contains("="), sliced: s.contains("/"))
     }
     private static func x(_ n: Int, _ s: String) -> String { Array(repeating: s, count: n).joined(separator: " ") }
     /// k coups répartis au plus égal sur n pas.
@@ -542,7 +546,7 @@ enum Motifs {
         set("GRILLE-PAIN", 134, 0, "PRESSE | BÉGAYÉE | ÉTINCELLE | BIT CASSÉ | TRANSFORMATEUR | TAMPON PLEIN | STAB SOMBRE | ARC ÉLECTRIQUE",
             "FONDERIE | COUPURES | MOUCHES | BITS | TECHNO | CIRCUIT OUVERT | . | NÉON"),
     ]
-    static let families: [Shelf] = [Shelf(name: "ENSEMBLES", motifs: sets)] + shelves.map { n, p in Shelf(name: n, motifs: p.map { x in Motif(name: x.name, parts: [x], kit: voice(n, x.name).map { [$0] }) }) } + [Shelf(name: "VIVANTS", motifs: living), Shelf(name: "CASSÉS", motifs: broken), Shelf(name: "MACROS", motifs: ridden)]
+    static let families: [Shelf] = [Shelf(name: "ENSEMBLES", motifs: sets)] + shelves.map { n, p in Shelf(name: n, motifs: p.map { x in Motif(name: x.name, parts: [x], kit: voice(n, x.name).map { [$0] }) }) } + [Shelf(name: "WAV", motifs: sampled), Shelf(name: "VIVANTS", motifs: living), Shelf(name: "CASSÉS", motifs: broken), Shelf(name: "MACROS", motifs: ridden)]
     static var all: [Shelf] { families + [Shelf(name: "LES TIENS", motifs: mine)] }
 
     // MARK: les tiens — un fichier .tresse par motif, avec ses sons et son tempo
@@ -559,15 +563,15 @@ enum Motifs {
         mine = f.filter { $0.pathExtension == "tresse" }.compactMap { u in
             guard let p = try? Project(data: Data(contentsOf: u)) else { return nil }           // illisible : laissé où il est
             if u.pathComponents.contains(Self.single), let l = p.patterns[0].lanes.first { return Motif(name: u.deletingPathExtension().lastPathComponent, parts: [Part(lane: l, ours: false)],
-                                                                                                                              kit: p.sounds[0] == Project().sounds[0] ? nil : [Preset(name: p.labels[0], root: 48, sound: p.sounds[0])], arps: [p.arps[0]]) }   // avant la 0.3, le son n'y était pas
+                                                                                                                              kit: p.sounds[0] == Project().sounds[0] ? nil : [Preset(name: p.labels[0], root: 48, sound: p.sounds[0], wave: p.waves[0])], arps: [p.arps[0]]) }   // avant la 0.3, le son n'y était pas
             return Motif(name: u.deletingPathExtension().lastPathComponent, parts: p.patterns[0].lanes.map { Part(lane: $0, ours: false) },
-                         kit: (0..<trackCount).map { Preset(name: p.labels[$0], root: 48, sound: p.sounds[$0]) }, tempo: p.global[G.tempo], swing: p.global[G.swing], arps: p.arps, scale: p.scale, macro: p.macro.aims.isEmpty ? nil : p.macro, ride: p.patterns[0].ride)
+                         kit: (0..<trackCount).map { Preset(name: p.labels[$0], root: 48, sound: p.sounds[$0], wave: p.waves[$0]) }, tempo: p.global[G.tempo], swing: p.global[G.swing], arps: p.arps, scale: p.scale, macro: p.macro.aims.isEmpty ? nil : p.macro, ride: p.patterns[0].ride)
         }
     }
     static func keep(_ name: String, _ p: Project, _ pattern: Int, track: Int? = nil) throws {
         var one = track == nil ? p : Project()
         one.name = name; one.song = Song(); one.patterns = [Pattern](repeating: Pattern(), count: patternCount); one.patterns[0] = p.patterns[pattern]
-        if let t = track { one.patterns[0] = Pattern(); one.patterns[0].lanes[0] = p.patterns[pattern].lanes[t]; one.sounds[0] = p.sounds[t]; one.labels[0] = p.labels[t]; one.arps[0] = p.arps[t] }
+        if let t = track { one.patterns[0] = Pattern(); one.patterns[0].lanes[0] = p.patterns[pattern].lanes[t]; one.sounds[0] = p.sounds[t]; one.labels[0] = p.labels[t]; one.waves[0] = p.waves[t]; one.arps[0] = p.arps[t] }
         // le même nom remplace, qu'il ait été un motif entier ou une piste seule
         let to = file(name, single: track != nil), other = file(name, single: track == nil)
         try FileManager.default.createDirectory(at: to.deletingLastPathComponent(), withIntermediateDirectories: true)

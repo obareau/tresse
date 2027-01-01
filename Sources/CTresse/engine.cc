@@ -16,6 +16,7 @@
 
 const float tr_lfo_steps[TR_LFO_RATES] = {256, 128, 64, 32, 16, 12, 8, 6, 4, 3, 2, 1, 0.5f};
 const float tr_stutter_steps[TR_STUTTERS] = {0, 2, 1, 2 / 3.f, 0.5f, 1 / 3.f, 0.25f, 0.125f};
+const int tr_wav_cuts[TR_WAV_CUTS] = {1, 2, 4, 8, 16, 32};
 const float tr_dly_steps[TR_DLY_TIMES] = {0.5f, 2 / 3.f, 1, 4 / 3.f, 1.5f, 2, 8 / 3.f, 3, 4, 6, 8};
 
 static float chance(int turn, int track, int which) {       // -1 à 1
@@ -64,8 +65,49 @@ template <typename T, uint32_t N> struct Ring {     // un seul qui écrit, un se
     void clear() { w = 0; r = 0; }
 };
 
-enum Kind : uint8_t { SET, GLOBAL, STEP, LENGTH, PLAY, REC, PATTERN, NOTE, TAKE, TAKE_END, TASTE, ARP, ARPSTEP, MIDI_MODE, REALTIME, LINK, HOLD, SONG_PART, SONG_SET, SONG_GO, SONG_MOVED, SCALE, MOTION, MOTION_LENGTH, TOUCH, CHORDAL, AIM, RIDE, RIDE_LENGTH, RIDE_TOUCH };
-struct Cmd { Kind kind; int16_t a, b, c; float f; tr_step s; double host = 0; };
+enum Kind : uint8_t { SET, GLOBAL, STEP, LENGTH, PLAY, REC, PATTERN, NOTE, TAKE, TAKE_END, TASTE, ARP, ARPSTEP, MIDI_MODE, REALTIME, LINK, HOLD, SONG_PART, SONG_SET, SONG_GO, SONG_MOVED, SCALE, MOTION, MOTION_LENGTH, TOUCH, CHORDAL, AIM, RIDE, RIDE_LENGTH, RIDE_TOUCH, WAV };
+struct Cmd { Kind kind; int16_t a, b, c; float f; tr_step s; double host = 0; struct Wave *wave = nullptr; };
+
+/// Un WAV, et de quoi le lire. Deux têtes : la nouvelle part d'un coup, l'ancienne s'efface dessous.
+struct Wave { uint32_t n; float *d; };
+struct Head { double rel, from, span, len; float vol, env, fade; int age; bool on, dying; };
+struct Deck {
+    Head h[2]; float bend;
+    void clear() { std::memset(static_cast<void *>(this), 0, sizeof *this); }
+    void start(double from, double span, float vol) { h[1] = h[0]; h[1].dying = true; h[0] = Head{0, from, span, 0, vol, 1, 1, 0, span > 1, false}; bend = 1; }
+    bool quiet() const { return !h[0].on && !h[1].on; }
+};
+/// Un point du fichier, entre quatre échantillons ; rien au-delà des bords.
+static float peek(const Wave &w, double at) {
+    double f = std::floor(at); int64_t i = int64_t(f); float t = float(at - f);
+    auto g = [&](int64_t j) { return j >= 0 && j < int64_t(w.n) ? w.d[j] : 0.f; };
+    float a = g(i - 1), b = g(i), c = g(i + 1), d = g(i + 2), p = (c - a) * 0.5f, q = a - 2.5f * b + 2 * c - 0.5f * d, r = (d - a) * 0.5f + 1.5f * (b - c);
+    return ((r * t + q) * t + p) * t + b;
+}
+/// Un bloc. `size` : la part de la tranche, prise au départ et à chaque tour de boucle ; `out` et `aux` : à l'endroit, à l'envers.
+static void spin(const Wave &w, Deck &d, float semis, bool hold, bool gate, float size, float decay, bool back, float *out, float *aux) {
+    const double speed = std::pow(2.0, std::max(-72.f, std::min(72.f, semis)) / 12);
+    for (Head &h : d.h) {
+        if (!h.on) continue;
+        bool held = hold && (gate || h.age < 6 * B), loop = held && !h.dying;
+        auto fit = [&] { h.len = std::min(h.span, std::max(480.0, h.span * size)); };
+        if (h.len <= 0) fit();
+        double L = h.len, X = std::min(L / 4, 128 * speed);
+        float e1 = held || (!hold && decay > 0.995f) ? h.env : h.env * std::exp(-float(B) / SR / (hold ? 0.01f * std::pow(100.f, decay) : 0.02f * std::pow(200.f, decay)));
+        for (int i = 0; i < B; i++) {
+            if (h.rel >= L) { if (!loop) { h.on = false; break; } h.rel = std::fmod(h.rel, L); fit(); L = h.len; X = std::min(L / 4, 128 * speed); if (h.rel >= L) h.rel = 0; }
+            if (h.dying && (h.fade -= 1 / 64.f) <= 0) { h.on = false; break; }
+            float v = h.vol * h.fade * (h.env + (e1 - h.env) * float(i + 1) / B) * std::min(1.f, float(h.age + 1) / 16);
+            double at = h.from + h.rel, end = h.from + L;
+            float z = h.rel > L - X ? float((L - h.rel) / X) : 1, s = peek(w, at) * z;
+            if (z < 1 && loop) s += peek(w, at - L) * (1 - z);
+            out[i] += s * v;
+            if (back) { float u = peek(w, end - 1 - h.rel) * z; if (z < 1 && loop) u += peek(w, end - 1 - h.rel + L) * (1 - z); aux[i] += u * v; }
+            h.rel += speed; h.age++;
+        }
+        h.env = e1; if (h.env < 1e-4f) h.on = false;
+    }
+}
 
 struct Svf {                            // filtre à état variable, forme topologique
     float s1 = 0, s2 = 0, g = 0, a = 0;
@@ -102,7 +144,7 @@ struct Arp {
 
 /// Une voix de plus, pour les accords. Elle suit sa piste, avec sa propre note et son propre départ.
 struct Extra {
-    plaits::Voice voice;
+    plaits::Voice voice; Deck deck;
     alignas(16) char ram[65536];
     float note, target, next, want, gates[kLead], chip, amp;
     int soon, fall, wait, low, nextOut, wantOut, sent, still; bool gate, tie, slide;
@@ -110,7 +152,7 @@ struct Extra {
 
 struct Track {
     Extra more[TR_VOICES - 1]; int voices; bool sounding; float norm;
-    plaits::Voice voice;
+    plaits::Voice voice; Wave *wave; Deck deck; double cueFrom, cueSpan;       // cue : la tranche de la note en cours
     alignas(16) char ram[65536];
     float p[TR_PARAMS];
     // la note en cours
@@ -163,7 +205,7 @@ struct Engine {
     int pattern, queued, chainFrom, chainTo, queuedTo;
     double pos;                         // en pas, depuis PLAY
     int pitches, unscaled;              // la gamme commune, et les pistes qui n'y vont pas
-    bool scaled(int k) const { int g = int(t[k].p[TR_ENGINE] + 0.5f); return pitches && !(unscaled >> k & 1) && g != 17 && g != 18 && g < 21; }
+    bool scaled(int k) const { int g = int(t[k].p[TR_ENGINE] + 0.5f); return pitches && !(unscaled >> k & 1) && g != 17 && g != 18 && (g < 21 || (g == TR_WAV && t[k].p[TR_HARM] * TR_WAV_CUTS < 1)); }       // un WAV découpé n'est pas une note
     int tuned(int k, int note) const { int up = int(std::lround(t[k].p[TR_TUNE])); return scaled(k) ? tr_snap(pitches, note + up) - up : note; }
     // le morceau
     struct { uint8_t pattern, turns, mutes, exit; } song[TR_SONG];
@@ -208,6 +250,7 @@ struct Engine {
     void stammer(int k, float sway); float caught(Track &x, int k, int i, float y, float gain);
     int chordal, tonic;                 // la gamme des accords
     void spell(int k, bool tie); bool chord(int k, const float *p, plaits::Patch a, plaits::Modulations m, bool own, float *out, float *aux);
+    float wavGain(const Track &x) const { float v = std::min(1.f, x.vel); return v * (0.4f + 0.6f * v); }
     bool rings(int k, int n) const { if (sent[k] == n) return true; for (const Extra &c : t[k].more) if (c.sent == n) return true; return false; }
     void live(int, int, int);
     void arpKey(int, int, int); void arpBuild(Arp &); void arpFire(int, double at); void arps(double now);
@@ -228,6 +271,8 @@ std::atomic<int> sTake{0}, sTakeBars{0};
 std::atomic<double> sTakeAt{0};
 std::atomic<float> peaks[10], scope[TR_TRACKS][TR_SCOPE];
 std::atomic<uint32_t> scopeAt{0}, hits[TR_TRACKS];
+Ring<Wave *, 4096> spent; std::atomic<float> sHead[TR_TRACKS];       // les WAV dont le fil audio ne se sert plus
+void toss(Wave *w) { if (w) { delete[] w->d; delete w; } }
 std::atomic<double> lfoAt[TR_TRACKS][2];
 std::atomic<float> sTempo; std::atomic<int> sSync;
 std::atomic<int> sPattern, sQueued, sStep[TR_TRACKS], sArp[TR_TRACKS], sNote[TR_TRACKS], sHeard[TR_TRACKS];
@@ -235,17 +280,18 @@ std::atomic<bool> sPlaying, sRec;
 std::atomic<double> sPos; std::atomic<int> sSong{-1}, sTurn{0}, sPassage{0}, sSongNext{-1}, sSongFrom{0};
 std::atomic<float> sDuck;
 
-bool enveloped(int engine) { return (engine >= 2 && engine <= 4) || engine >= 19; }     // moteurs qui ont leur propre enveloppe et leur accent
+bool enveloped(int engine) { return (engine >= 2 && engine <= 4) || (engine >= 19 && engine != TR_WAV); }     // moteurs qui ont leur propre enveloppe et leur accent
 
 void Engine::boot() {
     std::memset(static_cast<void *>(g), 0, sizeof g);
     for (int k = 0; k < TR_TRACKS; k++) {
         Track &x = t[k];
         std::memset(x.ram, 0, sizeof x.ram);
+        toss(x.wave); x.wave = nullptr; x.deck.clear(); x.cueFrom = x.cueSpan = 0;
         stmlib::BufferAllocator a(x.ram, sizeof x.ram);
         x.voice.Init(&a);
         for (Extra &c : x.more) {
-            std::memset(c.ram, 0, sizeof c.ram); stmlib::BufferAllocator b(c.ram, sizeof c.ram); c.voice.Init(&b);
+            c.deck.clear(); std::memset(c.ram, 0, sizeof c.ram); stmlib::BufferAllocator b(c.ram, sizeof c.ram); c.voice.Init(&b);
             c.note = c.target = c.next = c.want = 48; std::fill(c.gates, c.gates + kLead, 0.f); c.chip = c.amp = 0;
             c.soon = c.fall = c.sent = -1; c.wait = c.low = c.nextOut = c.wantOut = c.still = 0; c.gate = c.tie = c.slide = false;
         }
@@ -310,7 +356,7 @@ void Engine::fire(int k, float note, float vel, float gateBlocks, bool slide, co
 /// L'accord de la note qui part : chaque voix reçoit la sienne, et l'heure où elle part.
 void Engine::spell(int k, bool tie) {
     Track &x = t[k];
-    int g = int(x.p[TR_ENGINE] + 0.5f), kind = g == 17 || g == 18 || g >= 21 ? 0 : int(x.p[TR_CHORD] + 0.5f), up = int(std::lround(x.p[TR_TUNE])), out[TR_VOICES], root = int(x.nextNote) + up;
+    int g = int(x.p[TR_ENGINE] + 0.5f), kind = g == 17 || g == 18 || (g >= 21 && g != TR_WAV) ? 0 : int(x.p[TR_CHORD] + 0.5f), up = int(std::lround(x.p[TR_TUNE])), out[TR_VOICES], root = int(x.nextNote) + up;
     x.voices = tr_chord(kind, int(x.p[TR_VOICING] + 0.5f), chordal, tonic, root, out);
     float gap = std::max(0.f, std::min(1.f, x.p[TR_STRUM])) * 0.08f * SR / B;
     for (int j = 0; j < TR_VOICES - 1; j++) {
@@ -776,6 +822,7 @@ void Engine::handle(const Cmd &c) {
         g[c.b] = c.f;
         if (link && c.b == TR_TEMPO && std::fabs(lk_tempo() - c.f) > 0.005) lk_set_tempo(c.f, host + kTakeLead * perFrame);
         break;
+    case WAV: { Track &x = t[c.a]; if (x.wave) spent.push(x.wave); x.wave = c.wave; x.deck.clear(); for (Extra &y : x.more) y.deck.clear(); break; }
     case STEP: steps[c.a][c.b][c.c] = c.s; break;
     case LENGTH: len[c.a][c.b] = uint8_t(c.c); break;
     case REC: rec = c.a; break;
@@ -944,6 +991,7 @@ bool Engine::chord(int k, const float *p, plaits::Patch a, plaits::Modulations m
         if (c.soon >= 0 && c.soon-- == 0) { c.next = c.want; c.nextOut = c.wantOut; c.slide = c.tie; c.wait = kLead; if (!c.tie) c.low = 2; c.gate = true; }
         if (c.wait > 0 && --c.wait == 0) {
             c.target = c.next; if (!c.slide) c.note = c.target;
+            if (!c.slide && a.engine == TR_WAV) c.deck.start(x.cueFrom, x.cueSpan, wavGain(x));
             c.chip = 1;
             int n = std::max(0, std::min(127, c.nextOut));
             if (!(c.slide && c.sent == n)) {
@@ -960,6 +1008,14 @@ bool Engine::chord(int k, const float *p, plaits::Patch a, plaits::Modulations m
         if (!c.gate && c.wait == 0 && c.sent >= 0) hush(c, kTakeLead);
         float level = c.gates[kLead - 3];
         std::copy_backward(c.gates, c.gates + kLead - 1, c.gates + kLead); c.gates[0] = trig;
+        if (a.engine == TR_WAV) {
+            if (x.wave) {
+                float o[plaits::kMaxBlockSize] = {}, r[plaits::kMaxBlockSize] = {};
+                spin(*x.wave, c.deck, c.note + base - TR_WAV_ROOT, p[TR_HOLD] > 0.5f, level > 0.5f, a.timbre, a.decay, x.aux > 1e-4f || p[TR_AUX] > 0, o, r);
+                for (int i = 0; i < B; i++) { out[i] += o[i] * c.amp * 32768; aux[i] += r[i] * c.amp * 32768; }
+            }
+            continue;
+        }
         float chip = 1;
         if (a.engine == 7) {            // la puce : son propre déclin, rapporté à celui de la piste, qui sera appliqué ensuite
             if (p[TR_HOLD] < 0.5f || level < 0.5f) c.chip *= std::exp(-float(B) / SR / (0.02f * std::pow(60.f, a.decay)));
@@ -1023,8 +1079,9 @@ float Engine::caught(Track &x, int k, int i, float y, float gain) {
 
 void Engine::voice(int k, float *l, float *r, float *dl, float *rv) {
     Track &x = t[k];
-    float q[TR_PARAMS]; const float *p = moved(k, q);
+    float q[TR_PARAMS]; const float *p = moved(k, q); bool cue = false;
     if (x.wait > 0 && --x.wait == 0) {
+        cue = !x.nextSlide;
         x.target = x.nextNote; x.vel = x.nextVel;
         sHeard[k].store(int(std::lround(x.target + p[TR_TUNE])), std::memory_order_relaxed);
         if (!x.nextSlide) x.note = x.target;
@@ -1100,7 +1157,22 @@ void Engine::voice(int k, float *l, float *r, float *dl, float *rv) {
         }
     }
     plaits::Voice::Frame f[plaits::kMaxBlockSize];
-    x.voice.Render(a, m, f, B);
+    bool wav = engine == TR_WAV; float wo[plaits::kMaxBlockSize] = {}, wa[plaits::kMaxBlockSize] = {};
+    if (wav) {
+        gain = 1;                       // la force est prise au départ de chaque note : celle d'avant garde la sienne
+        if (x.wave) {
+            if (cue) {
+                int cuts = tr_wav_cuts[std::min(TR_WAV_CUTS - 1, int(a.harmonics * TR_WAV_CUTS))]; double n = x.wave->n;
+                if (cuts > 1) { x.cueSpan = n / cuts; x.cueFrom = x.cueSpan * std::min(cuts - 1, int(a.morph * cuts)); } else { x.cueFrom = std::min(n - 1, std::floor(n * a.morph * 0.999)); x.cueSpan = n - x.cueFrom; }
+                x.deck.start(x.cueFrom, x.cueSpan, wavGain(x));
+            }
+            x.deck.bend *= std::exp(-float(B) / SR / (0.01f * std::pow(100.f, a.decay)));
+            a.note = x.note + p[TR_TUNE] + mod[3] + p[TR_FM_AMT] * x.deck.bend * 24;
+            spin(*x.wave, x.deck, a.note - TR_WAV_ROOT, p[TR_HOLD] > 0.5f, level > 0.5f, a.timbre, a.decay, x.aux > 1e-4f || p[TR_AUX] > 0, wo, wa);
+            const Head &h = x.deck.h[0]; double L = h.len;
+            sHead[k].store(h.on ? float((h.from + (p[TR_AUX] > 0.5f ? std::max(0.0, L - h.rel) : h.rel)) / x.wave->n) : -1, std::memory_order_relaxed);
+        }
+    } else { if (!x.deck.quiet()) { x.deck.clear(); for (Extra &c : x.more) c.deck.clear(); } sHead[k].store(-1, std::memory_order_relaxed); x.voice.Render(a, m, f, B); }
     float yo[plaits::kMaxBlockSize], ya[plaits::kMaxBlockSize], n0 = x.norm;
     bool many = chord(k, p, a, m, enveloped(engine), yo, ya);
 
@@ -1135,7 +1207,7 @@ void Engine::voice(int k, float *l, float *r, float *dl, float *rv) {
     float toss = k < TR_TRACKS && engine != 21 ? 1.8f * thrown : 0;
     uint32_t sc = scopeAt.load(std::memory_order_relaxed);
     for (int i = 0; i < B; i++) {
-        float z = float(i + 1) / B, y = (f[i].out + (f[i].aux - f[i].out) * x.aux) / 32768.f;
+        float z = float(i + 1) / B, y = wav ? wo[i] + (wa[i] - wo[i]) * x.aux : (f[i].out + (f[i].aux - f[i].out) * x.aux) / 32768.f;
         if (many) y = (y + (yo[i] + (ya[i] - yo[i]) * x.aux) / 32768.f) * (n0 + (x.norm - n0) * z);
         if (stammers) y = caught(x, k, i, y, voiced);
         if (crushes) {                  // des paliers serrés près de zéro, comme les vieux échantillonneurs : ce qui est faible garde son grain
@@ -1243,6 +1315,7 @@ void Engine::block() {
 extern "C" {
 
 void tr_boot(void) {
+    { Cmd c; while (uiQ.pop(c)) toss(c.wave); Wave *w; while (spent.pop(w)) toss(w); } for (auto &h : sHead) h = -1;
     uiQ.clear(); midiQ.clear(); midiOut.clear(); sTempo = 120; sSync = 0; written.clear(); take.clear(); stems.clear();
     lost = false; sTake = 0; sTakeBars = 0; sTakeCut = false; sTakeAt = 0; scopeAt = 0;
     for (auto &p : peaks) p = 0;
@@ -1286,7 +1359,16 @@ void tr_render_at(float *l, float *r, uint32_t frames, double host, double perFr
 
 static bool ui(Kind k, int a, int b, int c, float f = 0) { return uiQ.push({k, int16_t(a), int16_t(b), int16_t(c), f, {}}); }
 static bool in(int v, int n) { return v >= 0 && v < n; }
-bool tr_set(int t, int p, float v) { return in(t, TR_TRACKS) && in(p, TR_PARAMS) && std::isfinite(v) && ui(SET, t, p, 0, p == TR_ENGINE ? std::max(0.f, std::min(23.f, v)) : v); }
+bool tr_set(int t, int p, float v) { return in(t, TR_TRACKS) && in(p, TR_PARAMS) && std::isfinite(v) && ui(SET, t, p, 0, p == TR_ENGINE ? std::max(0.f, std::min(float(TR_WAV), v)) : v); }
+bool tr_wav(int t, const float *d, uint32_t n) {
+    Wave *w; while (spent.pop(w)) toss(w);
+    if (!in(t, TR_TRACKS) || n > TR_WAV_MAX) return false;
+    w = nullptr;
+    if (d && n) { w = new Wave{n, new float[n]}; for (uint32_t i = 0; i < n; i++) w->d[i] = std::isfinite(d[i]) ? std::max(-4.f, std::min(4.f, d[i])) : 0; }
+    if (uiQ.push({WAV, int16_t(t), 0, 0, 0, {}, 0, w})) return true;
+    toss(w); return false;
+}
+float tr_wav_head(int t) { return in(t, TR_TRACKS) ? sHead[t].load(std::memory_order_relaxed) : -1; }
 bool tr_set_global(int p, float v) { return in(p, TR_GLOBALS) && std::isfinite(v) && ui(GLOBAL, 0, p, 0, p == TR_TEMPO ? std::max(30.f, std::min(300.f, v)) : v); }
 bool tr_set_step(int p, int t, int s, tr_step v) {
     if (!in(p, TR_PATTERNS) || !in(t, TR_TRACKS) || !in(s, TR_STEPS)) return false;

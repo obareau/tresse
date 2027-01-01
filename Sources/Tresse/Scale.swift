@@ -20,14 +20,14 @@ struct Scale: Equatable {
 
 extension Project {
     /// Cette piste joue-t-elle dans la gamme ?
-    func scaled(_ t: Int) -> Bool { scale.on && !scale.free.contains(t) && !EngineInfo.drums.contains(Int(sounds[t][P.engine])) }
+    func scaled(_ t: Int) -> Bool { scale.on && !scale.free.contains(t) && !EngineInfo.drums.contains(Int(sounds[t][P.engine])) && !Waves.cut(sounds[t]) }
     /// La note qu'on entendra pour celle-ci, avant le TON de la piste.
     func heard(_ t: Int, _ n: Int) -> Int { let up = Int(sounds[t][P.tune]); return scaled(t) ? Int(tr_snap(Int32(scale.pitches), Int32(n + up))) - up : n }
 
     /// La gamme qui va le mieux aux notes déjà posées ; nil s'il n'y en a pas.
     func guessScale() -> Scale? {
         var all = [Double](repeating: 0, count: 12), low = all, total = 0.0
-        for t in 0..<trackCount where !scale.free.contains(t) && !EngineInfo.drums.contains(Int(sounds[t][P.engine])) {
+        for t in 0..<trackCount where !scale.free.contains(t) && !EngineInfo.drums.contains(Int(sounds[t][P.engine])) && !Waves.cut(sounds[t]) {
             let up = Int(sounds[t][P.tune])
             for p in patterns { for s in p.lanes[t].steps.prefix(p.lanes[t].length) where s.on {
                 let n = s.note + up, w = Double(s.len) / 4, c = ((n % 12) + 12) % 12
@@ -79,7 +79,7 @@ final class ScalePanel {
         case nil: break
         }
     }
-    private func drum(_ t: Int) -> Bool { EngineInfo.drums.contains(Int(project().sounds[t][P.engine])) }
+    private func drum(_ t: Int) -> Bool { EngineInfo.drums.contains(Int(project().sounds[t][P.engine])) || Waves.cut(project().sounds[t]) }
 
     private func hint(_ s: Scale) -> String {
         switch hovered {
@@ -132,7 +132,7 @@ final class ScalePanel {
             (on ? (s.on ? Ink.orange : Ink.c(0x7A746C)) : hovered == .track(t) && !d ? Ink.c(0x3A3A3A) : Ink.c(0x1F1F1F)).setFill(); Ink.round(b, 5).fill()
             let c = on ? Ink.black : d ? Ink.c(0xF2F2F2, 0.28) : ink
             Ink.center(Ink.text("\(t + 1)", 13, c, bold: true), b.midX, b.minY + 12)
-            Ink.center(Ink.text(d ? "PERCU" : on ? EngineInfo.all[Int(p.sounds[t][P.engine])].short : "LIBRE", 8, c, bold: true), b.midX, b.minY + 28)
+            Ink.center(Ink.text(d ? (Waves.cut(p.sounds[t]) ? "COUPÉ" : "PERCU") : on ? EngineInfo.all[Int(p.sounds[t][P.engine])].short : "LIBRE", 8, c, bold: true), b.midX, b.minY + 28)
         }
         Ink.text(hint(s), 9.5, soft).draw(at: CGPoint(x: 14, y: 246))
     }

@@ -1,3 +1,4 @@
+import UniformTypeIdentifiers
 import AppKit
 import Carbon.HIToolbox
 import CTresse
@@ -152,6 +153,20 @@ final class Machine: NSView {
         takes.onChange = { [weak self] in self?.braid.needsDisplay = true }
         braid.playTake = { [weak self] in self?.listen($0) }
         braid.takeMenu = { [weak self] in self?.takeMenu($0) ?? NSMenu() }
+        registerForDraggedTypes([.fileURL])
+        braid.wav.track = { [weak self] in self?.track ?? 0 }
+        braid.wav.project = { [weak self] in self?.store.project ?? Project() }
+        braid.wav.lost = { [weak self] in self?.store.missing.contains($0) ?? false }
+        braid.wav.step = { [weak self] in self?.step }
+        braid.wav.playing = { [weak self] in self?.pattern ?? 0 }
+        braid.wav.act = { [weak self] in self?.wavSpot($0) }
+        braid.wav.hold = { [weak self] on in if on { self?.settle(); self?.store.begin() } else { self?.store.end("Tranche") } }
+        braid.wav.aim = { [weak self] v in
+            guard let self, self.engine(self.track) == Waves.engine else { return }
+            if let i = self.chosen { self.editStep(i) { $0.lock[P.morph] = v }; self.redraw(.pad(self.track, i % 16)) } else { let t = self.track; self.store.edit { $0.sounds[t][P.morph] = v } }
+            self.redraw(.dial(.param(P.morph)))
+        }
+        braid.wav.listen = { [weak self] in guard let self, self.chosen == nil else { return }; self.taste(self.plainNote, 0.35) }
         braid.openFolder = { [weak self] in guard let self else { return }; self.folderMenu().popUp(positioning: nil, at: self.braid.folderCorner, in: self.braid) }
         let t = Timer(timeInterval: 1 / 60, repeats: true) { [weak self] _ in self?.tick() }
         RunLoop.main.add(t, forMode: .common)
@@ -188,6 +203,7 @@ final class Machine: NSView {
     private var lane: Lane { store.project.patterns[pattern].lanes[track] }
     private var step: Step? { chosen.map { lane.steps[$0] } }
     private func editStep(_ i: Int, _ f: (inout Step) -> Void) { store.edit { f(&$0.patterns[pattern].lanes[track].steps[i]) } }
+    var saying: String? { said?.0 }
     func tell(_ s: String) { said = (s, CACurrentMediaTime() + 4); redraw(captionBox) }
 
     /// La note que prendra un nouveau pas.
@@ -699,6 +715,7 @@ final class Machine: NSView {
         let v = at ?? value(d)
         switch d {
         case .param(P.morph) where engine(track) == Speech.engine: return Speech.word(value(.param(P.harm)), v)
+        case .param(P.morph) where engine(track) == Waves.engine: let n = Waves.cuts(value(.param(P.harm))); return n > 1 ? "TRANCHE \(Waves.slice(v, of: n) + 1)" : Say.percent(v)
         case .param(let p): return Say.param(p, v, engine: engine(track))
         case .global(let g): return Say.global(g, v)
         case .step(let i):
@@ -719,7 +736,7 @@ final class Machine: NSView {
     func soundName(_ t: Int) -> String {
         let n = store.project.labels[t]
         guard !n.isEmpty else { return "SON LIBRE" }
-        return Presets.all.contains { $0.presets.contains { $0.name == n && $0.same(as: store.project.sounds[t]) } } ? n : n + " *"
+        return Presets.all.contains { $0.presets.contains { $0.name == n && $0.same(as: store.project.sounds[t]) && ($0.wave.isEmpty || $0.wave == store.project.waves[t]) } } ? n : n + " *"
     }
     @objc func toggleSounds() { show(.sounds) }
     @objc func toggleMotifs() {
@@ -730,7 +747,7 @@ final class Machine: NSView {
         if store.aiming, braid.open != .macro { toggleAiming() }         // l'écran fermé, on ne vise plus
         showPlace()
         redraw(.sounds); redraw(.motifs); redraw(.shelf); redraw(.split); redraw(.arp)
-        redraw(.song); redraw(.scale); redraw(.lfo); redraw(.vary); redraw(.moves); redraw(.chord); redraw(.macro)
+        redraw(.song); redraw(.scale); redraw(.lfo); redraw(.vary); redraw(.moves); redraw(.chord); redraw(.macro); redraw(.wav)
         if braid.open == .takes { takes.reload(except: recorder.writing) }
     }
     /// Ouvre le catalogue là où la piste a son son ; sinon à la famille qui ressemble à son moteur.
@@ -738,7 +755,7 @@ final class Machine: NSView {
         guard braid.open == .sounds else { return }
         if let (f, i) = place(track) { braid.family = f; braid.reveal(i) } else { braid.family = guess }
     }
-    private var guess: Int { [21: 0, 22: 1, 23: 2, 20: 3, 18: 3, 0: 4, 2: 4, 14: 7, 6: 8, 15: 9, 16: 10, 17: 10][engine(track)] ?? 5 }
+    private var guess: Int { [21: 0, 22: 1, 23: 2, 20: 3, 18: 3, 0: 4, 2: 4, 14: 7, 6: 8, 15: 9, 16: 10, 17: 10, Waves.engine: Presets.families.count - 1][engine(track)] ?? 5 }
     /// Où se trouve le son d'une piste dans le catalogue.
     private func place(_ t: Int) -> (Int, Int)? {
         let n = store.project.labels[t], e = store.project.sounds[t][P.engine]
@@ -747,7 +764,7 @@ final class Machine: NSView {
     }
     private func loadSound(_ p: Preset) {
         let t = track, empty = !store.project.patterns.contains { !$0.lanes[t].isEmpty }
-        store.change("Son") { $0.sounds[t] = p.applied(to: $0.sounds[t]); $0.labels[t] = p.name }
+        store.change("Son") { $0.put(p, on: t) }
         if empty { lastNote[t] = p.root }
         needsDisplay = true
         // en lecture, le motif le fait déjà entendre
@@ -783,9 +800,9 @@ final class Machine: NSView {
         let kit = braid.withKit ? m.kit : nil, q = pattern, t = track
         let roots = (0..<trackCount).map { i in m.whole ? kit?[i].root ?? home(i) : i == t ? kit?[0].root ?? home(i) : 0 }
         store.change("Motif") { p in
-            if let k = kit, !m.whole { p.sounds[t] = k[0].applied(to: p.sounds[t]); p.labels[t] = k[0].name; if let a = m.arps { p.arps[t] = a[0] } }
+            if let k = kit, !m.whole { p.put(k[0], on: t); if let a = m.arps { p.arps[t] = a[0] } }
             else if let k = kit {
-                for i in 0..<trackCount { p.sounds[i] = k[i].mixed(to: p.sounds[i]); p.labels[i] = k[i].name }
+                for i in 0..<trackCount { p.put(k[i], on: i, mixed: true) }
                 if let a = m.arps { p.arps = a }; if let s = m.scale { p.scale = s }; if let t = m.tone, !p.scale.on { p.scale.root = t.root; p.scale.mode = t.mode }
                 if tr_link_peers() == 0 { p.global[G.tempo] = G.all[G.tempo].clamp(m.tempo) }; p.global[G.swing] = G.all[G.swing].clamp(m.swing)
             }
@@ -840,12 +857,95 @@ final class Machine: NSView {
         let idea = taken.contains(now) ? now : free(now.isEmpty ? "MON SON" : now, taken.union(Presets.families.flatMap { $0.presets.map(\.name) }))
         guard let n = askName("Garder le son de la piste \(t + 1)", "Il rejoindra LES TIENS.", idea, taken) else { return }
         do {
-            try Presets.keep(Preset(name: n, root: freshNote(t), sound: store.project.sounds[t]))
+            try Presets.keep(Preset(name: n, root: freshNote(t), sound: store.project.sounds[t], wave: engine(t) == Waves.engine ? store.project.waves[t] : ""))
             store.change("Nom du son") { $0.labels[t] = n }
             if braid.open == .sounds { braid.family = Presets.families.count }
             tell("Gardé dans SONS, LES TIENS : \(n)")
         } catch { NSAlert(error: error).runModal() }
     }
+    // MARK: les WAV
+
+    /// La note où un WAV joue à sa vitesse, TON compris.
+    private var plainNote: Int { max(0, min(127, Int(TR_WAV_ROOT) - Int(sound[P.tune]))) }
+    @objc func toggleWavPanel() {
+        let t = track
+        if braid.open != .wav, engine(t) != Waves.engine, !store.project.waves[t].isEmpty, !store.missing.contains(t) { layWave(store.project.waves[t], on: t) }
+        show(.wav); needsDisplay = true
+    }
+    @objc func chooseWav() {
+        let p = NSOpenPanel(); p.allowedContentTypes = [.audio]; p.message = "Quel son poser sur la piste \(track + 1) ?"; p.prompt = "Poser"
+        releaseAll()
+        if p.runModal() == .OK, let u = p.url { lay(u, on: track) }
+    }
+    /// Copie un fichier dans la bibliothèque et le pose sur une piste.
+    @discardableResult func lay(_ u: URL, on t: Int) -> Bool {
+        do {
+            let (w, short) = try Waves.take(u)
+            layWave(w.id, on: t); track = t; chosen = nil
+            if braid.open != .wav { show(.wav) }
+            braid.needsDisplay = true; needsDisplay = true
+            tell("\(Waves.title(w.id)) est sur la piste \(t + 1)" + (short ? " · trop long : seules ses trois premières minutes" : " · TRANCHES pour le découper"))
+            if !state.playing || lane.isEmpty { taste(plainNote, 0.35) }
+            return true
+        } catch { let a = NSAlert(); a.messageText = "« \(u.lastPathComponent) » ne peut pas aller sur une piste."; a.informativeText = error.localizedDescription; a.runModal(); return false }
+    }
+    /// Un autre WAV sur une piste WAV garde tous les réglages ; sinon il arrive entier, à sa vitesse.
+    private func layWave(_ id: String, on t: Int) {
+        guard let w = Waves.get(id) else { return }
+        let was = engine(t); settle()
+        store.change("WAV") { p in
+            p.waves[t] = id; p.sounds[t][P.trim] = w.trim; p.labels[t] = Waves.title(id)
+            guard was != Waves.engine else { return }
+            var s = P.all.map(\.start); s[P.engine] = Float(Waves.engine); s[P.harm] = Waves.harm(1); s[P.timbre] = 1; s[P.morph] = 0; s[P.decay] = 1; s[P.trim] = w.trim
+            for k in [P.filter, P.drive, P.delay, P.reverb, P.pan, P.level, P.mute, P.glide] { s[k] = p.sounds[t][k] }
+            p.sounds[t] = s
+            // les notes d'une percussion n'étaient pas des hauteurs, ni ses verrous des tranches
+            let drum = EngineInfo.drums.contains(was)
+            for q in p.patterns.indices { for i in p.patterns[q].lanes[t].steps.indices {
+                if drum, p.patterns[q].lanes[t].steps[i].on { p.patterns[q].lanes[t].steps[i].note = Int(TR_WAV_ROOT) }
+                p.patterns[q].lanes[t].steps[i].lock = SIMD4(repeating: -1)
+            }; for k in [P.harm, P.timbre, P.morph, P.decay] { p.patterns[q].lanes[t].motion[k] = nil } }
+        }
+        lastNote[t] = Int(TR_WAV_ROOT)
+    }
+    private func wavSpot(_ s: WavPanel.Spot) {
+        let t = track
+        switch s {
+        case .choose: chooseWav()
+        case .catalog: show(.sounds); braid.family = Presets.families.count - 1
+        case .wave: break
+        case .tempo:
+            guard let w = Waves.get(store.project.waves[t]) else { return }
+            if state.sync == 1 || state.sync == 2 { return tell("Le tempo vient de l'horloge MIDI reçue") }
+            let v = G.all[G.tempo].clamp(Float(w.tempo)); store.change("Tempo du WAV") { $0.global[G.tempo] = v }
+        case .cut(let i): settle(); store.change("Tranches") { let was = Waves.cuts($0.sounds[t][P.harm]), n = Waves.pieces[i]; $0.sounds[t][P.harm] = Waves.harm(n); if n == 1 || was == 1 { $0.sounds[t][P.morph] = 0 } }
+        case .back: settle(); store.change("Envers") { $0.sounds[t][P.aux] = $0.sounds[t][P.aux] > 0.5 ? 0 : 1 }
+        case .loop: settle(); store.change("Tenue") { $0.sounds[t][P.hold] = $0.sounds[t][P.hold] > 0.5 ? 0 : 1 }
+        case .sow(let how):
+            guard let w = Waves.get(store.project.waves[t]) else { return }
+            let q = pattern, note = plainNote; settle()
+            store.change("Poser les tranches") { p in
+                if Waves.cuts(p.sounds[t][P.harm]) == 1 { p.sounds[t][P.harm] = Waves.harm(16); p.sounds[t][P.morph] = 0 }
+                var l = Waves.sown(w, Waves.cuts(p.sounds[t][P.harm]), how, note: note); l.motion = p.patterns[q].lanes[t].motion; l.motion[P.morph] = nil; l.motion[P.harm] = nil
+                p.patterns[q].lanes[t] = l
+            }
+            chosen = nil; if page * 16 >= lane.length { page = 0 }
+            tell("Les tranches sont sur les pas, dans le motif \(q + 1)" + (state.playing ? "" : " — espace pour les entendre"))
+        }
+        needsDisplay = true; braid.needsDisplay = true
+    }
+    private func dropped(_ i: NSDraggingInfo) -> (URL, Int)? {
+        guard let u = (i.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL])?.first, UTType(filenameExtension: u.pathExtension)?.conforms(to: .audio) == true else { return nil }
+        let p = convert(i.draggingLocation, from: nil), q = CGPoint(x: (p.x - origin.x) / scale, y: (p.y - origin.y) / scale)
+        switch Face.hit(q) { case .track(let t), .level(let t), .mute(let t), .solo(let t), .pad(let t, _): return (u, t); default: return (u, track) }
+    }
+    override func draggingEntered(_ i: NSDraggingInfo) -> NSDragOperation { draggingUpdated(i) }
+    override func draggingUpdated(_ i: NSDraggingInfo) -> NSDragOperation {
+        guard let (_, t) = dropped(i) else { return [] }
+        tell("Lâche : le son ira sur la piste \(t + 1)"); return .copy
+    }
+    override func performDragOperation(_ i: NSDraggingInfo) -> Bool { guard let (u, t) = dropped(i) else { return false }; DispatchQueue.main.async { self.lay(u, on: t) }; return true }
+
     @objc func keepMacro() {
         if store.aiming { toggleAiming() }; settle()
         let m = store.project.macro, taken = Set(Macros.mine.map(\.name)), now = m.name.hasSuffix(" *") ? String(m.name.dropLast(2)) : m.name
@@ -1046,7 +1146,8 @@ final class Machine: NSView {
     }
     private func takeMenu(_ t: Take) -> NSMenu {
         func attempt(_ f: () throws -> Void) { do { try f() } catch { NSAlert(error: error).runModal() }; takes.reload(except: recorder.writing) }
-        return menu([Item(takes.playing == t.url ? "Arrêter" : "Écouter") { [weak self] in self?.listen(t) }, .separator(),
+        return menu([Item(takes.playing == t.url ? "Arrêter" : "Écouter") { [weak self] in self?.listen(t) },
+                     Item("Poser sur la piste \(track + 1)") { [weak self] in guard let self else { return }; self.takes.stop(); self.lay(t.url, on: self.track) }, .separator(),
                      Item("Renommer…") { [weak self] in
                          guard let self, let n = self.askName("Renommer la prise", t.name, t.name, [], yes: "Renommer", free: true), n != t.name else { return }
                          attempt { _ = try self.takes.rename(t, n) }
@@ -1085,6 +1186,7 @@ final class Machine: NSView {
         case .lfo: toggleLfoPanel()
         case .vary: toggleVaryPanel()
         case .moves: toggleMovesPanel()
+        case .wav: toggleWavPanel()
         case .macro: if shift { toggleAiming() } else { toggleMacroPanel() }
         case .chord: if shift { setChord(P.chord, sound[P.chord] > 0 ? 0 : 1) } else { toggleChordPanel() }
         case .scale: if shift { editScale("Gamme") { $0.on.toggle() } } else { toggleScalePanel() }
@@ -1451,6 +1553,15 @@ final class Machine: NSView {
         case .moves:
             let open = braid.open == .moves, k = Ink.key(r, 6, down: down || open, open ? Ink.orange : Ink.cap)
             Ink.center(Ink.text("MOUVEMENTS", 9, open ? Ink.black : lane.motion.isEmpty ? Ink.paper : Ink.orange, bold: true), k.midX, k.midY)
+        case .wav:
+            let on = engine(track) == Waves.engine, k = Ink.key(r, 6, down: down || on, on ? Ink.orange : Ink.cap), ink = on ? Ink.black : Ink.paper, id = store.project.waves[track], w = id.isEmpty ? nil : Waves.get(id)
+            Ink.text("WAV", 10.5, ink, bold: on).draw(at: CGPoint(x: k.minX + 12, y: k.midY - 6.5))
+            if let w = w {                              // son onde en petit, et son nom
+                var n = Waves.title(id)
+                while n.count > 1, Ink.text(n, 9, ink).size().width > 72 { n = String(n.dropLast(n.hasSuffix("…") ? 2 : 1)) + "…" }
+                Ink.text(n, 9, ink).draw(at: CGPoint(x: k.minX + 48, y: k.midY - 5.5))
+                for i in 0..<34 { let m = w.shape.count, v = w.shape[(i * m / 34)..<((i + 1) * m / 34)].map { max($0.high, -$0.low) }.max() ?? 0, h = max(1, CGFloat(v) * 16); ink.withAlphaComponent(on ? 1 : 0.55).setFill(); CGRect(x: k.maxX - 76 + CGFloat(i) * 2, y: k.midY - h / 2, width: 1.2, height: h).fill() }
+            } else { Ink.text("glisse un son ici", 9, ink.withAlphaComponent(0.6)).draw(at: CGPoint(x: k.minX + 48, y: k.midY - 5.5)) }
         case .macro:
             let open = braid.open == .macro, on = store.aiming, live = [grabbed, hover].contains(.dial(.global(G.macro))) || macroNow > 0, k = Ink.key(r, 6, down: down || open, open ? Ink.orange : Ink.cap)
             Ink.center(Ink.text(on ? "VISER" : live ? "\(Int((macroNow * 100).rounded())) %" : "MACRO", 10.5, open ? Ink.black : store.project.macro.aims.isEmpty ? Ink.paper : Ink.orange, bold: true, kern: 1), k.midX, k.midY)
@@ -1502,6 +1613,8 @@ final class Machine: NSView {
             if engine(t) == Speech.engine, s.lock[P.morph] >= 0 {               // un pas qui parle montre son mot
                 let w = Speech.word(s.lock[P.harm] >= 0 ? s.lock[P.harm] : store.project.sounds[t][P.harm], s.lock[P.morph])
                 Ink.center(Ink.text(String(w.prefix(8)), w.count > 6 ? 7.5 : 9.5, ink, bold: true), r.midX, r.maxY - 10)
+            } else if engine(t) == Waves.engine, case let n = Waves.cuts(s.lock[P.harm] >= 0 ? s.lock[P.harm] : store.project.sounds[t][P.harm]), n > 1 {     // une tranche montre son numéro
+                Ink.center(Ink.text("\(Waves.slice(s.lock[P.morph] >= 0 ? s.lock[P.morph] : store.project.sounds[t][P.morph], of: n) + 1)", 11, ink, bold: true), r.midX, r.maxY - 10)
             } else { Ink.center(Ink.text(Say.note(max(0, store.project.heard(t, s.note))), 9.5, ink, bold: true), r.midX, r.maxY - 10) }
             ink.setFill()
             if s.ratchet > 1 { for j in 0..<s.ratchet { CGRect(x: r.minX + 6 + CGFloat(j) * 6, y: r.minY + 8, width: 4, height: 4).fill() } }
@@ -1532,13 +1645,18 @@ final class Machine: NSView {
         if n % 12 == 0 { Ink.center(Ink.text("DO\(octave + n / 12)", 8.5, ink), k.midX, k.maxY - 9) }
     }
 
+    /// Le nom d'un bouton : sur un WAV, ceux qui changent de rôle le disent.
+    private func title(_ d: Dial) -> String {
+        guard case .param(let p) = d, engine(track) == Waves.engine else { return spec(d).name }
+        return [P.harm: "DÉCOUPE", P.timbre: "LONGUEUR", P.morph: Waves.cuts(value(.param(P.harm))) > 1 ? "TRANCHE" : "DÉPART", P.aux: "ENVERS"][p] ?? spec(d).name
+    }
     private func drawDial(_ d: Dial, _ r: CGRect) {
         let k = spec(d), v = shown(d), dark: Bool, small = r.width < 30
         if case .step = d { dark = true } else { dark = false }
         let dead = dark && step == nil, ink = dark ? Ink.paper : Ink.black, live = grabbed == .dial(d) || hover == .dial(d), lock = locked(d)
         let c = CGPoint(x: r.midX, y: r.midY), rad = r.width / 2
         // au repos le nom, sous la main la valeur
-        let show = live && !dead, name = show ? say(d, v) : k.name
+        let show = live && !dead, name = show ? say(d, v) : title(d)
         let size: CGFloat = small ? 8 : rad > 30 ? 11.5 : rad > 18 ? 9.5 : 8.5
         let big = d == .global(G.macro)                 // son nom et sa valeur sont sur sa touche, au-dessus
         if !big { Ink.center(Ink.text(name, show && !small ? size + 1 : size, show && !dark ? Ink.c(0xB84A00) : show ? Ink.orange : ink.withAlphaComponent(dead ? 0.3 : 1), bold: true, kern: small || rad < 30 ? 0 : 1), c.x, r.minY - (small ? 8 : rad > 30 ? 16 : 12)) }
@@ -1620,6 +1738,7 @@ final class Machine: NSView {
         case .vary: return "VARIER — des versions voisines du motif \(pattern + 1), à écouter d'un clic · l'original reste là"
         case .chord: return "ACCORD — piste \(track + 1) : " + Say.param(P.chord, sound[P.chord], engine: 0) + " · chaque note joue un accord de la gamme · Majuscule-clic : marche, arrêt"
         case .moves: return "MOUVEMENTS — les boutons qui bougent dans ce motif, sur la piste \(track + 1) · REC et lecture, puis tourne un bouton"
+        case .wav: return "WAV — " + (store.project.waves[track].isEmpty ? "un son à toi sur la piste \(track + 1) : glisse un fichier sur la façade, ou une prise depuis l'étagère" : Waves.title(store.project.waves[track]) + " · le découper, le retourner, poser ses tranches sur les pas")
         case .macro: return "MACRO — un seul bouton en tourne plusieurs : douze macros prêtes, ou la tienne · Majuscule-clic : viser des boutons"
         case .lfo: return "LFO — les deux LFO de la piste \(track + 1) : leur forme, leur vitesse, ce qu'ils font bouger · les trois boutons du dessus règlent le premier"
         case .scale: return "GAMME — " + (store.project.scale.on ? store.project.scale.name : "arrêtée") + " · accorde les pistes mélodiques entre elles · Majuscule-clic ou clic droit : marche, arrêt"
@@ -1645,12 +1764,16 @@ final class Machine: NSView {
             if case .param(let p) = d {
                 let e = EngineInfo.all[engine(track)]
                 if p < 3 { h = [e.h, e.t, e.m][p] }
+                if engine(track) == Waves.engine {
+                    if [P.color, P.timbreAmt, P.morphAmt].contains(p) { h = "sans effet sur un WAV" }
+                    if p == P.aux { h = "fond le son vers le même, joué à l'envers" }; if p == P.hold { h = "la part choisie tourne en boucle tant que dure la note" }; if p == P.decay { h = "à fond : le son va jusqu'à son bout ; moins : il s'éteint avant" }
+                }
                 if EngineInfo.enveloped(engine(track)), p == P.decay || p == P.color || p == P.hold { h = p == P.decay ? "ce moteur a sa propre enveloppe ; DECAY règle ici celle des ENV" : "sans effet : ce moteur a sa propre enveloppe" }
                 if p < 4, chosen != nil { h += locked(d) ? " · VERROU sur ce pas, clic droit : l'ôter" : " · tourner : verrouille ce pas" }
                 else if store.project.macro.aims[Aim(t: track, p: p)] != nil, macroNow > 0 { h += " · MACRO le tire vers son arrivée" }
                 else if lane.motion[p] != nil { h += " · il bouge dans ce motif, clic droit : voir ou effacer" }
             }
-            return "\(k.name) \(say(d)) — \(h)"
+            return "\(title(d)) \(say(d)) — \(h)"
         }
     }
     private func drawCaption() {

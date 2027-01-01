@@ -63,7 +63,7 @@ enum P {
         Knob(5, "env-hauteur", "ENV > HAUT.", -1, 1, 0, "l'enveloppe pousse la hauteur"),
         Knob(6, "env-timbre", "ENV > TIMB.", -1, 1, 0, "l'enveloppe pousse TIMBRE"),
         Knob(7, "env-morph", "ENV > MORPH", -1, 1, 0, "l'enveloppe pousse MORPH"),
-        Knob(8, "moteur", "MOTEUR", 0, 23, 8, steps: 24, "l'oscillateur Plaits de la piste"),
+        Knob(8, "moteur", "MOTEUR", 0, Float(TR_WAV), 8, steps: Int(TR_WAV) + 1, "l'oscillateur Plaits de la piste, ou son WAV"),
         Knob(9, "accord", "TON", -24, 24, 0, steps: 49, "transpose la piste, en demi-tons"),
         Knob(10, "aux", "OUT > AUX", 0, 1, 0, "fond la sortie OUT de Plaits vers sa variante AUX"),
         Knob(11, "tenue", "TENUE", 0, 1, 0, steps: 2, "la note dure tant que le pas dure"),
@@ -135,6 +135,14 @@ struct Project: Equatable {
     var patterns = [Pattern](repeating: Pattern(), count: patternCount)
     var arps = [Arp](repeating: Arp(), count: trackCount)
     var song = Song(), scale = Scale(), macro = Macro()
+    /// Le WAV de chaque piste, par son nom dans la bibliothèque ; vide : aucun.
+    var waves = [String](repeating: "", count: trackCount)
+    /// Pose un son sur une piste, avec son WAV s'il en a un. `mixed` : avec son niveau et sa place.
+    mutating func put(_ p: Preset, on t: Int, mixed: Bool = false) {
+        sounds[t] = mixed ? p.mixed(to: sounds[t]) : p.applied(to: sounds[t]); labels[t] = p.name; if !p.wave.isEmpty { waves[t] = p.wave }
+    }
+    /// Les pistes qui jouent un WAV.
+    var sampled: [Int] { (0..<trackCount).filter { Int(sounds[$0][P.engine]) == Waves.engine && !waves[$0].isEmpty } }
     /// La durée d'une partie, en pas.
     func steps(_ p: SongPart) -> Int { patterns[p.pattern].longest * p.turns }
     var songSteps: Int { song.parts.reduce(0) { $0 + steps($1) } }
@@ -157,13 +165,16 @@ private struct FileSong: Codable { var joue: Bool?, boucle: Bool?, parties: [Fil
 private struct FileScale: Codable { var joue: Bool?, tonique: String, mode: String, libres: [Int]? }
 private struct FileProject: Codable {
     var format = "tresse", version = 1, nom: String, sons: [String]?, general: [String: Float], pistes: [[String: Float]], motifs: [FilePattern], arpeges: [FileArp]?, morceau: FileSong?, gamme: FileScale?, macro: FileMacro?
+    /// Le WAV de chaque piste ; et, dans un projet enregistré, les fichiers eux-mêmes.
+    var wav: [String]?, fichiers: [String: Data]?
 }
 
 extension Project {
     struct Unreadable: LocalizedError { var errorDescription: String? { "Ce fichier n'est pas un projet Tresse." } }
     struct TooNew: LocalizedError { var errorDescription: String? { "Ce projet vient d'une version plus récente de Tresse." } }
 
-    func encoded() throws -> Data {
+    /// `carrying` : avec les WAV dedans, pour un projet qui voyage.
+    func encoded(carrying: Bool = false) throws -> Data {
         func filed(_ m: Motion) -> FileMotion { FileMotion(longueur: m.length, points: m.points.prefix(1 + (m.points.lastIndex { $0 > Motion.none / 2 } ?? 0)).map { $0 > Motion.none / 2 ? $0 : nil }) }
         func named(_ v: [Float], _ k: [Knob]) -> [String: Float] { Dictionary(uniqueKeysWithValues: zip(k.map(\.key), v)) }
         let motifs = patterns.enumerated().compactMap { q, p -> FilePattern? in
@@ -191,16 +202,22 @@ extension Project {
                                                       vise: macro.aims.sorted { ($0.key.t, $0.key.p) < ($1.key.t, $1.key.p) }.map { FileAim(piste: $0.t == Aim.general ? nil : $0.t + 1, reglage: $0.knob.key, arrivee: $1) })
         let e = JSONEncoder()
         e.outputFormatting = [.prettyPrinted, .sortedKeys]
-        return try e.encode(FileProject(nom: name, sons: labels, general: named(global, G.all), pistes: sounds.map { named($0, P.all) }, motifs: motifs, arpeges: arpeges.isEmpty ? nil : arpeges, morceau: morceau, gamme: gamme, macro: vise))
+        var files: [String: Data] = [:]
+        if carrying { for t in sampled where !Waves.isOurs(waves[t]) { guard let d = Waves.data(waves[t]) else { throw Waves.Missing(name: Waves.title(waves[t])) }; files[waves[t]] = d } }
+        // une version d'avant les WAV refuse ce projet, plutôt que de le jouer faux
+        return try e.encode(FileProject(version: sounds.contains { Int($0[P.engine]) == Waves.engine } ? 2 : 1, nom: name, sons: labels, general: named(global, G.all), pistes: sounds.map { named($0, P.all) }, motifs: motifs, arpeges: arpeges.isEmpty ? nil : arpeges, morceau: morceau, gamme: gamme, macro: vise, wav: waves.allSatisfy(\.isEmpty) ? nil : waves, fichiers: files.isEmpty ? nil : files))
     }
 
+    /// Les WAV qu'un fichier apporte, à ranger dans la bibliothèque avant de l'ouvrir.
+    static func cargo(_ data: Data) -> [String: Data] { (try? JSONDecoder().decode(FileProject.self, from: data))?.fichiers ?? [:] }
     init(data: Data) throws {
         guard let f = try? JSONDecoder().decode(FileProject.self, from: data), f.format == "tresse" else { throw Unreadable() }
-        guard f.version <= 1 else { throw TooNew() }
+        guard f.version <= 2 else { throw TooNew() }
         self.init()
         func read(_ d: [String: Float], _ k: [Knob]) -> [Float] { k.map { $0.clamp(d[$0.key] ?? $0.start) } }
         name = f.nom
         for (t, n) in (f.sons ?? []).prefix(trackCount).enumerated() { labels[t] = n }
+        for (t, n) in (f.wav ?? []).prefix(trackCount).enumerated() where Waves.valid(n) { waves[t] = n }
         global = read(f.general, G.all)
         for (t, d) in f.pistes.prefix(trackCount).enumerated() { sounds[t] = read(d, P.all) }
         for a in f.arpeges ?? [] where (1...trackCount).contains(a.piste) { arps[a.piste - 1].v = read(a.reglages, A.all); arps[a.piste - 1].motif = ArpMotif.named[a.motif] == nil ? "" : a.motif }
@@ -250,7 +267,7 @@ extension Project {
     }
 }
 
-// MARK: les 24 oscillateurs
+// MARK: les 24 oscillateurs, et les WAV
 
 struct EngineInfo {
     let short: String, name: String, h: String, t: String, m: String
@@ -279,16 +296,18 @@ struct EngineInfo {
         .init(short: "KICK", name: "GROSSE CAISSE", h: "mordant et saturation", t: "brillance", m: "durée"),
         .init(short: "CAISSE", name: "CAISSE CLAIRE", h: "de la peau au timbre", t: "équilibre des modes", m: "durée"),
         .init(short: "HAT", name: "CHARLESTON", h: "du métal au bruit", t: "coupure du passe-haut", m: "durée"),
+        .init(short: "WAV", name: "TON WAV", h: "en combien de tranches", t: "la part jouée de la tranche", m: "la tranche, ou le départ s'il est entier"),
     ]
     /// Bruit, particules et percussions : leur hauteur n'est pas une note.
     static let drums: Set<Int> = [17, 18, 21, 22, 23]
     /// Ceux qui ont leur propre enveloppe : DECAY et COULEUR n'y règlent que les ENV.
-    static func enveloped(_ e: Int) -> Bool { (2...4).contains(e) || e >= 19 }
+    static func enveloped(_ e: Int) -> Bool { (2...4).contains(e) || (19..<Waves.engine).contains(e) }
     static let chords = ["OCTAVE", "QUINTE", "SUS4", "MIN", "MIN7", "MIN9", "MIN11", "69", "MAJ9", "MAJ7", "MAJ"]
     /// Ce que vaut HARMONICS quand il choisit dans une liste.
     static func choice(_ e: Int, _ v: Float) -> String? {
         switch e {
         case 6, 7, 14: return chords[min(10, Int(v * 11))]
+        case Waves.engine: let n = Waves.cuts(v); return n == 1 ? "ENTIER" : "\(n) TRANCHES"
         case 2, 3, 4: return "SON \(min(31, Int(v * 1.02 * 32)) + 1)"
         default: return nil
         }

@@ -94,7 +94,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         machine.reset()
     }
     private func open(_ u: URL) {
-        do { swap(try Project(data: Data(contentsOf: u))); NSDocumentController.shared.noteNewRecentDocumentURL(u) } catch {
+        do { let d = try Data(contentsOf: u), p = try Project(data: d); try Waves.unpack(Project.cargo(d)); swap(p); NSDocumentController.shared.noteNewRecentDocumentURL(u) } catch {
             let a = NSAlert(); a.messageText = "Impossible d'ouvrir « \(u.lastPathComponent) »."; a.informativeText = error.localizedDescription; a.runModal()
         }
     }
@@ -111,7 +111,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         p.beginSheetModal(for: window) { [weak self] r in
             guard let self, r == .OK, let u = p.url else { return }
             self.store.edit { $0.name = u.deletingPathExtension().lastPathComponent }
-            do { try self.store.project.encoded().write(to: u, options: .atomic); self.machine.tell("Projet enregistré : \(u.lastPathComponent)") } catch {
+            do { try self.store.project.encoded(carrying: true).write(to: u, options: .atomic); self.machine.tell("Projet enregistré : \(u.lastPathComponent)") } catch {
                 let a = NSAlert(); a.messageText = "Le projet n'a pas pu être enregistré."; a.informativeText = error.localizedDescription; a.runModal()
             }
         }
@@ -133,6 +133,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     @objc func buildSong() { machine.buildSong() }
     @objc func chords() { machine.toggleChordPanel() }
     @objc func moves() { machine.toggleMovesPanel() }
+    @objc func wav() { machine.toggleWavPanel() }
+    @objc func chooseWav() { machine.chooseWav() }
     @objc func macro() { machine.toggleMacroPanel() }
     @objc func keepMacro() { machine.keepMacro() }
     @objc func aim() { machine.toggleAiming() }
@@ -244,7 +246,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                        item("Enregistrer une prise", #selector(take), "r"), item("Garder aussi chaque piste", #selector(split)), item("Étagère des prises", #selector(shelf), "R"), item("Ouvrir le dossier des prises", #selector(showTakes)), item("Choisir le dossier des prises…", #selector(chooseTakes))])
         sub("Édition", [item("Annuler", #selector(undoIt), "z"), item("Rétablir", #selector(redoIt), "Z")])
         let after = item("Suivant", #selector(soundAfter), String(UnicodeScalar(NSDownArrowFunctionKey)!)), before = item("Précédent", #selector(soundBefore), String(UnicodeScalar(NSUpArrowFunctionKey)!))
-        sub("Son", [item("Parcourir les sons", #selector(sounds), "b"), after, before, .separator(), item("Régler les deux LFO", #selector(lfo), "L"), .separator(), item("Garder le son de la piste…", #selector(keepSound), "g")])
+        sub("Son", [item("Parcourir les sons", #selector(sounds), "b"), after, before, .separator(), item("Régler les deux LFO", #selector(lfo), "L"), .separator(), item("Poser un WAV sur la piste…", #selector(chooseWav), "i"), item("Découper le WAV de la piste", #selector(wav), "I"), .separator(), item("Garder le son de la piste…", #selector(keepSound), "g")])
         sub("Arpège", [item("Régler l'arpégiateur", #selector(arp), "E"), item("Marche, arrêt sur cette piste", #selector(arpOn), "e")])
         sub("Gamme", [item("Choisir la gamme commune", #selector(scale), "K"), item("Accords de la piste", #selector(chords), "H")])
         sub("Morceau", [item("Composer le morceau", #selector(song), "M"), item("Bâtir un morceau depuis le motif", #selector(buildSong)), item("Enregistrer le morceau entier", #selector(songTake))])

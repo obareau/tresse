@@ -4,6 +4,7 @@ let args = CommandLine.arguments
 func after(_ flag: String) -> String? { args.firstIndex(of: flag).flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } }
 if args.contains("--selftest") { exit(SelfTest.run()) }
 if args.contains("--selftest-gestes") { exit(SelfTest.gestures()) }
+if let f = after("--graver") { exit(SelfTest.engrave(f)) }
 if let f = after("--calibrer") { exit(SelfTest.calibrate(f)) }
 if args.contains("--selftest-presets") { exit(SelfTest.presets()) }
 if args.contains("--selftest-midi") { exit(SelfTest.midi()) }

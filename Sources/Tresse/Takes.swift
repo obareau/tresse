@@ -55,13 +55,18 @@ final class Takes: NSObject, AVAudioPlayerDelegate {
             guard (try? f.read(into: b, frameCount: 2048)) != nil, let c = b.floatChannelData else { break }
             for n in 0..<Int(b.frameLength) { w[i] = max(w[i], abs(c[0][n])) }
         }
+        let beats = beats(of: u)
+        let top = max(0.05, w.max() ?? 1)
+        return Take(url: u, date: d, seconds: Double(f.length) / f.fileFormat.sampleRate, beats: beats, wave: w.map { $0 / top })
+    }
+    /// Le nombre de temps que le fichier dit contenir ; 0 s'il n'en dit rien.
+    static func beats(of u: URL) -> Int {
         var beats = 0
         if let h = try? FileHandle(forReadingFrom: u) {
             let head = (try? h.read(upToCount: 4096)) ?? Data(); try? h.close()
             if let r = head.range(of: Data("acid".utf8)), r.lowerBound + 24 <= head.count { beats = (0..<4).reduce(0) { $0 | Int(head[r.lowerBound + 20 + $1]) << (8 * $1) } }
         }
-        let top = max(0.05, w.max() ?? 1)
-        return Take(url: u, date: d, seconds: Double(f.length) / f.fileFormat.sampleRate, beats: beats > 100_000 ? 0 : beats, wave: w.map { $0 / top })
+        return beats > 100_000 ? 0 : beats
     }
 
     /// Écoute une prise, sur la sortie choisie dans Tresse ; la même : l'arrête.

@@ -15,7 +15,7 @@ typedef struct { uint8_t on, note, vel, prob, ratchet, slide, len, spare; float 
 enum {
     TR_HARM, TR_TIMBRE, TR_MORPH, TR_DECAY, TR_COLOR,
     TR_FM_AMT, TR_TIMBRE_AMT, TR_MORPH_AMT,                 // -1 à 1 : l'enveloppe sur la hauteur, TIMBRE, MORPH
-    TR_ENGINE,                                              // 0 à 23, l'ordre de Plaits
+    TR_ENGINE,                                              // 0 à 23, l'ordre de Plaits ; 24 : un WAV
     TR_TUNE,                                                // demi-tons
     TR_AUX,                                                 // OUT → AUX
     TR_HOLD,                                                // 0 : percuté ; 1 : tenu tant que dure la note
@@ -39,6 +39,15 @@ float tr_lfo(int shape, int turn, double phase, int track, int which);
 extern const float tr_lfo_steps[TR_LFO_RATES], tr_dly_steps[TR_DLY_TIMES], tr_stutter_steps[TR_STUTTERS];   // en pas
 /// BROYER : combien d'échantillons restent, de 1 (tous) à 1/32, et le nombre de paliers de chaque côté de zéro.
 void tr_crush(float amount, float *keep, float *levels);
+
+/// Le WAV d'une piste, quand son oscillateur est TR_WAV. HARMONICS le découpe en tranches égales ; MORPH choisit la tranche, ou le départ s'il est entier ;
+/// TIMBRE : la part jouée ; AUX : la même à l'envers ; TENUE : en boucle tant que dure la note. À la note 60, il joue à sa vitesse.
+enum { TR_WAV = 24, TR_WAV_CUTS = 6, TR_WAV_ROOT = 60, TR_WAV_MAX = 180 * TR_RATE };
+extern const int tr_wav_cuts[TR_WAV_CUTS];                  // 1, 2, 4, 8, 16, 32
+/// Mono, 48 kHz ; copié. NULL ou 0 : plus rien. Fil principal.
+bool tr_wav(int track, const float *mono, uint32_t frames);
+/// Où en est la lecture, de 0 à 1 dans le fichier ; -1 : il se tait.
+float tr_wav_head(int track);
 
 /// À appeler une fois avant tout, ou pour repartir de zéro quand rien ne joue.
 void tr_boot(void);

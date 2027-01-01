@@ -7,7 +7,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BUILD="$HERE/build"
 APP="$BUILD/Tresse.app"
-VERSION="0.20.0"
+VERSION="0.21.0"
 
 echo "▸ compilation release (arm64 + x86_64)"
 # Deux compilations puis lipo : pour viser macOS 12, Swift lie une bibliothèque
@@ -29,7 +29,8 @@ strip -S "$BIN" 2>/dev/null      # sans les symboles de débogage, qui portent l
 
 echo "▸ bundle"
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/Licences"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/Licences" "$APP/Contents/Resources/Sons"
+cp "$HERE"/Sons/*.wav "$APP/Contents/Resources/Sons/"
 UP="$HERE/Sources/CTresse/upstream"
 cp "$HERE/LICENSE" "$APP/Contents/Resources/Licences/LICENSE-Tresse.txt"
 cp "$UP/stmlib/LICENSE" "$APP/Contents/Resources/Licences/LICENSE-Mutable-Instruments.txt"
@@ -62,7 +63,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>CFBundleDisplayName</key><string>Tresse</string>
     <key>CFBundleExecutable</key><string>Tresse</string>
     <key>CFBundleIdentifier</key><string>com.robotariis.tresse</string>
-    <key>CFBundleVersion</key><string>25</string>
+    <key>CFBundleVersion</key><string>26</string>
     <key>CFBundleShortVersionString</key><string>${VERSION}</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>

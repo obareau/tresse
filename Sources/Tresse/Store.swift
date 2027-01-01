@@ -14,6 +14,8 @@ final class Store {
     private var sent = Project(), sentMute = [Bool](repeating: false, count: trackCount), fresh = true
     var solo: Set<Int> = [] { didSet { push() } }
     private(set) var dirty = false
+    /// Les pistes dont le WAV n'est plus dans la bibliothèque.
+    private(set) var missing: Set<Int> = []
     var problem: String?
     /// Un geste, un pas d'annulation : jamais deux gestes proches réunis.
     let undo: UndoManager = { let u = UndoManager(); u.groupsByEvent = false; return u }()
@@ -83,6 +85,11 @@ final class Store {
             for k in 0..<Int(TR_PARAMS) where k != P.mute && (fresh || sent.sounds[t][k] != project.sounds[t][k]) {
                 guard tr_set(Int32(t), Int32(k), project.sounds[t][k]) else { return }
                 sent.sounds[t][k] = project.sounds[t][k]
+            }
+            if fresh || sent.waves[t] != project.waves[t] {
+                let n = project.waves[t], w = n.isEmpty ? nil : Waves.get(n)
+                guard w?.data.withUnsafeBufferPointer({ tr_wav(Int32(t), $0.baseAddress, UInt32($0.count)) }) ?? tr_wav(Int32(t), nil, 0) else { return }
+                sent.waves[t] = n; if !n.isEmpty, w == nil { missing.insert(t) } else { missing.remove(t) }
             }
             let m = silent(t)
             if fresh || m != sentMute[t] { guard tr_set(Int32(t), Int32(P.mute), m ? 1 : 0) else { return }; sentMute[t] = m }
