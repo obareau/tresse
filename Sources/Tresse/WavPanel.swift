@@ -3,7 +3,7 @@ import CTresse
 
 /// L'écran WAV : l'onde de la piste, ses tranches, et de quoi les poser sur les pas.
 final class WavPanel {
-    enum Spot: Hashable { case choose, catalog, tempo, wave, cut(Int), back, loop, sow(Int) }
+    enum Spot: Hashable { case choose, catalog, tempo, wave, cut(Int), back, loop, sow(Int), sync, half, twice }
     var track: () -> Int = { 0 }, project: () -> Project = { Project() }, lost: (Int) -> Bool = { _ in false }
     /// Les verrous du pas choisi, s'il y en a un : la tranche cliquée ira sur lui.
     var step: () -> Step? = { nil }, playing: () -> Int = { -1 }
@@ -21,10 +21,13 @@ final class WavPanel {
         case .cut(let i): return CGRect(x: 92 + CGFloat(i) * 62, y: 168, width: 58, height: 22)
         case .back: return CGRect(x: 520, y: 168, width: 88, height: 22)
         case .loop: return CGRect(x: 614, y: 168, width: 88, height: 22)
-        case .sow(let i): return CGRect(x: 154 + CGFloat(i) * 130, y: 202, width: 124, height: 24)
+        case .sow(let i): return CGRect(x: 138 + CGFloat(i) * 106, y: 202, width: 102, height: 24)
+        case .sync: return CGRect(x: 468, y: 202, width: 66, height: 24)
+        case .half: return CGRect(x: 540, y: 202, width: 34, height: 24)
+        case .twice: return CGRect(x: 668, y: 202, width: 34, height: 24)
         }
     }
-    static let spots: [Spot] = [.choose, .catalog, .tempo, .wave, .back, .loop] + (0..<Int(TR_WAV_CUTS)).map { .cut($0) } + (0..<3).map { .sow($0) }
+    static let spots: [Spot] = [.choose, .catalog, .tempo, .wave, .back, .loop, .sync, .half, .twice] + (0..<Int(TR_WAV_CUTS)).map { .cut($0) } + (0..<3).map { .sow($0) }
     private var wave: Wave? { let p = project(), t = track(); return Int(p.sounds[t][P.engine]) == Waves.engine && !p.waves[t].isEmpty ? Waves.get(p.waves[t]) : nil }
     private var cuts: Int { let t = track(), h = step()?.lock[P.harm] ?? -1; return Waves.cuts(h >= 0 ? h : project().sounds[t][P.harm]) }
     private var morph: Float { let m = step()?.lock[P.morph] ?? -1; return m >= 0 ? m : project().sounds[track()][P.morph] }
@@ -90,13 +93,15 @@ final class WavPanel {
         let head = CGFloat(tr_wav_head(Int32(t)))
         if head >= 0 { Ink.c(0xFFFFFF).setFill(); CGRect(x: f.minX + f.width * min(1, head), y: f.minY, width: 1.5, height: f.height).fill() }
 
-        chip(.tempo, String(format: "TEMPO %.1f", w.tempo), abs(w.tempo - Double(p.global[G.tempo])) < 0.06)
+        let beats = Waves.beats(s, w), synced = s[P.beats] > 0.5, tempo = Double(beats) * 60 / w.seconds
+        chip(.tempo, String(format: "TEMPO %.1f", tempo), abs(tempo - Double(p.global[G.tempo])) < 0.06)
         Ink.text("TRANCHES", 10, Ink.orange, bold: true, kern: 0.5).draw(at: CGPoint(x: 14, y: 173))
         for (i, c) in Waves.pieces.enumerated() { chip(.cut(i), i == 0 ? "ENTIER" : "\(c)", c == n) }
         chip(.back, "ENVERS", back); chip(.loop, "TENUE", s[P.hold] > 0.5)
-        Ink.text("POSER SUR LES PAS", 10, Ink.orange, bold: true, kern: 0.5).draw(at: CGPoint(x: 14, y: 208))
+        Ink.text("POSER LES PAS", 10, Ink.orange, bold: true, kern: 0.5).draw(at: CGPoint(x: 14, y: 208))
         for (i, x) in ["DANS L'ORDRE", "À REBOURS", "MÉLANGÉES"].enumerated() { chip(.sow(i), x) }
-        Ink.text("\(Takes.clock(w.seconds)) · \(w.count) TEMPS" + (w.beats > 0 ? "" : " ?"), 10, soft).draw(at: CGPoint(x: 556, y: 208))
+        chip(.sync, "CALÉ", synced); chip(.half, "÷2"); chip(.twice, "×2")
+        Ink.center(Ink.text("\(beats) TEMPS" + (synced || w.beats > 0 ? "" : " ?"), 10, synced ? Ink.c(0xF2F2F2) : soft, bold: synced), (Self.box(.half).maxX + Self.box(.twice).minX) / 2, Self.box(.half).midY)
         let hint: String
         switch hovered {
         case .tempo: hint = "Met le tempo à celui du WAV" + (w.beats > 0 ? "" : ", deviné à sa longueur : juste si c'est une boucle")
@@ -105,6 +110,8 @@ final class WavPanel {
         case .back: hint = "Chaque tranche se joue de sa fin vers son début · c'est le bouton OUT > AUX"
         case .loop: hint = "La part orange tourne en boucle tant que dure la note"
         case .sow(let i): hint = ["Remplace les pas de la piste : la boucle entière, recousue au tempo", "Remplace les pas de la piste : la dernière tranche d'abord", "Remplace les pas de la piste : un autre tirage à chaque clic"][i]
+        case .sync: hint = synced ? "Il suit le tempo, sans changer de hauteur · clic : le rendre à sa vitesse" : "Le faire durer \(beats) temps à tous les tempos, sans changer de hauteur"
+        case .half, .twice: hint = "Combien de temps dure le fichier entier (\(Takes.clock(w.seconds)) à sa vitesse) · Majuscule : un temps à la fois"
         case .cut: hint = "En combien de morceaux égaux · c'est le bouton HARMONICS"
         default: hint = step() != nil ? "Le pas choisi jouera la tranche que tu cliques" : n > 1 ? "Clic sur une tranche : l'entendre · choisis un pas d'abord (clic droit) pour la lui donner" : "Glisse sur l'onde pour choisir le départ · TIMBRE : la longueur · TON : la hauteur"
         }

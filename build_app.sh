@@ -7,7 +7,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BUILD="$HERE/build"
 APP="$BUILD/Tresse.app"
-VERSION="0.21.0"
+VERSION="0.22.0"
 
 echo "▸ compilation release (arm64 + x86_64)"
 # Deux compilations puis lipo : pour viser macOS 12, Swift lie une bibliothèque
@@ -63,7 +63,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>CFBundleDisplayName</key><string>Tresse</string>
     <key>CFBundleExecutable</key><string>Tresse</string>
     <key>CFBundleIdentifier</key><string>com.robotariis.tresse</string>
-    <key>CFBundleVersion</key><string>26</string>
+    <key>CFBundleVersion</key><string>27</string>
     <key>CFBundleShortVersionString</key><string>${VERSION}</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>

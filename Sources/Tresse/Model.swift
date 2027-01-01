@@ -50,7 +50,7 @@ struct Knob {
 enum P {
     static let harm = 0, timbre = 1, morph = 2, decay = 3, color = 4, fmAmt = 5, timbreAmt = 6, morphAmt = 7, engine = 8, tune = 9, aux = 10, hold = 11,
                glide = 12, filter = 13, drive = 14, delay = 15, reverb = 16, pan = 17, level = 18, mute = 19, lfoRate = 20, lfoAmt = 21, lfoDest = 22, trim = 23,
-               lfoShape = 24, lfo2Rate = 25, lfo2Amt = 26, lfo2Dest = 27, lfo2Shape = 28, chord = 29, voicing = 30, strum = 31, crush = 32, stutter = 33
+               lfoShape = 24, lfo2Rate = 25, lfo2Amt = 26, lfo2Dest = 27, lfo2Shape = 28, chord = 29, voicing = 30, strum = 31, crush = 32, stutter = 33, beats = 34
     /// Les réglages de chaque LFO.
     static let lfos = [(rate: lfoRate, amt: lfoAmt, dest: lfoDest, shape: lfoShape), (rate: lfo2Rate, amt: lfo2Amt, dest: lfo2Dest, shape: lfo2Shape)]
     private static let slow = -Float(TR_LFO_LONG), fast = Float(TR_LFO_RATES - 1 - TR_LFO_LONG)
@@ -89,6 +89,7 @@ enum P {
         Knob(31, "egrene", "ÉGRENÉ", 0, 1, 0, "les notes de l'accord partent l'une après l'autre"),
         Knob(32, "broyer", "BROYER", 0, 1, 0, "moins de bits, moins d'échantillons : du grain de vieux sampler à la bouillie numérique"),
         Knob(33, "begayer", "BÉGAYER", 0, Float(TR_STUTTERS - 1), 0, steps: Int(TR_STUTTERS), "à chaque temps, attrape un morceau du son et le répète ; plus loin, plus serré"),
+        Knob(34, "cale", "CALÉ", 0, 1024, 0, steps: 1025, "le WAV entier dure ce nombre de temps, à tous les tempos ; 0 : il joue à sa vitesse"),
     ]
 }
 enum G {
@@ -205,14 +206,14 @@ extension Project {
         var files: [String: Data] = [:]
         if carrying { for t in sampled where !Waves.isOurs(waves[t]) { guard let d = Waves.data(waves[t]) else { throw Waves.Missing(name: Waves.title(waves[t])) }; files[waves[t]] = d } }
         // une version d'avant les WAV refuse ce projet, plutôt que de le jouer faux
-        return try e.encode(FileProject(version: sounds.contains { Int($0[P.engine]) == Waves.engine } ? 2 : 1, nom: name, sons: labels, general: named(global, G.all), pistes: sounds.map { named($0, P.all) }, motifs: motifs, arpeges: arpeges.isEmpty ? nil : arpeges, morceau: morceau, gamme: gamme, macro: vise, wav: waves.allSatisfy(\.isEmpty) ? nil : waves, fichiers: files.isEmpty ? nil : files))
+        return try e.encode(FileProject(version: sounds.contains { Int($0[P.engine]) == Waves.engine } ? sounds.contains { Int($0[P.engine]) == Waves.engine && $0[P.beats] > 0 } ? 3 : 2 : 1, nom: name, sons: labels, general: named(global, G.all), pistes: sounds.map { named($0, P.all) }, motifs: motifs, arpeges: arpeges.isEmpty ? nil : arpeges, morceau: morceau, gamme: gamme, macro: vise, wav: waves.allSatisfy(\.isEmpty) ? nil : waves, fichiers: files.isEmpty ? nil : files))
     }
 
     /// Les WAV qu'un fichier apporte, à ranger dans la bibliothèque avant de l'ouvrir.
     static func cargo(_ data: Data) -> [String: Data] { (try? JSONDecoder().decode(FileProject.self, from: data))?.fichiers ?? [:] }
     init(data: Data) throws {
         guard let f = try? JSONDecoder().decode(FileProject.self, from: data), f.format == "tresse" else { throw Unreadable() }
-        guard f.version <= 2 else { throw TooNew() }
+        guard f.version <= 3 else { throw TooNew() }
         self.init()
         func read(_ d: [String: Float], _ k: [Knob]) -> [Float] { k.map { $0.clamp(d[$0.key] ?? $0.start) } }
         name = f.nom
@@ -332,6 +333,7 @@ enum Say {
         case P.lfoShape, P.lfo2Shape: return lfoShapes[Int(v)]
         case P.engine: return EngineInfo.all[Int(v)].short
         case P.stutter: return stutters[max(0, min(stutters.count - 1, Int(v.rounded())))]
+        case P.beats: return v < 0.5 ? "—" : "\(Int(v)) TEMPS"
         case P.chord: return Chord.kinds[Int(v)].name
         case P.voicing: return Chord.voicings[Int(v)].name
         case P.pan: return abs(v) < 0.01 ? "C" : (v < 0 ? "G" : "D") + percent(abs(v))

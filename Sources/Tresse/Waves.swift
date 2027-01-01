@@ -30,6 +30,8 @@ enum Waves {
     static func slice(_ m: Float, of n: Int) -> Int { max(0, min(n - 1, Int(m * Float(n)))) }
     static func morph(_ i: Int, of n: Int) -> Float { (Float(i) + 0.5) / Float(n) }
     /// Un WAV en tranches n'est pas une note : la gamme n'y touche pas.
+    /// Les temps d'un WAV sur sa piste : ceux qu'on lui a donnés, sinon les siens.
+    static func beats(_ s: [Float], _ w: Wave) -> Int { s[P.beats] > 0.5 ? Int(s[P.beats]) : w.count }
     static func cut(_ s: [Float]) -> Bool { Int(s[P.engine]) == engine && cuts(s[P.harm]) > 1 }
 
     static var folder: URL { Store.folder.appendingPathComponent("WAV", isDirectory: true) }
@@ -142,8 +144,8 @@ enum Waves {
     }
 
     /// Les tranches posées sur les pas. `how` : 0 dans l'ordre, 1 à l'envers, 2 mélangées (les temps gardent les leurs une fois sur deux).
-    static func sown(_ w: Wave, _ n: Int, _ how: Int, note: Int) -> Lane {
-        var l = Lane(); let every = max(1, w.count * 4 / n)
+    static func sown(_ w: Wave, _ n: Int, _ how: Int, note: Int, beats: Int? = nil) -> Lane {
+        var l = Lane(); let every = max(1, (beats ?? w.count) * 4 / n)
         l.length = min(stepCount, max(1, n * every))
         for i in 0..<n where i * every < l.length {
             let k = how == 0 ? i : how == 1 ? n - 1 - i : Bool.random() && i % 4 == 0 ? i : Int.random(in: 0..<n)

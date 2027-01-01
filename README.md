@@ -15,11 +15,13 @@ Au premier lancement, Espace fait jouer un projet de départ.
 ## Ce qu'elle fait
 
 - **Huit voix Plaits**, compilées depuis le code d'origine d'Emilie Gillet : analogique, FM 6 opérateurs, tables d'ondes, accords, parole, cordes, percussions… HARMONICS, TIMBRE, MORPH, comme sur le module.
-- **406 presets**, rangés en treize familles, des kicks aux textures. La touche SONS ouvre le catalogue sur l'écran ; un clic charge et fait entendre.
-- **Des motifs prêts à jouer** : 144 ensembles pour les huit pistes, du dub au gabber, avec de l'industriel, du dark ambient et du glitch, et 321 parties pour la piste choisie (kicks, basses, arpèges, accords, voix, rythmes euclidiens…). La touche MOTIFS les ouvre. Chacun arrive avec les sons de son style ; un bouton permet de ne prendre que les notes.
+- **422 presets**, rangés en treize familles, des kicks aux textures. La touche SONS ouvre le catalogue sur l'écran ; un clic charge et fait entendre.
+- **Des motifs prêts à jouer** : 152 ensembles pour les huit pistes, du dub au gabber, avec de l'industriel, du dark ambient et du glitch, et 321 parties pour la piste choisie (kicks, basses, arpèges, accords, voix, rythmes euclidiens…). La touche MOTIFS les ouvre. Chacun arrive avec les sons de son style ; un bouton permet de ne prendre que les notes.
 - **Des ensembles vivants** : 24 de ces ensembles, dans la famille VIVANTS, jouent des accords dans la gamme et bougent tout seuls : filtres qui s'ouvrent sur quatre mesures, disto qui monte, sons qui traversent la stéréo. Dark ambient, industriel, glitch, et un peu de house, de dub et de transe.
 - **La casse** : deux boutons par piste. BROYER retire des bits et des échantillons, du grain de vieux sampler à la bouillie numérique. BÉGAYER attrape un morceau du son à chaque temps et le répète, de la croche (1/8) au bourdonnement (1/128). Les deux peuvent bouger dans le motif ou suivre un LFO. Vingt ensembles, dans la famille CASSÉS, et vingt sons, dans la famille CASSE, montrent ce qu'on peut en faire.
-- **Tes WAV** : glisse un fichier du Finder sur une piste (WAV, AIFF, MP3, M4A, FLAC), ou pose une prise depuis l'étagère. Il joue comme les autres sons : notes, accords, arpégiateur, effets, LFO. DO4 le rend à sa vitesse, les autres notes le transposent. Il se découpe en 2 à 32 tranches, et chaque pas joue la sienne, dont il affiche le numéro. DANS L'ORDRE, À REBOURS et MÉLANGÉES les posent toutes d'un clic. Les grands boutons règlent la découpe, la longueur et la tranche ; ENVERS le retourne, TENUE le fait boucler. « Enregistrer sous » met les WAV dans le projet, qui s'ouvre tel quel sur un autre Mac. Dans la famille WAV, 24 sons et dix ensembles montrent l'idée, faits avec onze WAV enregistrés par Tresse elle-même.
+- **Tes WAV** : glisse un fichier du Finder sur une piste (WAV, AIFF, MP3, M4A, FLAC), ou pose une prise depuis l'étagère. Il joue comme les autres sons : notes, accords, arpégiateur, effets, LFO. DO4 le rend à sa vitesse, les autres notes le transposent. Il se découpe en 2 à 32 tranches, et chaque pas joue la sienne, dont il affiche le numéro. DANS L'ORDRE, À REBOURS et MÉLANGÉES les posent toutes d'un clic. Les grands boutons règlent la découpe, la longueur et la tranche ; ENVERS le retourne, TENUE le fait boucler.
+- **CALÉ** : un WAV entier suit le tempo sans changer de hauteur, même si le tempo bouge ou vient de Link. Les coups de batterie restent nets, à leur place. Tresse devine combien de temps dure le fichier ; ÷2 et ×2 corrigent, Majuscule-clic va temps par temps. À l'inverse, TON et les notes changent la hauteur sans changer la durée. Étiré sur 64 temps, un chœur ou un piano devient une nappe.
+- **Les WAV suivent le projet** : « Enregistrer sous » met les WAV dans le projet, qui s'ouvre tel quel sur un autre Mac. Dans la famille WAV, 40 sons et dix-huit ensembles montrent l'idée, faits avec onze WAV enregistrés par Tresse elle-même.
 - **MACRO** : un gros bouton qui en tourne plusieurs à la fois. Chaque bouton visé va de sa place à une arrivée qu'on choisit, sur toutes les pistes, et jusqu'au retour de l'écho, à la SALLE, à la POMPE et à la CHAUFFE. Douze macros sont prêtes (MONTÉE, NOYADE, SOUS L'EAU, EFFONDREMENT, SURCHAUFFE…) et s'adaptent aux pistes : un kick et une nappe n'y font pas la même chose. Pour faire la sienne : VISER, puis tourner chaque bouton jusqu'à son arrivée. REC en lecture écrit son tracé dans le motif ; REVIENT le fait retomber à zéro quand on le lâche. GARDER range ta macro dans LES TIENNES, sur le même écran, pour tous tes projets. Douze ensembles, dans la famille MACROS, montrent chacun une macro.
 - **La voix** : l'oscillateur VOIX dit 92 mots anglais (couleurs, chiffres, lettres, alphabet radio, vocabulaire de synthé) et des voyelles. Chaque pas peut dire le sien, et l'affiche : clic droit sur le pas, HARMONICS choisit la banque, MORPH le mot. 31 motifs parlés sont fournis.
 - **Les tiens** : GARDER CE SON, GARDER LE MOTIF (huit pistes, avec sons, arpégiateurs, gamme et tempo) ou GARDER LA PISTE (une seule, avec son son et son arpégiateur), dans les catalogues ou au clic droit. Ils restent d'un projet à l'autre, dans `~/Library/Application Support/Tresse`.
@@ -53,6 +55,8 @@ Au premier lancement, Espace fait jouer un projet de départ.
 ![Les mouvements des boutons](docs/mouvements.png)
 
 ![Un WAV découpé en seize tranches](docs/wav.png)
+
+![Un WAV calé sur le tempo](docs/cale.png)
 
 ![MACRO et les boutons qu'il tourne](docs/macro.png)
 
@@ -109,7 +113,9 @@ En REC pendant la lecture, tourner un bouton de piste écrit son mouvement dans 
 - macOS demande l'accès au réseau local la première fois qu'on allume Link.
 - La gamme accorde les notes jouées, pas l'intérieur des oscillateurs ACCORD, CORDES et PUCE : leur accord garde ses intervalles.
 - Chaque piste joue une note à la fois, ou un accord bâti sur elle avec ACCORD.
-- Un WAV est gardé en mono, et coupé à trois minutes. Il ne s'étire pas encore : l'accélérer le monte, et sa boucle ne suit pas le tempo. Découpé, chaque tranche part sur son pas et reste calée. TEMPO règle Tresse sur celui du fichier : celui qu'il indique, sinon une estimation entre 80 et 160 BPM, qui suppose une boucle bien coupée.
+- Un WAV est gardé en mono, et coupé à trois minutes. Sans CALÉ, l'accélérer le monte. Découpé, chaque tranche part sur son pas et reste calée de toute façon. TEMPO règle Tresse sur celui du fichier : celui qu'il indique, sinon une estimation entre 80 et 160 BPM, qui suppose une boucle bien coupée.
+- L'étirement s'entend quand il est fort : les sons graves et les mélanges chargés prennent un léger grain, et les silences d'une batterie très ralentie se remplissent de sa queue. Calé, ENVERS bascule d'un coup au lieu de fondre.
+- Un projet avec un WAV calé demande Tresse 0.22.
 - Découpé, un WAV n'est pas accordé par la gamme. Entier, il l'est.
 - Un projet qui contient un WAV ne s'ouvre pas dans Tresse 0.20 ou plus ancienne.
 - BÉGAYER reprend un morceau à chaque temps : les notes jouées entre deux temps se taisent tant qu'il répète.

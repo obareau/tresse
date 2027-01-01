@@ -10,6 +10,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstring>
+#include <vector>
 
 #include "plaits/dsp/voice.h"
 #include "rings/dsp/fx/reverb.h"
@@ -69,12 +70,23 @@ enum Kind : uint8_t { SET, GLOBAL, STEP, LENGTH, PLAY, REC, PATTERN, NOTE, TAKE,
 struct Cmd { Kind kind; int16_t a, b, c; float f; tr_step s; double host = 0; struct Wave *wave = nullptr; };
 
 /// Un WAV, et de quoi le lire. Deux têtes : la nouvelle part d'un coup, l'ancienne s'efface dessous.
-struct Wave { uint32_t n; float *d; };
-struct Head { double rel, from, span, len; float vol, env, fade; int age; bool on, dying; };
+/// `hit` : où commence chaque attaque, dans l'ordre. `sum` : l'énergie depuis le début, tous les 16 échantillons.
+struct Wave {
+    uint32_t n; float *d; uint32_t hits = 0, *hit = nullptr; double *sum = nullptr;
+    /// La puissance des 20 ms qui précèdent, sans remonter plus haut que `floor`.
+    double power(double at, double floor) const {
+        int z = std::max(0, std::min(int(n / 16), int(at / 16))), a = std::max({0, std::min(z - 6, int(std::ceil(std::max(0.0, floor) / 16))), z - 60});
+        return z > a ? (sum[z] - sum[a]) / (z - a) + 1e-9 : 1e-9;
+    }
+};
+/// Un morceau lu à la vitesse de la note ; il se tait avant `stop`, l'attaque suivante.
+struct Grain { double at, stop; float gain; };
+/// CALÉ : `rel` avance avec le tempo, et les morceaux se relaient dessous. `mix` va de 0 à 1 pendant le relais, `like` dit si les deux se ressemblent.
+struct Head { double rel, from, span, len; float vol, env, fade; int age; bool on, dying, sync, back; Grain g, old; float mix, step, like; int left; };
 struct Deck {
     Head h[2]; float bend;
     void clear() { std::memset(static_cast<void *>(this), 0, sizeof *this); }
-    void start(double from, double span, float vol) { h[1] = h[0]; h[1].dying = true; h[0] = Head{0, from, span, 0, vol, 1, 1, 0, span > 1, false}; bend = 1; }
+    void start(double from, double span, float vol) { h[1] = h[0]; h[1].dying = true; h[0] = Head{0, from, span, 0, vol, 1, 1, 0, span > 1, false, false, false, {}, {}, 1, 0, 0, 0}; bend = 1; }
     bool quiet() const { return !h[0].on && !h[1].on; }
 };
 /// Un point du fichier, entre quatre échantillons ; rien au-delà des bords.
@@ -84,11 +96,123 @@ static float peek(const Wave &w, double at) {
     float a = g(i - 1), b = g(i), c = g(i + 1), d = g(i + 2), p = (c - a) * 0.5f, q = a - 2.5f * b + 2 * c - 0.5f * d, r = (d - a) * 0.5f + 1.5f * (b - c);
     return ((r * t + q) * t + p) * t + b;
 }
+/// Les attaques d'un WAV : là où l'énergie, ou celle des aigus, quadruple d'un coup.
+static void listen(Wave &w) {
+    w.sum = new double[w.n / 16 + 1]; w.sum[0] = 0;
+    for (uint32_t i = 0; i < w.n / 16; i++) { double s = 0; for (int j = 0; j < 16; j++) s += double(w.d[i * 16 + j]) * w.d[i * 16 + j]; w.sum[i + 1] = w.sum[i] + s; }
+    const int H = 64, F = 4, P = 16;    // un pas de 1,3 ms ; 5 ms après, 21 ms avant
+    int n = int(w.n / H); if (n < F + 1) return;
+    std::vector<double> e[2]; double top[2] = {1e-9, 1e-9};
+    for (int b = 0; b < 2; b++) {
+        e[b].assign(n + 1, 0);
+        for (int i = 0; i < n; i++) { double s = 0; for (int j = i * H; j < (i + 1) * H; j++) { double v = b ? w.d[j] - (j ? w.d[j - 1] : 0) : w.d[j]; s += v * v; } top[b] = std::max(top[b], s); e[b][i + 1] = e[b][i] + s; }
+    }
+    auto rise = [&](int i) {
+        double best = 0;
+        for (int b = 0; b < 2; b++) {
+            double now = (e[b][std::min(n, i + F)] - e[b][i]) / F, was = (e[b][i] - e[b][std::max(0, i - P)]) / P;
+            if (now > top[b] * 1e-3) best = std::max(best, now / (was + top[b] * 1e-5));
+        }
+        return best;
+    };
+    std::vector<double> up(n); for (int i = 0; i < n; i++) up[i] = rise(i);
+    std::vector<uint32_t> at;
+    for (int i = 1; i < n; i++) {
+        if (up[i] < 4) continue;
+        bool peak = true; for (int j = std::max(0, i - 12); j <= std::min(n - 1, i + 12) && peak; j++) peak = j < i ? up[j] < up[i] : up[j] <= up[i];
+        if (!peak) continue;
+        // le premier échantillon qui compte
+        int from = i * H, end = std::min(int(w.n), from + F * H); float m = 0, before = 0;
+        for (int j = from; j < end; j++) m = std::max(m, std::fabs(w.d[j]));
+        for (int j = std::max(0, from - H); j < from; j++) before = std::max(before, std::fabs(w.d[j]));
+        int a = from; while (a < end && std::fabs(w.d[a]) < std::max(m * 0.15f, std::min(before * 1.2f, m * 0.8f))) a++;
+        a = std::max(0, a - 24);
+        if (at.empty() || a > int(at.back()) + 1900) at.push_back(uint32_t(a));
+    }
+    w.hits = uint32_t(at.size()); w.hit = w.hits ? new uint32_t[w.hits] : nullptr; std::copy(at.begin(), at.end(), w.hit);
+}
+
+/// Un bloc d'un WAV CALÉ : l'heure avance de `pace` échantillons du fichier, la hauteur reste celle de `speed`.
+/// Un morceau dure 50 ms ; le suivant part là où l'onde ressemble le plus à la suite du précédent, ou pile sur une attaque.
+static void stretch(const Wave &w, Head &h, double pace, double speed, bool hold, bool gate, float size, float decay, bool back, float *out, float *aux) {
+    const int kLong = 2400, kJoin = 600, kSnap = 24, kReach = 576; const double never = 1e18;
+    bool held = hold && (gate || h.age < 6 * B), loop = held && !h.dying; float gain = 0;
+    auto fit = [&] { h.len = std::min(h.span, std::max(480.0, h.span * size)); };
+    if (h.len <= 0) fit();
+    if (!h.dying && h.left >= 0 && back != h.back) h.left = 0;
+    auto put = [&](double q) { return h.back ? 2 * h.from + h.len - 1 - q : q; };      // à l'envers, tout se lit depuis la fin
+    auto next = [&](double q) { if (h.back || !w.hits) return never; const uint32_t *b = w.hit, *z = b + w.hits, *p = std::upper_bound(b, z, uint32_t(std::max(0.0, q))); return p == z ? never : double(*p); };
+    auto last = [&](double q) { if (h.back || !w.hits || q < 0) return -never; const uint32_t *b = w.hit, *p = std::upper_bound(b, b + w.hits, uint32_t(q)); return p == b ? -never : double(p[-1]); };
+    // un morceau en avance ou en retard sur l'heure prend la force qu'a le fichier à cette heure-là ; l'attaque, elle, passe intacte
+    auto fair = [&](double at, double now) { if (h.back || std::fabs(at - now) < 2 * speed) return 1.f; double f = last(now); if (now - f < 480) return 1.f; return float(std::min(1.5, std::sqrt(w.power(now, f) / w.power(at, f)))); };
+    auto go = [&](double at, double stop, int join, float like) { h.old = h.g; h.g = {at, stop, fair(at, h.from + h.rel)}; gain = 0; h.mix = 0; h.step = 1.f / join; h.like = like; h.left = kLong; };
+    auto say = [&](const Grain &g, double now) { double room = (g.stop - g.at) / speed; return (room <= 0 ? 0.f : g.at - now < 2 * speed ? 1.f : std::min(1.f, float(room) / 96)) * g.gain * peek(w, put(g.at)); };
+    if (h.left < 0) { h.back = back; h.g = h.old = {h.from + h.rel, next(h.from + h.rel), 1}; h.mix = 1; h.left = kLong; }
+    gain = h.dying ? 0 : (fair(h.g.at, h.from + h.rel) - h.g.gain) / 64;
+    float e1 = held || (!hold && decay > 0.995f) ? h.env : h.env * std::exp(-float(B) / SR / (hold ? 0.01f * std::pow(100.f, decay) : 0.02f * std::pow(200.f, decay)));
+    for (int i = 0; i < B; i++) {
+        double now = h.from + h.rel;
+        if (h.rel >= h.len) {
+            if (!loop) { h.on = false; break; }
+            h.rel = std::fmod(h.rel, h.len); fit(); if (h.rel >= h.len) h.rel = 0;
+            now = h.from + h.rel; h.back = back; go(now, next(now), 144, 0);
+        } else if (!h.dying && now >= h.g.stop) {       // l'heure atteint l'attaque : elle part, nette
+            if (std::fabs(h.g.at - now) < 2 * speed) { h.g.stop = next(now); h.left = kLong; } else go(last(now), next(now), kSnap, 0);
+        } else if (!h.dying && h.left <= 0 && h.mix >= 1) {
+            h.back = back;
+            double stop = next(now), floor = last(now), wall = std::min(stop, h.from + h.len);
+            // assez de matière devant lui pour durer jusqu'au prochain, ou jusqu'à ce que l'heure arrive au mur
+            double want = std::min(now, wall - speed * std::min(double(kLong + kJoin), (wall - now) / pace));
+            bool tight = wall - floor < 960 + (kLong + kJoin) * speed;
+            want = std::max(want, std::max(h.from, floor + 960));         // jamais l'attaque deux fois
+            if (tight && h.g.at < stop && h.g.stop == stop) h.left = kLong / 4;     // trop serré entre deux attaques : le morceau en cours va jusqu'au bout
+            else {
+                // à quel endroit, autour de là, l'onde prolonge-t-elle le mieux ce qui joue ?
+                const int N = 128, R = kReach / 4; float a[N], b[N + 2 * R + 1]; double power = 1e-9;
+                for (int j = 0; j < N; j++) { double q = put(h.g.at + j * 4 * speed); int64_t k = int64_t(q); a[j] = k >= 0 && k < int64_t(w.n) ? w.d[k] : 0; power += a[j] * a[j]; }
+                for (int j = 0; j < N + 2 * R + 1; j++) { double q = put(want + (j - R) * 4 * speed); int64_t k = int64_t(q); b[j] = k >= 0 && k < int64_t(w.n) ? w.d[k] : 0; }
+                double e = 1e-9; for (int j = 0; j < N; j++) e += b[j] * b[j];
+                float best = -2; int pick = R;
+                for (int o = 0; o <= 2 * R; o++) {
+                    float s = 0; for (int j = 0; j < N; j++) s += a[j] * b[o + j];
+                    float c = float(s / std::sqrt(power * std::max(1e-9, e))) - 1e-4f * std::abs(o - R) / R;
+                    if (c > best) { best = c; pick = o; }
+                    e += double(b[o + N]) * b[o + N] * (o < 2 * R) - double(b[o]) * b[o];
+                }
+                double at = want + (pick - R) * 4 * speed;
+                // puis à l'échantillon près, et entre deux
+                float c[11]; int top = 0;
+                for (int o = 0; o < 11; o++) { float s = 0, p = 1e-9f; for (int j = 0; j < 256; j++) { float u = peek(w, put(h.g.at + j * 2 * speed)), v = peek(w, put(at + (o - 5 + j * 2) * speed)); s += u * v; p += v * v; } c[o] = s / std::sqrt(p); if (c[o] > c[top]) top = o; }
+                double f = 0; if (top > 0 && top < 10) { float l = c[top - 1], m = c[top], r = c[top + 1], q = l - 2 * m + r; if (q < -1e-9f) f = 0.5 * (l - r) / q; }
+                at += (top - 5 + f) * speed;
+                // la suite exacte de ce qui joue, si l'heure le permet : aucun raccord
+                if (std::fabs(h.g.at - at) < 0.75 * speed) at = h.g.at;
+                if (at < h.from && !h.back) at = std::min(now, h.from);
+                go(at, stop, kJoin, std::max(0.f, std::min(1.f, best)));
+            }
+        }
+        if (h.dying && (h.fade -= 1 / 64.f) <= 0) { h.on = false; break; }
+        float s = say(h.g, now);
+        if (h.mix < 1) { float x = h.mix, y = 1 - x; s = (s * x + say(h.old, now) * y) / std::sqrt(x * x + y * y + 2 * h.like * x * y); h.mix = std::min(1.f, h.mix + h.step); h.old.at += speed; }
+        float v = h.vol * h.fade * (h.env + (e1 - h.env) * float(i + 1) / B) * std::min(1.f, float(h.age + 1) / 16);
+        if (!loop) v *= std::min(1.f, float((h.len - h.rel) / pace) / 192);
+        out[i] += s * v; aux[i] += s * v;
+        h.g.at += speed; h.g.gain += gain; h.rel += pace; h.left--; h.age++;
+    }
+    h.env = e1; if (h.env < 1e-4f) h.on = false;
+}
+
 /// Un bloc. `size` : la part de la tranche, prise au départ et à chaque tour de boucle ; `out` et `aux` : à l'endroit, à l'envers.
-static void spin(const Wave &w, Deck &d, float semis, bool hold, bool gate, float size, float decay, bool back, float *out, float *aux) {
+static void spin(const Wave &w, Deck &d, double pace, float semis, bool hold, bool gate, float size, float decay, bool back, bool backward, float *out, float *aux) {
     const double speed = std::pow(2.0, std::max(-72.f, std::min(72.f, semis)) / 12);
+    // CALÉ ou non, en pleine note : une seconde tête prend la suite au même endroit
+    if (Head &h = d.h[0]; h.on && !h.dying && h.sync != (pace > 0)) {
+        if (h.age > 0) { d.h[1] = h; d.h[1].dying = true; h.age = 0; }
+        h.sync = pace > 0; h.left = -1;
+    }
     for (Head &h : d.h) {
         if (!h.on) continue;
+        if (h.sync) { stretch(w, h, std::max(1e-9, pace), speed, hold, gate, size, decay, back && backward, out, aux); continue; }
         bool held = hold && (gate || h.age < 6 * B), loop = held && !h.dying;
         auto fit = [&] { h.len = std::min(h.span, std::max(480.0, h.span * size)); };
         if (h.len <= 0) fit();
@@ -256,6 +380,8 @@ struct Engine {
     void arpKey(int, int, int); void arpBuild(Arp &); void arpFire(int, double at); void arps(double now);
     double swung(double at) const;
     float rnd() { seed = seed * 1664525u + 1013904223u; return (seed >> 8) / 16777216.f; }
+    /// Un WAV CALÉ : combien d'échantillons du fichier passent à chaque échantillon joué. 0 : à sa vitesse.
+    double pace(const Track &x, const float *p) const { return p[TR_BEATS] < 0.5f || !x.wave ? 0 : std::max(0.0, playing && inc > 0 ? inc : perBlock()) / B * x.wave->n / (4.0 * p[TR_BEATS]); }
     double perBlock() const { return B * double(tempo()) * 4 / 60 / SR; }       // pas par bloc
 };
 static Engine e;
@@ -272,7 +398,7 @@ std::atomic<double> sTakeAt{0};
 std::atomic<float> peaks[10], scope[TR_TRACKS][TR_SCOPE];
 std::atomic<uint32_t> scopeAt{0}, hits[TR_TRACKS];
 Ring<Wave *, 4096> spent; std::atomic<float> sHead[TR_TRACKS];       // les WAV dont le fil audio ne se sert plus
-void toss(Wave *w) { if (w) { delete[] w->d; delete w; } }
+void toss(Wave *w) { if (w) { delete[] w->d; delete[] w->hit; delete[] w->sum; delete w; } }
 std::atomic<double> lfoAt[TR_TRACKS][2];
 std::atomic<float> sTempo; std::atomic<int> sSync;
 std::atomic<int> sPattern, sQueued, sStep[TR_TRACKS], sArp[TR_TRACKS], sNote[TR_TRACKS], sHeard[TR_TRACKS];
@@ -1011,7 +1137,7 @@ bool Engine::chord(int k, const float *p, plaits::Patch a, plaits::Modulations m
         if (a.engine == TR_WAV) {
             if (x.wave) {
                 float o[plaits::kMaxBlockSize] = {}, r[plaits::kMaxBlockSize] = {};
-                spin(*x.wave, c.deck, c.note + base - TR_WAV_ROOT, p[TR_HOLD] > 0.5f, level > 0.5f, a.timbre, a.decay, x.aux > 1e-4f || p[TR_AUX] > 0, o, r);
+                spin(*x.wave, c.deck, pace(x, p), c.note + base - TR_WAV_ROOT, p[TR_HOLD] > 0.5f, level > 0.5f, a.timbre, a.decay, x.aux > 1e-4f || p[TR_AUX] > 0, p[TR_AUX] > 0.5f, o, r);
                 for (int i = 0; i < B; i++) { out[i] += o[i] * c.amp * 32768; aux[i] += r[i] * c.amp * 32768; }
             }
             continue;
@@ -1168,7 +1294,7 @@ void Engine::voice(int k, float *l, float *r, float *dl, float *rv) {
             }
             x.deck.bend *= std::exp(-float(B) / SR / (0.01f * std::pow(100.f, a.decay)));
             a.note = x.note + p[TR_TUNE] + mod[3] + p[TR_FM_AMT] * x.deck.bend * 24;
-            spin(*x.wave, x.deck, a.note - TR_WAV_ROOT, p[TR_HOLD] > 0.5f, level > 0.5f, a.timbre, a.decay, x.aux > 1e-4f || p[TR_AUX] > 0, wo, wa);
+            spin(*x.wave, x.deck, pace(x, p), a.note - TR_WAV_ROOT, p[TR_HOLD] > 0.5f, level > 0.5f, a.timbre, a.decay, x.aux > 1e-4f || p[TR_AUX] > 0, p[TR_AUX] > 0.5f, wo, wa);
             const Head &h = x.deck.h[0]; double L = h.len;
             sHead[k].store(h.on ? float((h.from + (p[TR_AUX] > 0.5f ? std::max(0.0, L - h.rel) : h.rel)) / x.wave->n) : -1, std::memory_order_relaxed);
         }
@@ -1364,7 +1490,7 @@ bool tr_wav(int t, const float *d, uint32_t n) {
     Wave *w; while (spent.pop(w)) toss(w);
     if (!in(t, TR_TRACKS) || n > TR_WAV_MAX) return false;
     w = nullptr;
-    if (d && n) { w = new Wave{n, new float[n]}; for (uint32_t i = 0; i < n; i++) w->d[i] = std::isfinite(d[i]) ? std::max(-4.f, std::min(4.f, d[i])) : 0; }
+    if (d && n) { w = new Wave{n, new float[n]}; for (uint32_t i = 0; i < n; i++) w->d[i] = std::isfinite(d[i]) ? std::max(-4.f, std::min(4.f, d[i])) : 0; listen(*w); }
     if (uiQ.push({WAV, int16_t(t), 0, 0, 0, {}, 0, w})) return true;
     toss(w); return false;
 }

@@ -58,7 +58,7 @@ enum SelfTest {
     private static func hits(_ t: Int) -> Int { let h = tr_state().hits; return withUnsafeBytes(of: h) { Int($0.bindMemory(to: UInt32.self)[t]) } }
 
     static func run() -> Int32 {
-        engines(); timing(); sequence(); live(); files(); wavs(); demo()
+        engines(); timing(); sequence(); live(); files(); wavs(); synced(); demo()
         print(bad == 0 ? "\nTOUT EST BON" : "\n\(bad) ÉCHEC(S)")
         return bad == 0 ? 0 : 1
     }
@@ -144,6 +144,67 @@ enum SelfTest {
             tr_boot(); set(0, [P.engine: 8]); _ = render(0.1); var pk = [Float](repeating: 0, count: 10); tr_peaks(&pk); var levels: [Float] = []
             for id in ["CHŒUR", "BASSE", "MORCEAU ENTIER"] { let x = Waves.get("tresse:" + id)!; put(x); let v = play(60, 1.5), b = stride(from: 0, to: v.count - 3840, by: 1920).map { rms(v[$0..<($0 + 3840)]) }.max()!; levels.append(b); print(String(format: "   niveau de %@ posé tel quel : %.3f", id, b)) }
         } catch { check(false, "les WAV : \(error)") }
+    }
+
+    /// Les attaques d'un son : là où il devient quatre fois plus fort qu'avant.
+    private static func strikes(_ v: [Float], _ least: Float = 0.12, _ rise: Float = 2.5) -> [Int] {
+        let w = 96, e = stride(from: 0, to: v.count - w, by: w).map { rms(v[$0..<($0 + w)]) }, top = e.max() ?? 1; var at: [Int] = []
+        for i in 12..<e.count where e[i] > least * top && e[i] > rise * (e[(i - 10)..<(i - 1)].max() ?? 0) && (at.last.map { i * w - $0 > 2400 } ?? true) { at.append(i * w) }
+        return at
+    }
+    private static func synced() {
+        print("— les WAV calés sur le tempo")
+        func put(_ w: Wave, _ beats: Int, _ bpm: Float, _ more: [Int: Float] = [:]) { tr_boot(); _ = tr_wav(0, w.data, UInt32(w.data.count)); _ = tr_set_global(Int32(G.tempo), bpm); set(0, [P.engine: 24, P.harm: 0, P.timbre: 1, P.morph: 0, P.decay: 1, P.trim: w.trim, P.beats: Float(beats)].merging(more) { $1 }); _ = render(0.1) }
+        func play(_ n: Int, _ s: Double, hold: Double? = nil) -> [Float] { _ = tr_note(0, Int32(n), 110); var v = render(hold ?? s).0; _ = tr_note(0, Int32(n), 0); if let h = hold { v += render(s - h).0 }; return v }
+        func jump(_ v: ArraySlice<Float>) -> Float { zip(v, v.dropFirst()).reduce(0) { max($0, abs($1.1 - $1.0)) } }
+        do {
+            // une note tenue, deux secondes, quatre temps : 120 BPM est sa vitesse
+            let tone = try Waves.take(sound("note.wav", [sine(220, 96_000)])).wave; var ok = true, line = ""
+            put(tone, 0, 120); let plain = play(60, 2.3), calm = jump(plain[4800..<90_000]), loud = rms(plain[4800..<90_000])
+            for bpm in [40, 75, 100, 119, 120, 140, 200, 240] as [Float] { for n in [60, 67, 48] {
+                put(tone, 4, bpm); let long = 240 / Double(bpm), v = play(n, long + 0.5), end = Double(v.lastIndex { abs($0) > 1e-3 } ?? 0) / 48_000, f = 220 * pow(2, Double(n - 60) / 12), a = v[4800..<Int(long * 48_000 - 4800)], p = pitch(a.prefix(48_000), near: f)
+                let parts = stride(from: a.startIndex, to: a.endIndex - 2400, by: 2400).map { rms(a[$0..<($0 + 2400)]) }, low = parts.min()! / loud, high = parts.max()! / loud, j = jump(a) / calm / Float(f / 220), cents = 1200 * log2(p / f)
+                if end < long - 0.01 || end > long + 0.07 || abs(cents) > 4 || low < 0.9 || high > 1.1 || j > 1.6 { ok = false; line += String(format: "\n   %.0f BPM, note %d : fin %.3f pour %.3f, %.1f centièmes, niveau %.2f à %.2f, saut %.2f", bpm, n, end, long, cents, low, high, j) }
+            } }
+            check(ok, "de 40 à 240 BPM, sur trois notes : la durée suit, la hauteur ne bouge pas, rien ne claque" + line)
+            // à son propre tempo, c'est le même son
+            for id in ["BOUCLE BRISÉE", "PIANO", "PHRASE DE ROBOT"] {
+                let w = Waves.get("tresse:" + id)!; put(w, 0, Float(w.tempo)); let a = play(60, w.seconds); put(w, w.count, Float(w.tempo)); let b = play(60, w.seconds)
+                var xy = 0.0, xx = 0.0, yy = 0.0; for i in 0..<(a.count - 4800) { xy += Double(a[i] * b[i]); xx += Double(a[i] * a[i]); yy += Double(b[i] * b[i]) }; let c = xy / (xx * yy).squareRoot(); check(c > 0.98, String(format: "%@ à son tempo : inchangé (%.4f)", id, c))
+            }
+            // les coups d'une batterie tombent à leur place, une seule fois
+            for (id, tempos) in [("BOUCLE BRISÉE", [90, 120, 140, 174, 210]), ("BOUCLE DROITE", [70, 100, 122, 150])] as [(String, [Float])] {
+                let w = Waves.get("tresse:" + id)!; put(w, 0, 120); let raw = play(60, w.seconds), base = strikes(raw), real = strikes(raw, 0.03, 1.5)
+                for bpm in tempos {
+                    put(w, w.count, bpm); let k = w.tempo / Double(bpm), v = play(60, w.seconds * k), got = strikes(v), lead = 72.0
+                    let late = base.map { b in got.map { abs(Double($0) - lead - (Double(b) - lead) * k) }.min() ?? 9999 }, most = late.max() ?? 9999
+                    let extra = got.filter { g in !real.contains { abs(Double(g) - lead - (Double($0) - lead) * k) < 480 } }.count
+                    check(extra == 0 && most < 200, String(format: "%@ à %.0f BPM : les %d coups à leur place (%.1f ms), %d de trop", id, bpm, base.count, most / 48, extra))
+                }
+            }
+            // dans le séquenceur : huit mesures en boucle, sans dériver, même si le tempo change
+            let b = Waves.get("tresse:BOUCLE DROITE")!; put(b, 4, 97, [P.hold: 1]); var s = Step(on: true, note: 60); s.len = 254; _ = tr_set_step(0, 0, 0, s.c); _ = tr_set_length(0, 0, 64); for t in 1..<8 { _ = tr_set_length(0, Int32(t), 64) }
+            _ = tr_play(true); let bar = 240.0 / 97 * 48_000; var v = render(bar * 2 / 48_000 * 0.97).0
+            put(b, 4, 97, [P.hold: 1]); for i in 0..<4 { var s = Step(on: true, note: 60); s.len = 128; _ = tr_set_step(0, 0, Int32(i * 16), s.c) }; _ = tr_set_length(0, 0, 64); set(1, [P.engine: 21, P.level: 0]); _ = tr_play(true); v = render(bar * 8 / 48_000).0
+            let all = strikes(v), first = all.filter { Double($0) < bar - 2000 }; let drift = (1..<8).map { m in first.map { f in all.map { abs(Double($0) - Double(f) - Double(m) * bar) }.min()! }.max()! }.max()!; check(drift < 300 && !first.isEmpty, String(format: "huit mesures à 97 BPM : chaque coup retombe à sa place (%.1f ms)", drift / 48))
+            put(tone, 4, 120, [P.hold: 1]); _ = tr_note(0, 60, 110); v = []; for i in 0..<60 { _ = tr_set_global(Int32(G.tempo), [60, 240, 90, 133, 40][i % 5]); v += render(0.05).0 }; check(jump(v[4800...]) < 2.5 * calm && v[4800...].allSatisfy(\.isFinite), String(format: "changer de tempo en jouant ne claque pas (%.2f)", jump(v[4800...]) / calm))
+            v = []; for i in 0..<20 { set(0, [P.beats: i % 2 == 0 ? 0 : 4]); v += render(0.07).0 }; check(jump(v[...]) < 4 * calm, String(format: "CALÉ se met et s'ôte en jouant (%.2f)", jump(v[...]) / calm))
+            // très étiré, à l'envers, en tranches, en accord
+            let choir = Waves.get("tresse:CHŒUR")!; put(choir, 64, 60, [P.hold: 1]); v = play(60, 24, hold: 24); let parts = stride(from: 48_000, to: v.count - 24_000, by: 24_000).map { rms(v[$0..<($0 + 24_000)]) }; check(parts.min()! > 0.15 * parts.max()! && peak(v[...]) < 1, String(format: "quatre secondes de chœur en une minute : il tient (%.2f)", parts.min()! / parts.max()!))
+            put(tone, 4, 90, [P.aux: 1, P.hold: 1]); v = play(60, 4, hold: 4); check(abs(pitch(v[9600..<57_600], near: 220) - 220) < 0.6 && jump(v[4800...]) < 2.5 * calm, "ENVERS, calé : la hauteur tient, rien ne claque")
+            var steps = [Float](); let tones = (0..<16).map { 200.0 * pow(2, Double($0) / 8) }; for f in tones { steps += sine(f, 6000) }; let g = try Waves.take(sound("gamme.wav", [steps])).wave; var wrong: [Int] = []
+            for bpm in [80, 170] as [Float] { put(g, 4, bpm, [P.harm: Waves.harm(16)]); for i in 0..<16 { var s = Step(on: true, note: 60); s.lock[P.morph] = Waves.morph(i, of: 16); _ = tr_set_step(0, 0, Int32(i), s.c) }; let n = 15 / Double(bpm) * 48_000; _ = tr_play(true); v = render(n * 16.2 / 48_000).0
+                for i in 0..<16 { let a = Int(Double(i) * n) + 600, z = Int(Double(i + 1) * n) - 500; if abs(rate(v[a..<z]) / tones[i] - 1) > 0.03 || rms(v[(z - 800)..<z]) < 0.3 * rms(v[a..<z]) { wrong.append(Int(bpm) * 100 + i + 1) } } }
+            check(wrong.isEmpty, "en tranches, chacune remplit son pas, plus lent ou plus vite \(wrong)")
+            put(tone, 4, 75, [P.chord: 1]); v = play(60, 3); check(rms(v[9600..<100_000]) > 0.3 * loud && jump(v[9600..<100_000]) < 6 * calm, "en accord")
+            put(tone, 1024, 240); _ = play(60, 0.5); put(try Waves.take(sound("court.wav", [sine(300, 700)])).wave, 1, 40, [P.hold: 1]); v = play(60, 1, hold: 0.9); put(tone, 1, 240, [P.tune: 24]); v += play(100, 0.5); check(v.allSatisfy { $0.isFinite && abs($0) < 1 }, "aux extrêmes, rien ne casse")
+            // le fichier
+            var p = Project(); p.sounds[2][P.engine] = 24; p.waves[2] = "tresse:PIANO"; p.sounds[2][P.beats] = 12; let d = try p.encoded(), back = try Project(data: d); check(back == p && String(decoding: d, as: UTF8.self).contains("\"version\" : 3"), "gardé dans le projet, qu'une version d'avant refuse")
+            check(Waves.sown(Waves.get("tresse:PIANO")!, 8, 0, note: 60, beats: 4).length == 16, "POSER LES PAS suit les temps donnés")
+            // le prix : trente-deux voix calées
+            tr_boot(); for t in 0..<8 { _ = tr_wav(Int32(t), choir.data, UInt32(choir.data.count)); set(t, [P.engine: 24, P.harm: 0, P.timbre: 1, P.morph: 0, P.decay: 1, P.hold: 1, P.chord: 2, P.beats: 16]) }; _ = render(0.1); for t in 0..<8 { _ = tr_note(Int32(t), 60, 100) }; _ = render(0.5)
+            var worst = 0.0, sum = 0.0; for _ in 0..<400 { let t = CACurrentMediaTime(); _ = render(512.0 / 48_000); let x = CACurrentMediaTime() - t; worst = max(worst, x); sum += x }; check(sum / 400 < 0.0053, String(format: "trente-deux voix calées : %.0f %% du temps en moyenne, %.0f %% au pire", sum / 400 / 0.010667 * 100, worst / 0.010667 * 100))
+        } catch { check(false, "les WAV calés : \(error)") }
     }
 
     private static func engines() {
@@ -784,7 +845,7 @@ enum SelfTest {
             m.tick(); _ = render(1.1); m.toggleLfoPanel(); m.tick(); m.tick()
         }
         if CommandLine.arguments.contains("--wav") {
-            _ = tr_play(false); _ = tr_pattern(2, 2); _ = render(0.05); m.tick(); m.loadMotif(Motifs.sampled[CommandLine.arguments.contains("--vide") ? 1 : 2]); m.track(CommandLine.arguments.contains("--vide") ? 4 : 3); m.tick(); m.toggleWavPanel(); _ = render(0.05); _ = tr_play(true); _ = render(1.02); m.tick(); m.tick()
+            _ = tr_play(false); _ = tr_pattern(2, 2); _ = render(0.05); m.tick(); m.loadMotif(Motifs.sampled[CommandLine.arguments.contains("--vide") ? 1 : CommandLine.arguments.contains("--cale") ? 11 : 2]); m.track(CommandLine.arguments.contains("--vide") ? 4 : 3); m.tick(); m.toggleWavPanel(); _ = render(0.05); _ = tr_play(true); _ = render(1.02); m.tick(); m.tick()
         }
         if CommandLine.arguments.contains("--gamme") { m.track(5); store.edit { $0.scale = Scale(on: true, root: 9, mode: 9, free: [7]) }; m.tick(); _ = render(0.1); m.toggleScalePanel(); m.tick(); _ = render(0.08); m.tick(); m.tick() }
         if CommandLine.arguments.contains("--liaisons") {
@@ -1328,6 +1389,11 @@ enum SelfTest {
             tap(.tempo); check(abs(store.project.global[G.tempo] - 120) < 0.01, "TEMPO : celui du WAV, 120")
             tap(.cut(0)); b.mouseDown(with: ev(.leftMouseDown, spot(.wave, 0.1))); b.mouseDragged(with: ev(.leftMouseDragged, spot(.wave, 0.5))); b.mouseUp(with: ev(.leftMouseUp, spot(.wave, 0.5))); check(abs(sound(4)[P.morph] - 0.5) < 0.01, "ENTIER : glisser choisit le départ")
             click(.engine(8)); go(); check(sound(4)[P.engine] == 8 && !store.project.waves[4].isEmpty, "un autre oscillateur : le WAV attend"); click(.wav); go(); if b.open != .wav { click(.wav); go() }; check(sound(4)[P.engine] == 24 && b.open == .wav, "la touche WAV le reprend")
+            // CALÉ
+            tap(.sync); check(sound(4)[P.beats] == 4, "CALÉ : quatre temps"); store.edit { $0.global[G.tempo] = 90 }; tap(.twice); check(sound(4)[P.beats] == 8 && Waves.cuts(sound(4)[P.harm]) == 1, "×2 : huit"); tap(.tempo); check(abs(store.project.global[G.tempo] - 240) < 0.01, "TEMPO en tient compte")
+            tap(.half); tap(.half); tap(.half); tap(.half); check(sound(4)[P.beats] == 1, "÷2 s'arrête à un temps"); store.undo.undo(); check(sound(4)[P.beats] == 2, "⌘Z"); tap(.sync); check(sound(4)[P.beats] == 0, "CALÉ de nouveau : à sa vitesse"); tap(.half); check(sound(4)[P.beats] == 2, "÷2 cale aussi")
+            m.lay(Waves.url("tresse:PIANO")!, on: 4); go(); check(sound(4)[P.beats] == 8, "un autre WAV sur une piste calée : calé, sur ses temps à lui"); m.lay(file, on: 4); go(); tap(.sync); tap(.tempo)
+            check(Set(WavPanel.spots).count == WavPanel.spots.count && !WavPanel.spots.contains { a in WavPanel.spots.contains { $0 != a && WavPanel.box($0).intersects(WavPanel.box(a)) } }, "aucune touche de l'écran n'en recouvre une autre")
             // garder le son, l'étagère, le catalogue
             try? Presets.keep(Preset(name: "MA GAMME", root: 60, sound: sound(4), wave: store.project.waves[4])); Presets.load(); store.edit { $0.put(Presets.mine.last!, on: 6) }; check(store.project.waves[6] == store.project.waves[4] && store.missing.isEmpty, "un son gardé revient avec son WAV"); try? Presets.drop("MA GAMME")
             try? Motifs.keep("À WAV", store.project, 0); let p = store.project; store.edit { $0 = Project() }; m.toggleMotifs(); m.loadMotif(Motifs.mine.first { $0.name == "À WAV" }!); check(store.project.waves[4] == p.waves[4] && lane(4) == p.patterns[0].lanes[4], "un motif gardé aussi"); try? Motifs.drop("À WAV")

@@ -25,7 +25,7 @@ enum Presets {
     private static let HT = P.fmAmt, TI = P.timbreAmt, MO = P.morphAmt, AUX = P.aux, FI = P.filter, DR = P.drive, EC = P.delay, RV = P.reverb, HO = P.hold, GL = P.glide,
                        LR = P.lfoRate, LA = P.lfoAmt, LD = P.lfoDest, LS = P.lfoShape, R2 = P.lfo2Rate, A2 = P.lfo2Amt, D2 = P.lfo2Dest, S2 = P.lfo2Shape, CR = P.crush, BG = P.stutter
 
-    static let families: [Family] = plaits + [Family(name: "WAV", presets: sliced)]
+    static let families: [Family] = plaits + [Family(name: "WAV", presets: sliced + locked)]
     private static let plaits: [Family] = [
         Family(name: "KICKS", presets: [
             p("ROND", 21, 31, 0.12, 0.35, 0.42), p("PROFOND", 21, 28, 0.1, 0.25, 0.62), p("SEC", 21, 34, 0.25, 0.55, 0.22), p("CLUB", 21, 31, 0.3, 0.5, 0.4, 0.5, 0.5, [DR: 0.2]),
@@ -210,6 +210,14 @@ enum Presets {
         w("MIETTES LOINTAINES", "MORCEAU ENTIER", true, 0, 0.8, 0.7, [FI: 0.35, RV: 0.5, EC: 0.3]), w("ROBOT GRAVE", "PHRASE DE ROBOT", true, 0, 1, 1, [P.tune: -7, DR: 0.3]), w("CHŒUR GELÉ", "CHŒUR", false, 0.3, 0.5, 0.7, [HO: 1, RV: 0.4]), w("CHŒUR À L'ENVERS", "CHŒUR", false, 0, 0.6, 0.8, [HO: 1, AUX: 1, RV: 0.5]),
         w("CORDE SUR BANDE", "CORDE", false), w("CORDE COURTE", "CORDE", false, 0, 1, 0.4, [EC: 0.25]), w("CORDE ASPIRÉE", "CORDE", false, 0, 0.35, 1, [AUX: 1, RV: 0.3]), w("CLOCHE SUR BANDE", "CLOCHE", false), w("CLOCHE ENGLOUTIE", "CLOCHE", false, 0, 1, 1, [P.tune: -12, RV: 0.6, FI: -0.2]),
         w("PLUIE DE TÔLE", "PLUIE DE TÔLE", false, 0, 1, 0.8, [HO: 1, RV: 0.4]), w("TÔLE QUI TOURNE", "PLUIE DE TÔLE", false, 0.2, 0.06, 0.6, [HO: 1, DR: 0.3]), w("BASSE ENREGISTRÉE", "BASSE", false, 0, 1, 0.6, [HO: 1]), w("BASSE HACHÉE", "BASSE", false, 0.1, 1, 0.3, [BG: 2, DR: 0.3]), w("AIGUILLE PERDUE", "MORCEAU ENTIER", false, 0, 1, 0.8, [LR: 2, LA: 0.9, LD: 1, LS: 5, EC: 0.2]),
+    ]
+    /// Les mêmes, CALÉS : entiers, en boucle, sur tant de temps.
+    private static func sync(_ name: String, _ file: String, _ beats: Float, _ more: [Int: Float] = [:], from: Float = 0, size: Float = 1, _ d: Float = 1) -> Preset { w(name, file, false, from, size, d, [HO: 1, P.beats: beats].merging(more) { $1 }) }
+    private static let locked: [Preset] = [
+        sync("DROITE CALÉE", "BOUCLE DROITE", 4), sync("BRISÉE CALÉE", "BOUCLE BRISÉE", 4), sync("USINE CALÉE", "BOUCLE D'USINE", 4), sync("MORCEAU CALÉ", "MORCEAU ENTIER", 8), sync("ROBOT CALÉ", "PHRASE DE ROBOT", 8), sync("PIANO CALÉ", "PIANO", 8),
+        sync("BRISÉE LENTE", "BOUCLE BRISÉE", 8, [FI: -0.1, RV: 0.15]), sync("DROITE GRAVE", "BOUCLE DROITE", 4, [P.tune: -7, DR: 0.2]), sync("USINE AIGUË", "BOUCLE D'USINE", 4, [P.tune: 7, FI: 0.2, CR: 0.2]), sync("ROBOT TRAÎNANT", "PHRASE DE ROBOT", 24, [P.tune: -5, RV: 0.3]),
+        sync("PIANO SANS FIN", "PIANO", 64, [RV: 0.5, FI: -0.1], 0.8), sync("CHŒUR SANS FIN", "CHŒUR", 64, [RV: 0.5], from: 0.1, 0.8), sync("CLOCHE SANS FIN", "CLOCHE", 64, [RV: 0.5, P.tune: -12], 0.8), sync("MORCEAU NOYÉ", "MORCEAU ENTIER", 128, [RV: 0.6, FI: -0.25], 0.8),
+        sync("TÔLE SANS FIN", "PLUIE DE TÔLE", 48, [RV: 0.4, P.tune: -12], 0.8), sync("PIANO À REBOURS", "PIANO", 8, [AUX: 1, RV: 0.3]),
     ]
     /// Ce que visent les niveaux d'une famille : une crête pour ce qui frappe, un corps pour ce qui dure.
     static func target(_ family: String) -> (peak: Float?, body: Float) {

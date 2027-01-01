@@ -884,7 +884,7 @@ final class Machine: NSView {
             layWave(w.id, on: t); track = t; chosen = nil
             if braid.open != .wav { show(.wav) }
             braid.needsDisplay = true; needsDisplay = true
-            tell("\(Waves.title(w.id)) est sur la piste \(t + 1)" + (short ? " · trop long : seules ses trois premières minutes" : " · TRANCHES pour le découper"))
+            tell("\(Waves.title(w.id)) est sur la piste \(t + 1)" + (short ? " · trop long : seules ses trois premières minutes" : " · CALÉ pour suivre le tempo, TRANCHES pour découper"))
             if !state.playing || lane.isEmpty { taste(plainNote, 0.35) }
             return true
         } catch { let a = NSAlert(); a.messageText = "« \(u.lastPathComponent) » ne peut pas aller sur une piste."; a.informativeText = error.localizedDescription; a.runModal(); return false }
@@ -895,7 +895,7 @@ final class Machine: NSView {
         let was = engine(t); settle()
         store.change("WAV") { p in
             p.waves[t] = id; p.sounds[t][P.trim] = w.trim; p.labels[t] = Waves.title(id)
-            guard was != Waves.engine else { return }
+            guard was != Waves.engine else { if p.sounds[t][P.beats] > 0 { p.sounds[t][P.beats] = Float(w.count) }; return }
             var s = P.all.map(\.start); s[P.engine] = Float(Waves.engine); s[P.harm] = Waves.harm(1); s[P.timbre] = 1; s[P.morph] = 0; s[P.decay] = 1; s[P.trim] = w.trim
             for k in [P.filter, P.drive, P.delay, P.reverb, P.pan, P.level, P.mute, P.glide] { s[k] = p.sounds[t][k] }
             p.sounds[t] = s
@@ -917,7 +917,13 @@ final class Machine: NSView {
         case .tempo:
             guard let w = Waves.get(store.project.waves[t]) else { return }
             if state.sync == 1 || state.sync == 2 { return tell("Le tempo vient de l'horloge MIDI reçue") }
-            let v = G.all[G.tempo].clamp(Float(w.tempo)); store.change("Tempo du WAV") { $0.global[G.tempo] = v }
+            let v = G.all[G.tempo].clamp(Float(Double(Waves.beats(sound, w)) * 60 / w.seconds)); store.change("Tempo du WAV") { $0.global[G.tempo] = v }
+        case .sync, .half, .twice:
+            guard let w = Waves.get(store.project.waves[t]) else { return }
+            let fine = NSApp.currentEvent?.modifierFlags.contains(.shift) == true, was = Waves.beats(sound, w), on = sound[P.beats] > 0.5
+            let n = s == .sync ? (on ? 0 : was) : max(1, min(Int(P.all[P.beats].high), s == .half ? fine ? was - 1 : was / 2 : fine ? was + 1 : was * 2))
+            settle(); store.change(s == .sync ? "Calé" : "Temps du WAV") { $0.sounds[t][P.beats] = Float(n) }
+            tell(n == 0 ? "\(Waves.title(w.id)) joue à sa vitesse" : "\(Waves.title(w.id)) dure \(n) temps, à tous les tempos")
         case .cut(let i): settle(); store.change("Tranches") { let was = Waves.cuts($0.sounds[t][P.harm]), n = Waves.pieces[i]; $0.sounds[t][P.harm] = Waves.harm(n); if n == 1 || was == 1 { $0.sounds[t][P.morph] = 0 } }
         case .back: settle(); store.change("Envers") { $0.sounds[t][P.aux] = $0.sounds[t][P.aux] > 0.5 ? 0 : 1 }
         case .loop: settle(); store.change("Tenue") { $0.sounds[t][P.hold] = $0.sounds[t][P.hold] > 0.5 ? 0 : 1 }
@@ -926,7 +932,7 @@ final class Machine: NSView {
             let q = pattern, note = plainNote; settle()
             store.change("Poser les tranches") { p in
                 if Waves.cuts(p.sounds[t][P.harm]) == 1 { p.sounds[t][P.harm] = Waves.harm(16); p.sounds[t][P.morph] = 0 }
-                var l = Waves.sown(w, Waves.cuts(p.sounds[t][P.harm]), how, note: note); l.motion = p.patterns[q].lanes[t].motion; l.motion[P.morph] = nil; l.motion[P.harm] = nil
+                var l = Waves.sown(w, Waves.cuts(p.sounds[t][P.harm]), how, note: note, beats: Waves.beats(p.sounds[t], w)); l.motion = p.patterns[q].lanes[t].motion; l.motion[P.morph] = nil; l.motion[P.harm] = nil
                 p.patterns[q].lanes[t] = l
             }
             chosen = nil; if page * 16 >= lane.length { page = 0 }

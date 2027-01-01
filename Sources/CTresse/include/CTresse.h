@@ -28,6 +28,7 @@ enum {
     TR_STRUM,                                               // 0 à 1 : jusqu'à 80 ms d'une note à la suivante
     TR_CRUSH,                                               // BROYER : moins de bits et moins d'échantillons
     TR_STUTTER,                                             // BÉGAYER : 0 rien ; sinon la taille du morceau répété, tr_stutter_steps
+    TR_BEATS,                                               // un WAV CALÉ : les temps que dure le fichier entier, sans changer de hauteur ; 0 : à sa vitesse
     TR_PARAMS
 };
 enum { TR_TEMPO, TR_SWING, TR_DLY_TIME, TR_DLY_FEED, TR_ROOM, TR_PUMP, TR_SATUR, TR_VOLUME, TR_MACRO, TR_GLOBALS };
@@ -42,6 +43,7 @@ void tr_crush(float amount, float *keep, float *levels);
 
 /// Le WAV d'une piste, quand son oscillateur est TR_WAV. HARMONICS le découpe en tranches égales ; MORPH choisit la tranche, ou le départ s'il est entier ;
 /// TIMBRE : la part jouée ; AUX : la même à l'envers ; TENUE : en boucle tant que dure la note. À la note 60, il joue à sa vitesse.
+/// TR_BEATS le cale sur le tempo : la note ne règle plus que sa hauteur, et OUT → AUX bascule à mi-course au lieu de fondre.
 enum { TR_WAV = 24, TR_WAV_CUTS = 6, TR_WAV_ROOT = 60, TR_WAV_MAX = 180 * TR_RATE };
 extern const int tr_wav_cuts[TR_WAV_CUTS];                  // 1, 2, 4, 8, 16, 32
 /// Mono, 48 kHz ; copié. NULL ou 0 : plus rien. Fil principal.
