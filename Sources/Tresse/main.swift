@@ -1,6 +1,8 @@
 import AppKit
-let app = NSApplication.shared
 let args = CommandLine.arguments
+// la seconde Tresse de REFONDRE : elle calcule et s'en va, sans rien montrer
+if let i = args.firstIndex(of: "--fondre") { exit(Melt.cook(Array(args[(i + 1)...]))) }
+let app = NSApplication.shared
 func after(_ flag: String) -> String? { args.firstIndex(of: flag).flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } }
 if args.contains("--selftest") { exit(SelfTest.run()) }
 if args.contains("--selftest-gestes") { exit(SelfTest.gestures()) }

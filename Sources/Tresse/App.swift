@@ -133,6 +133,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     @objc func buildSong() { machine.buildSong() }
     @objc func propose() { machine.propose() }
     @objc func chords() { machine.toggleChordPanel() }
+    @objc func recallNow() { machine.recallNow() }
+    @objc func recallPanel() { machine.toggleRecall() }
+    @objc func meltPanel() { machine.toggleMelt() }
     @objc func groove() { machine.toggleGroove() }
     @objc func moves() { machine.toggleMovesPanel() }
     @objc func wav() { machine.toggleWavPanel() }
@@ -252,7 +255,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         sub("Arpège", [item("Régler l'arpégiateur", #selector(arp), "E"), item("Marche, arrêt sur cette piste", #selector(arpOn), "e")])
         sub("Gamme", [item("Choisir la gamme commune", #selector(scale), "K"), item("Accords de la piste", #selector(chords), "H"), item("Proposer une suite d'accords", #selector(propose), "P")])
         sub("Morceau", [item("Composer le morceau", #selector(song), "M"), item("Bâtir un morceau depuis le motif", #selector(buildSong)), item("Enregistrer le morceau entier", #selector(songTake))])
-        sub("Motif", [item("Parcourir les motifs", #selector(motifs), "B"), item("Varier le motif en cours", #selector(vary), "V"), item("Régler le groove", #selector(groove), "T"), .separator(), item("Voir les mouvements des boutons", #selector(moves), "A"), item("Effacer les mouvements de la piste", #selector(wipeMoves)), .separator(), item("Choisir ce que MACRO tourne", #selector(macro), "J"), item("Viser des boutons pour MACRO", #selector(aim), "j"), item("Garder la macro…", #selector(keepMacro)), .separator(), item("Garder le motif en cours…", #selector(keepMotif), "G"), item("Garder les notes de la piste…", #selector(keepPart)), .separator(), item("Ouvrir le dossier de mes sons et motifs", #selector(showMine))])
+        sub("Motif", [item("Parcourir les motifs", #selector(motifs), "B"), item("Varier le motif en cours", #selector(vary), "V"), item("Régler le groove", #selector(groove), "T"), .separator(), item("Rattraper ce que je viens de jouer", #selector(recallNow), "y"), item("Choisir la phrase à rattraper", #selector(recallPanel), "Y"), item("Refondre des pistes en WAV", #selector(meltPanel), "D"), .separator(), item("Voir les mouvements des boutons", #selector(moves), "A"), item("Effacer les mouvements de la piste", #selector(wipeMoves)), .separator(), item("Choisir ce que MACRO tourne", #selector(macro), "J"), item("Viser des boutons pour MACRO", #selector(aim), "j"), item("Garder la macro…", #selector(keepMacro)), .separator(), item("Garder le motif en cours…", #selector(keepMotif), "G"), item("Garder les notes de la piste…", #selector(keepPart)), .separator(), item("Ouvrir le dossier de mes sons et motifs", #selector(showMine))])
         sub("MIDI", []).delegate = target
         sub("Horloge", []).delegate = target
         sub("Sortie", []).delegate = target

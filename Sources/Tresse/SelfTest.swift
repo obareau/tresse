@@ -425,6 +425,71 @@ enum SelfTest {
             check((0..<trackCount).map { t in Groove.keys.map { p.sounds[t][$0] } } == feel, "changer de son ou d'ensemble garde le groove")
             Groove.wear(0, &p); check((try? p.encoded()).map { String(decoding: $0, as: UTF8.self).contains("\"version\" : 7") } == false, "remis droit, les versions d'avant relisent le fichier")
         }
+        print("— rattraper")
+        do {
+            let mem = Recall(); var p = Project()
+            func drain() { var w = tr_played(); while tr_take_played(&w) { mem.absorb(w) } }
+            /// Joue des notes : (instant en pas, hauteur, durée en pas), à ce tempo-là pour une machine à 120.
+            func jam(_ n: [(Double, Int, Double)], _ t: Int32 = 2, tempo: Double = 120) {
+                let k = 120 / tempo, ev = n.flatMap { [($0.0 * k, $0.1, 100), (($0.0 + $0.2) * k, $0.1, 0)] }.sorted { ($0.0, $0.2) < ($1.0, $1.2) }; var at = 0.0
+                for e in ev { if e.0 > at { _ = render((e.0 - at) / 8); at = e.0 }; _ = tr_note(t, Int32(e.1), Int32(e.2)) }; _ = render(0.05); drain()
+            }
+            func steps(_ t: Int, _ q: Int = 0) -> [Int: Int] { let l = p.patterns[q].lanes[t]; return Dictionary(uniqueKeysWithValues: (0..<l.length).filter { l.steps[$0].on }.map { ($0, l.steps[$0].note) }) }
+            func grab(only: Int? = nil, over: Bool = false) -> Int { guard let f = mem.phrases.last else { return 0 }; let w = f.window; return Recall.write(f, w.bar, w.bars, only: only, over: over, &p, 0) }
+            tr_boot(); set(2, [P.engine: 8]); _ = tr_play(true); _ = render(2 + 0.125 * 0.2)           // deux mesures plus loin, un peu en retard
+            jam([(0, 60, 1), (3, 63, 2), (6, 67, 1), (11, 58, 3)])
+            check(mem.phrases.count == 1 && grab() == 4 && steps(2) == [0: 60, 3: 63, 6: 67, 11: 58] && p.patterns[0].lanes[2].length == 16, "jouées sans REC pendant la lecture : quatre notes, à leur place \(steps(2))")
+            check([0, 3, 6, 11].map { p.patterns[0].lanes[2].steps[$0].len } == [8, 16, 8, 24], "et leurs durées")
+            check({ var w = tr_written(); return !tr_take_written(&w) }(), "REC éteint n'a rien écrit")
+            p.patterns[0].lanes[2].steps[1] = Step(on: true, note: 40); _ = grab(over: true); check(steps(2)[1] == 40 && steps(2).count == 5, "PAR-DESSUS garde ce qui y était"); _ = grab(); check(steps(2)[1] == nil, "REMPLACER l'efface")
+            // à la frontière d'une mesure, une note un peu en avance appartient à la suivante
+            tr_boot(); mem.forget(); _ = tr_play(true); _ = render(2 - 0.125 * 0.3); jam([(0, 62, 1), (4.3, 65, 1)]); check(grab() == 2 && steps(2) == [0: 62, 4: 65], "jouée un peu avant la mesure : elle tombe sur le premier temps \(steps(2))")
+            // une longue improvisation : les quatre dernières mesures, là où on les a entendues
+            tr_boot(); mem.forget(); _ = tr_play(true); _ = render(0.01); jam((0..<24).map { (Double($0) * 4, 48 + $0, 2) })
+            let w = mem.phrases.last!.window; check(w == (2, 4) && grab() == 16 && p.patterns[0].lanes[2].length == 64 && steps(2)[32] == 56 && steps(2)[0] == 64, "six mesures jouées : les quatre dernières, calées sur la boucle de quatre \(w)")
+            // à l'arrêt : le tempo des doigts
+            for tempo in [104, 120, 137] as [Double] {
+                tr_boot(); mem.forget(); _ = render(0.3); let off = [0, 0.1, -0.08, 0.06, 0.1, -0.1, 0.05, -0.06, 0.02, 0.09]
+                let at = [0, 2, 3, 6, 8, 12, 14, 19, 22, 28]; jam(at.enumerated().map { (Double($1) + off[$0], 60 + $0, 1) }, tempo: tempo); _ = grab()
+                check(Set(steps(2).keys) == Set(at) && p.patterns[0].lanes[2].length == 32, "à l'arrêt, joué à \(Int(tempo)) pour une machine à 120 : deux mesures justes, \(steps(2).keys.sorted())")
+            }
+            // des silences, des arrêts, plusieurs pistes
+            tr_boot(); mem.forget(); _ = render(0.1); jam([(0, 60, 1)]); _ = render(3); jam([(0, 62, 1), (2, 64, 1)]); _ = tr_play(true); _ = render(0.5); jam([(0, 65, 1)], 3); check(mem.phrases.map(\.notes.count) == [1, 2, 1], "un silence, puis PLAY : trois phrases \(mem.phrases.map(\.notes.count))")
+            tr_boot(); mem.forget(); p = Project(); _ = tr_play(true); _ = render(0.02); jam([(0, 60, 1)], 2); jam([(2, 40, 1)], 5); let n = mem.phrases.last!.notes.count; check(n == 2 && grab(only: 5) == 1 && steps(2).isEmpty && steps(5).count == 1 && grab() == 2 && steps(2) == [0: 60], "deux pistes : une seule, ou les deux")
+            tr_boot(); mem.forget(); p = Project(); set(2, [P.engine: 8]); _ = tr_arp(2, Int32(TR_ARP_ON), 1); _ = tr_arp(2, Int32(TR_ARP_CHORD), 4); _ = tr_play(true); _ = render(1.9); jam([(1, 60, 15.5)]); _ = grab()
+            check(steps(2).count >= 14 && Set(steps(2).values) == [60, 63, 67] && p.arps[2][A.steps] == 0, "un arpège : ses notes, prêtes à jouer telles quelles (\(steps(2).count))")
+            tr_boot(); mem.forget(); for i in 0..<5000 { mem.absorb({ var w = tr_played(); w.at = Double(i); w.s = Step(on: true).c; return w }()) }; check(mem.hits.count == Recall.most, "la mémoire a une fin")
+        }
+        print("— refondre")
+        do {
+            let d = FileManager.default.temporaryDirectory.appendingPathComponent("fonte-\(ProcessInfo.processInfo.processIdentifier)"); try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true); defer { try? FileManager.default.removeItem(at: d) }
+            func cook(_ p: Project, _ o: Melt.Order) -> [Float] {
+                let a = d.appendingPathComponent("p"), b = d.appendingPathComponent("s"); try? Melt.prepared(p, o).encoded().write(to: a); try? FileManager.default.removeItem(at: b)
+                return Melt.cook([a.path, "\(o.pattern)", "\(o.bars)", "\(o.from.reduce(0) { $0 | 1 << $1 })", b.path]) == 0 ? (try? Data(contentsOf: b))?.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) } ?? [] : []
+            }
+            /// La ressemblance de deux sons, au meilleur décalage d'un bloc ou deux.
+            func like(_ a: [Float], _ b: [Float]) -> Float {
+                let n = min(a.count, b.count) - 100; var best: Float = 0
+                for o in -48...48 { var x: Float = 0, u: Float = 1e-9, v: Float = 1e-9; for i in stride(from: 50, to: n, by: 3) { let s = a[i], t = b[i + o]; x += s * t; u += s * s; v += t * t }; best = max(best, x / (u * v).squareRoot()) }
+                return best
+            }
+            var base = Project(); base.global[G.tempo] = 117; base.global[G.pump] = 0.6; base.global[G.swing] = 0.3
+            func lane(_ t: Int, _ e: Int, _ n: [(Int, Int)], _ more: [Int: Float] = [:], len: Int = 16) { base.sounds[t][P.engine] = Float(e); for (k, v) in more { base.sounds[t][k] = v }; base.patterns[2].lanes[t].length = len; for (i, x) in n { base.patterns[2].lanes[t].steps[i] = Step(on: true, note: x) } }
+            lane(0, 21, [(0, 40), (4, 40), (8, 40), (12, 40)]); lane(4, 8, [(0, 36), (3, 48), (10, 43)], [P.pan: -0.5, P.filter: -0.2]); lane(5, 10, [(2, 60), (6, 64), (20, 67)], [P.delay: 0.6, P.reverb: 0.7, P.decay: 0.7], len: 32)
+            check(Melt.heard(base, 2) == [0, 4, 5] && Melt.free(base) == 1 && Melt.bars(base, [4], 2) == 1 && Melt.bars(base, [4, 5], 2) == 2, "il sait qui joue, quelle piste est libre, et combien de mesures il faut")
+            for (o, what) in [(Melt.Order(from: [4], to: 1, bars: 1, pattern: 2), "une basse"), (.init(from: [5], to: 1, bars: 2, pattern: 2), "un son noyé d'écho"), (.init(from: [0, 4, 5], to: 1, bars: 2, pattern: 2), "trois pistes, pompe comprise"), (.init(from: [4, 5], to: 4, bars: 4, pattern: 2), "deux pistes sur l'une d'elles, quatre mesures")] {
+                let v = cook(base, o), want = Int((Double(o.bars) * 240 / 117 * 48_000).rounded()); check(abs(v.count - want) <= 1 && v.count > 1000, "\(what) : la durée exacte, \(v.count) sur \(want)"); guard v.count > 1000, let w = try? Waves.keep("FONTE ESSAI", v, o.bars * 4) else { continue }
+                var x = base; Melt.lay(w, gain: peak(w.data[...]) / peak(v[...]), o, &x); x.waves[o.to] = w.id
+                check(Melt.heard(x, 2) == Set(Melt.heard(base, 2)).subtracting(o.from).union([o.to]).sorted() && x.patterns[2].lanes[o.to].steps.filter(\.on).count == 1, "\(what) : un seul pas la joue, et les pistes fondues se taisent")
+                let back = cook(x, .init(from: [o.to], to: 7, bars: o.bars, pattern: 2)), db = 20 * log10(rms(back[...]) / rms(v[...])), same = like(v, back)
+                check(abs(db) < 0.5 && same > 0.97, String(format: "%@ : rejouée, elle sonne pareil (%+.2f dB, ressemblance %.3f)", what, db, same))
+            }
+            // la boucle se referme : la queue de l'écho est déjà au début
+            let wet = cook(base, .init(from: [5], to: 1, bars: 2, pattern: 2)); check(rms(wet[0..<4000]) > 0.1 * rms(wet[...]), "la fin de l'écho revient au début de la boucle")
+            var calm = base; for t in 0..<trackCount { calm.patterns[2].lanes[t] = Lane() }; check(cook(calm, .init(from: [4], to: 1, bars: 1, pattern: 2)).allSatisfy { abs($0) < 1e-4 }, "un motif vide reste muet")
+            var gone = base; gone.sounds[4][P.engine] = Float(Waves.engine); gone.waves[4] = "ABSENT~0000000000"; check(cook(gone, .init(from: [4], to: 1, bars: 1, pattern: 2)).isEmpty, "un WAV absent : refusé, et non joué en silence")
+            check(Melt.cook(["rien"]) != 0 && Melt.cook(["/nulle/part", "0", "1", "1", "/tmp/x"]) != 0, "un ordre mal écrit est refusé"); tr_boot()
+        }
         print("— l'enregistrement en direct")
         tr_boot(); _ = tr_rec(true); _ = tr_play(true); _ = render(0.49)             // presque au 5e pas
         _ = tr_note(4, 62, 90); let before = hits(4); _ = render(0.25); _ = tr_note(4, 62, 0); _ = render(0.1)
@@ -994,6 +1059,14 @@ enum SelfTest {
             if CommandLine.arguments.contains("--viser") { m.toggleAiming(); m.tick(); m.tick() }
         }
         if CommandLine.arguments.contains("--variations") { m.tick(); m.toggleVaryPanel(); store.edit { $0.song = Song() }; m.builds = 0; m.buildSong(); m.braid.vary.choose(3); m.tick(); m.tick() }
+        if CommandLine.arguments.contains("--rattraper") {
+            m.track(5); _ = render(0.3); m.tick(); m.toggleRecall()
+            for (i, (n, l, g)) in [(69, 0.2, 0.05), (72, 0.2, 0.06), (76, 0.32, 0.2), (74, 0.1, 0.02), (72, 0.22, 0.17), (67, 0.4, 0.13), (69, 0.1, 0.04), (72, 0.12, 0.27), (76, 0.2, 0.05), (79, 0.45, 0.33), (77, 0.12, 0.0), (76, 0.12, 0.03), (72, 0.3, 0.08), (69, 0.6, 0.2)].enumerated() {
+                let t: Int32 = i % 5 == 4 ? 4 : 5; _ = tr_note(t, Int32(t == 4 ? n - 36 : n), 100); _ = render(l); _ = tr_note(t, Int32(t == 4 ? n - 36 : n), 0); _ = render(g)
+            }
+            m.tick(); m.tick()
+        }
+        if CommandLine.arguments.contains("--refondre") { m.tick(); m.track(4); m.toggleMelt(); let b = m.braid; for t in [3, 5, 6] { b.tap(MeltPanel.box(.from(t))) }; b.tap(MeltPanel.box(.to(6))); _ = render(0.7); m.tick(); m.tick() }
         if CommandLine.arguments.contains("--groove") { m.track(1); store.edit { Groove.wear(2, &$0) }; m.tick(); m.toggleGroove(); _ = render(1.1); m.tick(); m.tick() }
         if CommandLine.arguments.contains("--lfo") {
             m.track(7)
@@ -1363,6 +1436,25 @@ enum SelfTest {
                 }
                 tap(.wipeAll); check(lane(4).motion.isEmpty && lane(2).motion[P.level] != nil, "TOUT EFFACER : la piste, pas les autres")
                 click(.moves); check(!b.browsing, "MOUVEMENTS de nouveau : la tresse revient"); store.edit { $0 = was }; m.track(0); go()
+            }
+            // rattraper, refondre
+            do {
+                let was = store.project, b = m.braid, k = b.bounds.width / BraidView.size.width
+                func hit(_ r: CGRect, _ fx: CGFloat = 0.5, to gx: CGFloat? = nil) { let q = { (f: CGFloat) in b.convert(CGPoint(x: (r.minX + r.width * f) * k, y: r.midY * k), to: nil) }; b.mouseDown(with: ev(.leftMouseDown, q(fx))); if let g = gx { b.mouseDragged(with: ev(.leftMouseDragged, q(g))) }; b.mouseUp(with: ev(.leftMouseUp, q(gx ?? fx))); go() }
+                func wide(_ r: CGRect) -> Bool { CGRect(origin: .zero, size: BraidView.size).contains(r) }
+                check(RecallPanel.spots.allSatisfy { let r = RecallPanel.box($0); return wide(r) && b.recall.at(CGPoint(x: r.midX, y: r.midY)) == $0 } && MeltPanel.spots.allSatisfy { let r = MeltPanel.box($0); return wide(r) && b.melt.at(CGPoint(x: r.midX, y: r.midY)) == $0 }, "RATTRAPER et REFONDRE : chaque touche des deux écrans répond")
+                if b.browsing { key(53) }; if tr_state().playing { _ = tr_play(false); go() }; _ = render(3); go(); b.recall.memory.forget(); m.recallNow(); check(store.project == was, "rien joué : rien ne change"); let q = Int(tr_state().pattern)
+                func play(_ n: [Int], _ t: Int32) { for x in n { _ = tr_note(t, Int32(x), 90); _ = render(0.1); _ = tr_note(t, Int32(x), 0); _ = render(0.15); go() } }
+                m.track(5); play([60, 62, 64, 65, 67, 69], 5); m.recallNow(); let l = store.project.patterns[q].lanes[5]; check(l.steps.filter(\.on).map(\.note) == [60, 62, 64, 65, 67, 69] && !b.browsing, "⌘Y : la phrase est dans le motif, sans écran"); store.undo.undo(); check(store.project == was, "et ça s'annule")
+                _ = render(3); play([50, 52], 6); click(.recall); check(b.open == .recall && b.recall.phrase?.notes.count == 2, "l'écran montre la dernière phrase"); hit(RecallPanel.box(.before)); check(b.recall.phrase?.notes.count == 6, "◀ : celle d'avant")
+                hit(RecallPanel.box(.bars(2))); check(b.recall.window.bars == 4, "quatre mesures"); hit(RecallPanel.box(.put)); check(store.project.patterns[q].lanes[5].length == 64 && m.track == 5, "POSER : sur sa piste, qui devient la piste choisie"); store.undo.undo()
+                click(.recall); check(!b.browsing, "RATTRAPER de nouveau : la tresse revient")
+                // refondre, pour de vrai : une seconde Tresse
+                store.edit { p in p.patterns[q].lanes[5] = Lane(); for i in [0, 3, 6, 10] { p.patterns[q].lanes[5].steps[i] = Step(on: true, note: 57 + i) }; p.sounds[5][P.mute] = 0 }; go(); let before = store.project
+                click(.melt); check(b.open == .melt && b.melt.order.from == [5], "REFONDRE : la piste choisie est prête à fondre"); hit(MeltPanel.box(.to(6))); hit(MeltPanel.box(.bars(0))); check(b.melt.order == Melt.Order(from: [5], to: 6, bars: 1, pattern: q), "vers la piste 7, une mesure")
+                hit(MeltPanel.box(.go)); check(b.melt.busy, "ça fond"); let end = Date(timeIntervalSinceNow: 30); while b.melt.busy, Date() < end { RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.02)) }; go()
+                let p = store.project; check(!b.melt.busy && Int(p.sounds[6][P.engine]) == Waves.engine && p.waves[6].hasPrefix("FONTE") && p.patterns[q].lanes[5].isEmpty && p.patterns[q].lanes[6].steps[0].on && b.open == .wav && m.track == 6, "le WAV est sur la piste 7, l'écran WAV s'ouvre : \(p.waves[6])")
+                store.undo.undo(); check(store.project == before, "⌘Z : tout revient"); if b.browsing { click(.wav) }; store.edit { $0 = was }; m.track(0); go()
             }
             // le groove
             do {

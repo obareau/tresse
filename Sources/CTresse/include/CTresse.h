@@ -168,6 +168,9 @@ void tr_render_at(float *l, float *r, uint32_t frames, double host, double perFr
 /// Un pas écrit par l'enregistrement en direct.
 typedef struct { int32_t pattern, track, step; tr_step s; int32_t arp; } tr_written;     // arp : écrit par l'arpégiateur
 bool tr_take_written(tr_written *w);
+/// Une note jouée par les doigts, REC ou non. at : l'instant, en pas ; origin : où le motif a commencé ; run : change à chaque PLAY, STOP ou saut.
+typedef struct { double at, origin; int32_t run, playing, track, up; tr_step s; int32_t arp; } tr_played;       // up : la touche remonte ; arp : vient de l'arpégiateur
+bool tr_take_played(tr_played *p);
 
 typedef struct {
     bool playing, rec;

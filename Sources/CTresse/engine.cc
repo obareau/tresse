@@ -387,6 +387,8 @@ struct Engine {
     int longest() const { int n = 1; for (int k = 0; k < TR_TRACKS; k++) n = std::max(n, int(len[pattern][k])); return n; }
     void songPlay(int i) { songAt = i; songTurn = 0; songNext = -1; songIn = true; pattern = chainFrom = chainTo = song[i].pattern; queued = -1; start = next; }
     void songSeek(); void songEnd();
+    int run = 0;
+    void note(int k, double at, const tr_step &s, bool up, bool arped);
     int64_t next, start;                // prochain pas à jouer ; pas où le motif a commencé
     uint32_t seed;
 
@@ -444,7 +446,7 @@ static float rolled[kRoll][2 * TR_STEMS], taped[kTape][2 * TR_STEMS];
 
 Ring<Cmd, 65536> uiQ;
 Ring<Cmd, 1024> midiQ;
-Ring<tr_written, 1024> written; Ring<tr_midi, 2048> midiOut;
+Ring<tr_played, 2048> played; Ring<tr_written, 1024> written; Ring<tr_midi, 2048> midiOut;
 Ring<float, 1 << 20> take; Ring<float, 1 << 23> stems;      // dix secondes d'avance chacune
 std::atomic<bool> lost{false}, sTakeCut{false};
 std::atomic<int> sTake{0}, sTakeBars{0};
@@ -672,6 +674,7 @@ void Engine::ticks(double from) {
 }
 /// Saute à cet endroit du morceau, sur la grille du motif en cours.
 void Engine::locate(double to) {
+    run++;
     pos = to; next = int64_t(std::ceil(pos - 1e-9)); outTick = int64_t(std::ceil(pos * 6 - 1e-9));
     for (auto &x : t) { x.again = 0; x.late = x.early = -1; }
     for (Arp &a : arp) { if (a.step) a.clear(); a.origin = 0; a.tick = int64_t(std::ceil(pos / a.rate() - 1e-9)); }
@@ -892,6 +895,8 @@ void Engine::arpKey(int k, int note, int vel) {
     }
     arpBuild(a);
 }
+/// Ce que les doigts viennent de jouer, pour RATTRAPER.
+void Engine::note(int k, double at, const tr_step &s, bool up, bool arped) { played.push({at, playing ? double(start) : 0, run, playing, k, up, s, arped}); }
 void Engine::arpFire(int k, double at) {
     Arp &a = arp[k]; Track &x = t[k];
     int len = std::max(1, a.at(TR_ARP_LENGTH, TR_ARP_STEPMAX)), octs = std::max(1, a.at(TR_ARP_OCTAVES, 4));
@@ -939,6 +944,10 @@ void Engine::arpFire(int k, double at) {
     if (a.step) std::copy(a.lock, a.lock + TR_LOCKS, x.againStep.lock);
     wear(x.againStep, a.step ? a.chord : x.hand);
     fire(k, float(note), vel / 127.f, float(gate * rate / perBlock()), slide, x.againStep.lock, worn(x.againStep));
+    if (!a.step) {
+        tr_step w = x.againStep; w.ratchet = uint8_t(r); w.slide = slide; w.len = uint8_t(std::max(1.0, std::min(128.0, std::round((r > 1 ? 0.5 : gate) * rate * 8))));
+        this->note(k, at, w, false, true);
+    }
     // REC : l'arpège s'écrit dans les pas, une note par pas au plus
     if (playing && rec && !a.step) {
         int64_t q = int64_t(std::floor(at + 0.5));
@@ -985,6 +994,7 @@ void Engine::live(int k, int note, int vel) {
         x.held = note; x.again = 0; x.touch = 1;
         fire(k, note, vel / 127.f, -1, legato && x.p[TR_GLIDE] > 0.02f, nullptr, x.hand);
         x.heldStep = -1;
+        { tr_step s = {1, uint8_t(note), uint8_t(vel), 100, 1, 0, 4, 0, {-1, -1, -1, -1}}; wear(s, x.hand); this->note(k, playing ? pos : freePos, s, false, false); }
         if (playing && rec) {
             int64_t q = std::max(start, int64_t(std::floor(pos + 0.5)));
             int l = len[pattern][k];
@@ -997,6 +1007,7 @@ void Engine::live(int k, int note, int vel) {
         }
     } else if (x.held == note) {
         x.held = -1; x.gate = false;
+        { tr_step s = {}; s.note = uint8_t(note); this->note(k, playing ? pos : freePos, s, true, false); }
         if (x.heldStep >= 0) {
             x.heldWrite.len = uint8_t(std::min(128.0, std::max(1.0, std::round((pos - x.heldFrom) * 8))));
             steps[x.heldPattern][k][x.heldStep] = x.heldWrite;
@@ -1083,7 +1094,7 @@ void Engine::handle(const Cmd &c) {
     case REALTIME: realtime(c.a, c.b, c.host); break;
     case PLAY:
         if (bool(c.a) == playing) break;
-        playing = c.a;
+        playing = c.a; run++;
         passage = cuts = 0; rolls = -1; openFor = 0; lend(ending ? lent & (1 << TR_TAPE | 1 << TR_SWEEP) : 0);
         if (!playing) roll = roll == 2 ? 3 : 0; else if (held(TR_ROLL)) roll = 1;      // STOP arrête aussi la répétition
         outTick = playing ? 0 : int64_t(std::ceil(freePos * 6));
@@ -1549,7 +1560,7 @@ extern "C" {
 
 void tr_boot(void) {
     { Cmd c; while (uiQ.pop(c)) toss(c.wave); Wave *w; while (spent.pop(w)) toss(w); } for (auto &h : sHead) h = -1; for (auto &t : sSpeck) for (auto &s : t) s = -1;
-    uiQ.clear(); midiQ.clear(); midiOut.clear(); sTempo = 120; sSync = 0; written.clear(); take.clear(); stems.clear();
+    uiQ.clear(); midiQ.clear(); midiOut.clear(); sTempo = 120; sSync = 0; written.clear(); played.clear(); take.clear(); stems.clear();
     lost = false; sTake = 0; sTakeBars = 0; sTakeCut = false; sTakeAt = 0; scopeAt = 0;
     for (auto &p : peaks) p = 0;
     for (auto &s : scope) for (auto &v : s) v = 0;
@@ -1711,6 +1722,7 @@ bool tr_link(bool on, bool startStop, float tempo) {
 int tr_link_peers(void) { return lk_peers(); }
 bool tr_midi_next(tr_midi *m) { return midiOut.pop(*m); }
 bool tr_take_written(tr_written *w) { return written.pop(*w); }
+bool tr_take_played(tr_played *p) { return played.pop(*p); }
 
 tr_state_t tr_state(void) {
     tr_state_t s;

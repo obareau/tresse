@@ -119,6 +119,13 @@ final class Machine: NSView {
             guard let self else { return }
             if let n = n { self.play(n - Int(self.sound[P.tune]), 100, "accord") } else { self.release("accord") }
         }
+        braid.recall.track = { [weak self] in self?.track ?? 0 }
+        braid.recall.pattern = { [weak self] in self?.pattern ?? 0 }
+        braid.recall.put = { [weak self] in self?.recall(shown: true) }
+        braid.melt.project = { [weak self] in self?.store.project ?? Project() }
+        braid.melt.track = { [weak self] in self?.track ?? 0 }
+        braid.melt.pattern = { [weak self] in self?.pattern ?? 0 }
+        braid.melt.go = { [weak self] in self?.melt($0) }
         braid.groove.project = { [weak self] in self?.store.project ?? Project() }
         braid.groove.track = { [weak self] in self?.track ?? 0 }
         braid.groove.pick = { [weak self] t in if let s = self, s.track != t { s.track(t) } }
@@ -228,7 +235,7 @@ final class Machine: NSView {
         lastNote[t] ?? store.project.patterns[pattern].lanes[t].steps.first { $0.on }?.note ?? store.project.patterns.lazy.flatMap { $0.lanes[t].steps }.first { $0.on }?.note
             ?? [21: 31, 22: 54, 23: 76][engine(t)] ?? 48
     }
-    func reset() { springing = false; if store.aiming { toggleAiming() }; loaded = nil; lastNote = lastNote.map { _ in nil }; chosen = nil; page = 0; choosePattern(0, 0); if store.project.song.on { goPart(0) }; needsDisplay = true }
+    func reset() { springing = false; if store.aiming { toggleAiming() }; loaded = nil; lastNote = lastNote.map { _ in nil }; chosen = nil; page = 0; braid.recall.fresh(); braid.melt.fresh(); choosePattern(0, 0); if store.project.song.on { goPart(0) }; needsDisplay = true }
 
     /// Muette par sa touche, par un solo, ou par la partie du morceau qui joue.
     private func silent(_ t: Int) -> Bool {
@@ -427,6 +434,44 @@ final class Machine: NSView {
 
     // MARK: les mouvements
 
+    // MARK: rattraper, refondre
+
+    @objc func toggleRecall() { braid.recall.fresh(); show(.recall) }
+    /// Sans passer par l'écran : la dernière phrase, telle qu'elle se présente.
+    @objc func recallNow() { if braid.open != .recall { braid.recall.fresh() }; recall(shown: braid.open == .recall) }
+    private func recall(shown: Bool) {
+        listenBack()
+        let r = braid.recall
+        guard let f = r.phrase else { return tell("Rien à rattraper : joue d'abord quelque chose") }
+        let w = shown ? r.window : f.window, only = shown && !r.all ? track : nil, over = shown && r.over, q = pattern, here = f.inside(w.bar, w.bars).filter { only == nil || $0.track == only }
+        guard !here.isEmpty else { return tell("Aucune note dans ces mesures") }
+        settle(); store.change("Rattraper") { Recall.write(f, w.bar, w.bars, only: only, over: over, &$0, q) }
+        let t = Set(here.map(\.track)).sorted(); if !t.contains(track) { track = t[0] }
+        chosen = nil; page = 0; needsDisplay = true; braid.needsDisplay = true
+        tell("Rattrapé : \(here.count) note\(here.count > 1 ? "s" : ""), \(w.bars) mesure\(w.bars > 1 ? "s" : ""), piste\(t.count > 1 ? "s" : "") \(t.map { "\($0 + 1)" }.joined(separator: ", ")) du motif \(q + 1)")
+    }
+    private func listenBack() {
+        var w = tr_played(), any = false
+        while tr_take_played(&w) { braid.recall.memory.absorb(w); any = true }
+        if any, braid.open == .recall { braid.recall.fresh(); braid.needsDisplay = true }
+    }
+    @objc func toggleMelt() { if !braid.melt.busy { braid.melt.fresh() }; show(.melt) }
+    private func melt(_ o: Melt.Order) {
+        guard !braid.melt.busy else { return }
+        let p = store.project; braid.melt.busy = true; braid.needsDisplay = true
+        Melt.start(p, o) { [weak self] r in
+            guard let self else { return }
+            self.braid.melt.busy = false; self.braid.needsDisplay = true; self.needsDisplay = true
+            do {
+                let v = try r.get(), w = try Waves.keep(Melt.name(p, o), v, o.bars * 4), top = { (x: [Float]) in x.reduce(0) { max($0, abs($1)) } }
+                let gain = top(w.data) / top(v); self.settle()
+                self.store.change("Refondre") { x in Melt.lay(w, gain: gain, o, &x); x.waves[o.to] = w.id; x.labels[o.to] = Waves.title(w.id) }
+                self.lastNote[o.to] = Int(TR_WAV_ROOT); self.braid.melt.fresh(); self.track = o.to; self.chosen = nil
+                if self.braid.open == .melt { self.show(.wav) }
+                self.tell("Fondu sur la piste \(o.to + 1) : \(o.bars) mesure\(o.bars > 1 ? "s" : "") · TRANCHES ou GRAIN pour le casser · ⌘Z pour revenir")
+            } catch { self.tell("Rien n'a fondu : " + error.localizedDescription) }
+        }
+    }
     @objc func toggleGroove() { show(.groove) }
     @objc func toggleMovesPanel() { show(.moves) }
     /// Un bouton qu'une main tient : sa valeur d'avant, et jusqu'où son mouvement est écrit.
@@ -698,6 +743,7 @@ final class Machine: NSView {
     func tick() {
         onTick?()
         store.push(); pushHand()
+        listenBack()
         var w = tr_written()
         while tr_take_written(&w) { store.absorb(w); redraw(.pad(Int(w.track), Int(w.step) % 16)); if w.arp != 0, braid.open == .arp { braid.needsDisplay = true } }
         let s = tr_state(), now = CACurrentMediaTime()
@@ -830,7 +876,7 @@ final class Machine: NSView {
         if store.aiming, braid.open != .macro { toggleAiming() }         // l'écran fermé, on ne vise plus
         showPlace()
         redraw(.sounds); redraw(.motifs); redraw(.shelf); redraw(.split); redraw(.arp)
-        redraw(.song); redraw(.scale); redraw(.lfo); redraw(.vary); redraw(.moves); redraw(.groove); redraw(.chord); redraw(.macro); redraw(.wav)
+        redraw(.song); redraw(.scale); redraw(.lfo); redraw(.vary); redraw(.moves); redraw(.groove); redraw(.chord); redraw(.macro); redraw(.wav); redraw(.recall); redraw(.melt)
         if braid.open == .takes { takes.reload(except: recorder.writing) }
     }
     /// Ouvre le catalogue là où la piste a son son ; sinon à la famille qui ressemble à son moteur.
@@ -1327,6 +1373,8 @@ final class Machine: NSView {
         case .moves: toggleMovesPanel()
         case .groove: toggleGroove()
         case .wav: toggleWavPanel()
+        case .recall: toggleRecall()
+        case .melt: toggleMelt()
         case .macro: if shift { toggleAiming() } else { toggleMacroPanel() }
         case .chord: if shift { setChord(P.chord, sound[P.chord] > 0 ? 0 : 1, track: true) } else { toggleChordPanel() }
         case .scale: if shift { editScale("Gamme") { $0.on.toggle() } } else { toggleScalePanel() }
@@ -1690,6 +1738,9 @@ final class Machine: NSView {
                 }
                 p.lineWidth = 1.4; ink.setStroke(); p.stroke()
             }
+        case .recall, .melt:
+            let open = braid.open == (z == .recall ? .recall : .melt), k = Ink.key(r, 6, down: down || open, open ? Ink.orange : Ink.cap)
+            Ink.center(Ink.text(z == .recall ? "RATTRAPER" : "REFONDRE", 9.5, open ? Ink.black : Ink.paper, bold: open), k.midX, k.midY)
         case .groove:
             let open = braid.open == .groove, k = Ink.key(r, 5, down: down || open, open ? Ink.orange : Ink.cap)
             Ink.center(Ink.text("GROOVE", 9, open ? Ink.black : store.project.sounds.allSatisfy(Groove.straight) ? Ink.paper : Ink.orange, bold: true), k.midX, k.midY)
@@ -1888,6 +1939,8 @@ final class Machine: NSView {
         case .song: return "MORCEAU — poser les motifs dans l'ordre, avec leurs tours et leurs pistes muettes · Majuscule-clic : le jouer, ou non"
         case .vary: return "VARIER — des versions voisines du motif \(pattern + 1), à écouter d'un clic · l'original reste là"
         case .chord: return "ACCORD — piste \(track + 1) : " + Say.param(P.chord, sound[P.chord], engine: 0) + " · chaque note joue un accord de la gamme, chaque pas peut avoir le sien · Majuscule-clic : marche, arrêt"
+        case .recall: return "RATTRAPER — ce que tu viens de jouer, même sans REC, posé dans le motif · ⌘Y : tout de suite"
+        case .melt: return "REFONDRE — des pistes du motif deviennent un WAV, à découper, étirer ou mettre en GRAIN"
         case .groove: return "GROOVE — chaque piste traîne, pousse ou balance à sa façon · " + (Groove.worn(store.project).map { Groove.all[$0].name } ?? "réglé à la main")
         case .moves: return "MOUVEMENTS — les boutons qui bougent dans ce motif, sur la piste \(track + 1) · REC et lecture, puis tourne un bouton"
         case .wav: return "WAV — " + (store.project.waves[track].isEmpty ? "un son à toi sur la piste \(track + 1) : glisse un fichier sur la façade, ou une prise depuis l'étagère" : Waves.title(store.project.waves[track]) + " · le découper, le retourner, poser ses tranches sur les pas")

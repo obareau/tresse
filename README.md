@@ -23,10 +23,12 @@ Au premier lancement, Espace fait jouer un projet de départ.
 - **CALÉ** : un WAV entier suit le tempo sans changer de hauteur, même si le tempo bouge ou vient de Link. Les coups de batterie restent nets, à leur place. Tresse devine combien de temps dure le fichier ; ÷2 et ×2 corrigent, Majuscule-clic va temps par temps. À l'inverse, TON et les notes changent la hauteur sans changer la durée. Étiré sur 64 temps, un chœur ou un piano devient une nappe.
 - **Enregistrer sur une piste** : dans l'écran WAV, choisis l'entrée (une voie de ta carte son, ou le micro), et PRENDRE. En lecture, la prise part à la mesure suivante et dure 1, 2 ou 4 mesures, ou LIBRE ; à l'arrêt, elle part au premier son. Elle arrive sur la piste choisie, calée sur le tempo et prête à découper. Le retard annoncé par la carte est rattrapé ; − et + corrigent le reste, et Tresse s'en souvient pour chaque carte.
 - **GRAIN** : le WAV devient un nuage de petits morceaux. FIGÉ tient un instant aussi longtemps que la note : une syllabe, une attaque de piano, un coup de cloche deviennent des nappes. AVANCE traverse le fichier, à sa vitesse ou CALÉ. Les grands boutons règlent la dispersion, la taille des grains (de 10 à 600 ms) et l'endroit, que les LFO et les mouvements peuvent promener.
+- **REFONDRE** : une piste, plusieurs, ou tout le motif deviennent un WAV, avec leurs effets, leur écho et leur réverb. Le calcul se fait à part, la musique continue. Le WAV arrive calé sur la piste choisie, les pistes fondues se vident, et le motif sonne pareil ; il ne reste qu'à le découper, l'étirer, le mettre en GRAIN, et recommencer.
 - **Les WAV suivent le projet** : « Enregistrer sous » met les WAV dans le projet, qui s'ouvre tel quel sur un autre Mac. Dans la famille WAV, 56 sons et vingt-six ensembles montrent l'idée, faits avec onze WAV enregistrés par Tresse elle-même.
 - **MACRO** : un gros bouton qui en tourne plusieurs à la fois. Chaque bouton visé va de sa place à une arrivée qu'on choisit, sur toutes les pistes, et jusqu'au retour de l'écho, à la SALLE, à la POMPE et à la CHAUFFE. Douze macros sont prêtes (MONTÉE, NOYADE, SOUS L'EAU, EFFONDREMENT, SURCHAUFFE…) et s'adaptent aux pistes : un kick et une nappe n'y font pas la même chose. Pour faire la sienne : VISER, puis tourner chaque bouton jusqu'à son arrivée. REC en lecture écrit son tracé dans le motif ; REVIENT le fait retomber à zéro quand on le lâche. GARDER range ta macro dans LES TIENNES, sur le même écran, pour tous tes projets. Douze ensembles, dans la famille MACROS, montrent chacun une macro.
 - **La voix** : l'oscillateur VOIX dit 92 mots anglais (couleurs, chiffres, lettres, alphabet radio, vocabulaire de synthé) et des voyelles. Chaque pas peut dire le sien, et l'affiche : clic droit sur le pas, HARMONICS choisit la banque, MORPH le mot. 31 motifs parlés sont fournis.
 - **Les tiens** : GARDER CE SON, GARDER LE MOTIF (huit pistes, avec sons, arpégiateurs, gamme et tempo) ou GARDER LA PISTE (une seule, avec son son et son arpégiateur), dans les catalogues ou au clic droit. Ils restent d'un projet à l'autre, dans `~/Library/Application Support/Tresse`.
+- **RATTRAPER** : tu joues sans avoir armé REC, et tu trouves quelque chose. ⌘Y pose ta dernière phrase dans le motif. Tresse retient tout ce que tu joues au clavier, à la souris ou en MIDI, sur toutes les pistes. L'écran RATTRAPER montre les phrases, permet de revenir aux précédentes, d'en garder 1, 2 ou 4 mesures, et de remplacer les pas ou de s'y ajouter. En lecture, chaque note retombe là où tu l'as entendue ; à l'arrêt, Tresse cherche le tempo de tes doigts et le ramène au sien.
 - **Un séquenceur** de 16 motifs, 1 à 64 pas par piste, chaque piste à sa longueur. Par pas : note, force, durée, chance, répétitions, liaison, et des réglages verrouillés.
 - **Les boutons bougent tout seuls** : REC en lecture, puis tourne un bouton de piste, et son mouvement s'écrit dans le motif. Vingt réglages par piste peuvent bouger, chacun sur 1, 2 ou 4 mesures, ou la durée de la piste. L'écran MOUVEMENTS montre chaque ligne, et on peut l'y dessiner à la souris. Un bouton qui bouge porte un point orange ; clic droit pour l'effacer.
 - **Des variations** : la touche VARIER propose sept versions voisines du motif, dessinées à côté de l'original, avec en orange ce qui change. Un clic les fait entendre à sa place. Les temps forts tiennent et les notes restent dans la gamme ; on choisit la dose (PEU, MOYEN, FORT) et les pistes qui bougent. POSER À CÔTÉ met la variation dans le prochain motif vide : un A et un A′ pour le morceau.
@@ -66,6 +68,10 @@ Au premier lancement, Espace fait jouer un projet de départ.
 
 ![Un WAV en nuage de grains](docs/grain.png)
 
+![Rattraper ce qu'on vient de jouer](docs/rattraper.png)
+
+![Refondre des pistes en WAV](docs/refondre.png)
+
 ![MACRO et les boutons qu'il tourne](docs/macro.png)
 
 ![Le groove, piste par piste](docs/groove.png)
@@ -101,6 +107,8 @@ Au premier lancement, Espace fait jouer un projet de départ.
 | ⌘I, ⇧⌘I | poser un WAV sur la piste, le découper |
 | ⇧⌘J, ⌘J | choisir ce que MACRO tourne, viser des boutons |
 | ⇧⌘V | varier le motif en cours |
+| ⌘Y, ⇧⌘Y | rattraper ce qu'on vient de jouer, choisir la phrase |
+| ⇧⌘D | refondre des pistes en WAV |
 | ⇧⌘T | le groove de chaque piste ; Option-clic sur une pastille : retour à zéro |
 | ⇧⌘L | régler les deux LFO de la piste |
 | ⇧⌘B, ⇧⌘G | parcourir les motifs, garder celui en cours |
@@ -132,6 +140,8 @@ En REC pendant la lecture, tourner un bouton de piste écrit son mouvement dans 
 - Les accords se bâtissent dans la gamme du projet : pour une note étrangère, il faut changer de gamme.
 - Au premier ÉCOUTER ou PRENDRE, macOS demande l'accès au micro : il couvre toutes les entrées, carte son comprise. Il peut le redemander après une mise à jour. L'entrée n'est ouverte que pendant que l'écran WAV l'est, et Tresse ne la renvoie pas dans ses haut-parleurs. La prise est en mono.
 - Le vrai retard d'une carte dépasse parfois celui qu'elle annonce. Pour le régler : relie une sortie à l'entrée, prends un kick de Tresse, et corrige avec − et + jusqu'à ce que les deux tombent ensemble.
+- RATTRAPER garde les 4000 dernières notes, jusqu'à ce qu'on quitte Tresse. Une piste joue une note à la fois : de plusieurs touches enfoncées ensemble, il garde la dernière. À l'arrêt, il comprend un tempo à 20 % près de celui de Tresse, et prend la première note pour le premier temps.
+- REFONDRE rend un WAV en mono, sans la CHAUFFE ni le limiteur, de quatre mesures au plus. Les sons appartiennent au projet : si la piste qui reçoit joue dans d'autres motifs, son son y change aussi, et l'écran le dit. Les pas au hasard sont figés tels qu'ils sont tombés.
 - Découpé, un WAV n'est pas accordé par la gamme. Entier ou en GRAIN, il l'est.
 - Un projet qui contient un WAV ne s'ouvre pas dans Tresse 0.20 ou plus ancienne.
 - BÉGAYER reprend un morceau à chaque temps : les notes jouées entre deux temps se taisent tant qu'il répète.
