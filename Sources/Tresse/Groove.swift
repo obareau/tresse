@@ -21,6 +21,7 @@ enum Groove {
     ]
     static let keys = [P.push, P.sway, P.human]
     /// Son rôle se lit dans son oscillateur ; à défaut, dans sa place parmi les huit.
+    static func part(_ p: Project, _ t: Int) -> Int { role(p, t) }
     private static func role(_ p: Project, _ t: Int) -> Int {
         switch Int(p.sounds[t][P.engine]) { case 21: return 0; case 22: return 1; case 23: return 2; case 17, 18: return 3; default: return min(t, 5) }
     }
@@ -36,9 +37,9 @@ enum Groove {
 
 /// L'écran GROOVE : huit réglettes. La première pastille est le pas sur le temps, la seconde celui d'après ; on les tire.
 final class GroovePanel {
-    enum Spot: Hashable { case ready(Int), name(Int), strong(Int), weak(Int), human(Int) }
+    enum Spot: Hashable { case listen, ready(Int), name(Int), strong(Int), weak(Int), human(Int) }
     var project: () -> Project = { Project() }, track: () -> Int = { 0 }, wear: (Int) -> Void = { _ in }, pick: (Int) -> Void = { _ in }
-    var set: (Int, Int, Float) -> Void = { _, _, _ in }, hold: (Bool) -> Void = { _ in }
+    var set: (Int, Int, Float) -> Void = { _, _, _ in }, hold: (Bool) -> Void = { _ in }, listen: () -> Void = {}
     var hovered: Spot?
     private var held: (spot: Spot, x: CGFloat, from: Float)?
 
@@ -46,6 +47,7 @@ final class GroovePanel {
     private static let line = CGRect(x: 124, y: 0, width: 330, height: 20), unit: CGFloat = 126, zero: CGFloat = 124 + 72       // zero : la grille du premier pas
     static func box(_ s: Spot) -> CGRect {
         switch s {
+        case .listen: return CGRect(x: 300, y: 5, width: 160, height: 18)
         case .ready(let i): return CGRect(x: 12 + CGFloat(i) * 86.8, y: 28, width: 84, height: 21)
         case .name(let t): return CGRect(x: 12, y: top(t), width: 108, height: 20)
         case .strong(let t): return CGRect(x: 124, y: top(t), width: 130, height: 20)
@@ -53,7 +55,7 @@ final class GroovePanel {
         case .human(let t): return CGRect(x: 560, y: top(t), width: 144, height: 20)
         }
     }
-    static let spots: [Spot] = Groove.all.indices.map { .ready($0) } + (0..<trackCount).flatMap { [.name($0), .strong($0), .weak($0), .human($0)] }
+    static let spots: [Spot] = [.listen] + Groove.all.indices.map { .ready($0) } + (0..<trackCount).flatMap { [.name($0), .strong($0), .weak($0), .human($0)] }
     func at(_ q: CGPoint) -> Spot? { Self.spots.first { Self.box($0).insetBy(dx: 0, dy: -1).contains(q) } }
     private static func bar(_ t: Int) -> CGRect { let b = box(.human(t)); return CGRect(x: b.minX + 6, y: b.midY - 2, width: b.width - 50, height: 4) }
 
@@ -61,6 +63,7 @@ final class GroovePanel {
     func down(_ q: CGPoint, reset: Bool = false) {
         guard let s = at(q) else { return }
         switch s {
+        case .listen: listen()
         case .ready(let i): wear(i)
         case .name(let t): pick(t)
         case .strong(let t), .weak(let t), .human(let t):
@@ -84,6 +87,7 @@ final class GroovePanel {
 
     private func hint(_ p: Project) -> String {
         switch hovered {
+        case .listen: return "Prend le groove d'une boucle de batterie : Tresse écoute où tombent ses coups, et le donne à tes huit pistes"
         case .ready(let i): return Groove.all[i].name + " : " + Groove.all[i].what + " · tes sons et tes motifs ne changent pas"
         case .name(let t): return "Piste \(t + 1) · clic : la choisir"
         case .strong: return "Tirer : toute la piste traîne à droite, ou pousse à gauche · ⌥-clic : pile sur la grille"
@@ -96,6 +100,7 @@ final class GroovePanel {
         let p = project(), ink = Ink.c(0xF2F2F2), soft = Ink.c(0xF2F2F2, 0.5), swing = p.global[G.swing], ms = 15_000 / max(20, p.global[G.tempo]), now = Groove.worn(p)
         Ink.text("GROOVE", 11, Ink.orange, bold: true, kern: 1).draw(at: CGPoint(x: 14, y: 7))
         let side = Ink.text("SWING GÉNÉRAL " + Say.global(G.swing, swing), 9, soft, bold: true); side.draw(at: CGPoint(x: 704 - side.size().width, y: 9))
+        do { let b = Self.box(.listen); Ink.c(hovered == .listen ? 0x4A4540 : 0x2E2E2E).setFill(); Ink.round(b, 4).fill(); Ink.center(Ink.text("LE GROOVE D'UN WAV ▾", 9.5, ink, bold: true), b.midX, b.midY) }
         for (i, g) in Groove.all.enumerated() {
             let b = Self.box(.ready(i)); (now == i ? Ink.orange : hovered == .ready(i) ? Ink.c(0x3A3A3A) : Ink.c(0x1F1F1F)).setFill(); Ink.round(b, 4).fill()
             Ink.center(Ink.text(g.name, 9.5, now == i ? Ink.black : ink, bold: true), b.midX, b.midY)

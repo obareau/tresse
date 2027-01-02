@@ -425,6 +425,63 @@ enum SelfTest {
             check((0..<trackCount).map { t in Groove.keys.map { p.sounds[t][$0] } } == feel, "changer de son ou d'ensemble garde le groove")
             Groove.wear(0, &p); check((try? p.encoded()).map { String(decoding: $0, as: UTF8.self).contains("\"version\" : 7") } == false, "remis droit, les versions d'avant relisent le fichier")
         }
+        print("— croiser")
+        do {
+            let all = Presets.all.flatMap(\.presets), va = all.filter { $0.sound[P.engine] == 8 }, a = va[0], b = va[3], z = all.first { $0.sound[P.engine] == 10 }!
+            check(Cross.mix(a, b, 0) == a.sound && Cross.mix(a, b, 1) == b.sound, "aux deux bouts, les deux sons exacts")
+            let m = Cross.mix(a, b, 0.5); check(abs(m[P.timbre] - (a.sound[P.timbre] + b.sound[P.timbre]) / 2) < 1e-5 && m[P.engine] == 8, "au milieu, les boutons sont à mi-chemin")
+            check((0...100).allSatisfy { i in let s = Cross.mix(a, z, Float(i) / 100); return P.all.allSatisfy { $0.clamp(s[$0.id]) == s[$0.id] } }, "entre tous, des réglages permis")
+            check(Cross.apart(a, z) && Cross.mix(a, z, 0.49)[P.engine] == 8 && Cross.mix(a, z, 0.51)[P.engine] == 10 && Cross.aims(a, z, level: 0.7, on: 1).isEmpty, "deux oscillateurs : bascule au milieu, et rien pour MACRO")
+            var l = a, r = a; l.sound[P.lfoAmt] = 0.8; l.sound[P.lfoDest] = 0; r.sound[P.lfoAmt] = 0.6; r.sound[P.lfoDest] = 4
+            check(Cross.mix(l, r, 0.5)[P.lfoAmt] < 0.001 && abs(Cross.mix(l, r, 0.25)[P.lfoAmt] - 0.4) < 1e-4, "un LFO qui change de but s'éteint entre les deux")
+            // glisser d'un bout à l'autre pendant une note tenue : aucun claquement
+            tr_boot(); set(2, [P.hold: 1]); func wear(_ x: Float) { for (k, v) in Cross.mix(a, b, x).enumerated() where !Preset.kept.contains(k) && k != P.hold { _ = tr_set(2, Int32(k), v) } }
+            wear(0); _ = tr_note(2, 48, 100); _ = render(0.5); var jump: Float = 0, old = render(0.01).0.last!; let calm = { (v: [Float]) in zip(v, v.dropFirst()).reduce(Float(0)) { max($0, abs($1.1 - $1.0)) } }, before = calm(render(0.3).0)
+            old = render(0.01).0.last!; for i in 0...100 { wear(Float(i) / 100); let v = render(0.01).0; jump = max(jump, max(abs(v[0] - old), calm(v))); old = v.last! }; let after = calm(render(0.3).0)
+            check(jump < 2.5 * max(before, after) + 0.05, String(format: "glissé pendant une note : aucun claquement (%.3f, contre %.3f et %.3f)", jump, before, after)); tr_boot()
+        }
+        print("— le groove d'un WAV")
+        do {
+            /// Une boucle de batterie fabriquée : grosse caisse, caisse, charleys, décalés comme on veut (en millisecondes).
+            func loop(_ bpm: Double, _ bars: Int, kick: Double = 0, snare: Double = 0, hat: Double = 0, weak: Double = 0, loose: Double = 0, head: Double = 0) -> [Float] {
+                let st = 15_000 / bpm, n = Int(Double(bars * 16) * st * 48); var v = [Float](repeating: 0, count: n), g = SystemRandomNumberGenerator(); var seed: UInt32 = 7
+                func noise() -> Float { seed = seed &* 1664525 &+ 1013904223; return Float(seed >> 8) / 8388608 - 1 }
+                func hit(_ ms: Double, _ len: Int, _ f: (Int) -> Float) { let at = Int((ms + head + (loose > 0 ? Double.random(in: -loose...loose, using: &g) : 0)) * 48); for i in 0..<len where at + i >= 0 { v[(at + i) % n] += f(i) } }
+                for i in 0..<bars * 16 {
+                    let t = Double(i) * st + (i % 2 == 1 ? weak : 0)
+                    if i % 16 == 0 || i % 16 == 8 || i % 16 == 7 { hit(t + kick, 9600) { 0.8 * exp(-Float($0) / 2400) * sin(2 * .pi * 55 * Float($0) / 48000) } }
+                    if i % 8 == 4 || i % 16 == 15 { hit(t + snare, 4800) { exp(-Float($0) / 900) * (0.35 * sin(2 * .pi * 420 * Float($0) / 48000) + 0.25 * noise()) } }
+                    var last: Float = 0; hit(t + hat, 1400) { let x = noise(), y = x - last; last = x; return 0.16 * y * exp(-Float($0) / 260) }
+                }
+                return v
+            }
+            func worn(_ v: [Float], _ beats: Int, swing: Float = 0) -> Project? { guard let r = Listen.hear(v, beats: beats) else { return nil }; var p = Project(); p.global[G.tempo] = 100; p.global[G.swing] = swing; for (t, e) in [21, 22, 23].enumerated() { p.sounds[t][P.engine] = Float(e) }; Listen.wear(r, &p); return p }
+            func late(_ p: Project, _ t: Int) -> Double { Double(p.sounds[t][P.push]) * Double(TR_LEAN) * 150 }
+            if let p = worn(loop(100, 2), 8) { check(abs(late(p, 1)) < 5 && abs(late(p, 2)) < 5 && (0..<3).allSatisfy { p.sounds[$0][P.sway] < 0.1 && p.sounds[$0][P.human] == 0 }, String(format: "une boucle droite reste droite (%.1f ms, %.1f ms)", late(p, 1), late(p, 2))) } else { check(false, "une boucle droite s'écoute") }
+            if let p = worn(loop(100, 2, snare: 18, hat: -14), 8) { check(abs(late(p, 0)) < 5 && abs(late(p, 1) - 18) < 6 && abs(late(p, 2) + 14) < 6, String(format: "caisse 18 ms en retard, charleys 14 en avance : %.1f et %.1f", late(p, 1), late(p, 2))) } else { check(false, "une boucle décalée s'écoute") }
+            if let p = worn(loop(100, 2, weak: 50), 8) { let s = p.sounds[2][P.sway]; check(abs(s - 0.667) < 0.08, String(format: "un swing de triolet : %.2f sur 0,67", s)) } else { check(false, "une boucle swinguée s'écoute") }
+            if let p = worn(loop(100, 2, weak: 50), 8, swing: 0.4) { check(abs(p.sounds[2][P.sway] + 0.4 - 0.667) < 0.08, "le SWING général est déduit") }
+            if let p = worn(loop(100, 4, loose: 9), 16) { check(p.sounds[2][P.human] > 0.3, String(format: "une main qui tremble de 9 ms : HUMAIN %.2f", p.sounds[2][P.human])) } else { check(false, "une boucle humaine s'écoute") }
+            if let p = worn(loop(100, 2, snare: 18, head: 25), 8) { check(abs(late(p, 0)) < 5 && abs(late(p, 1) - 18) < 6, String(format: "25 ms de vide au début du fichier n'y changent rien (%.1f)", late(p, 1))) } else { check(false, "un fichier mal coupé s'écoute") }
+            check(Listen.hear([Float](repeating: 0, count: 200_000), beats: 8) == nil && Listen.hear((0..<200_000).map { 0.3 * sin(Float($0) * 0.02) }, beats: 8) == nil && Listen.hear([], beats: 8) == nil, "du silence, une note tenue, rien : pas de groove inventé")
+            for n in ["BOUCLE DROITE", "BOUCLE BRISÉE", "BOUCLE D'USINE"] { if let w = Waves.get(Waves.ours + n), let r = Listen.hear(w.data, beats: w.count) { var p = Project(); p.global[G.tempo] = Float(w.tempo); print("  \(n) : \(Listen.said(r, p))") } else { check(false, "\(n) s'écoute") } }
+        }
+        print("— la scène")
+        do {
+            func gate(_ t: Int32, _ a: Double, _ b: Double) -> Float { rms(render(b - a).0[...]) }
+            tr_boot(); set(2, [P.engine: 8, P.hold: 1, P.decay: 1]); set(3, [P.engine: 10, P.hold: 1, P.mute: 1]); _ = tr_set_global(Int32(G.pump), 0)
+            for i in 0..<16 { var s = Step(on: true, note: 48); s.len = 8; _ = tr_set_step(0, 2, Int32(i), s.c) }; _ = tr_play(true); _ = render(1)
+            check(tr_plan(4, 4, -1, 1), "une coupure attend"); let on = render(0.9).0; check(tr_state().planned == 0 && rms(on[20_000...]) > 0.01, "jusqu'à la mesure, rien ne change")
+            _ = render(0.15); let off = render(0.3).0; check(tr_state().planned == 1 && rms(off[...]) < 1e-4, "à la mesure, la piste se tait")
+            tr_boot(); set(2, [P.engine: 8, P.mute: 1, P.hold: 1]); for i in 0..<16 { _ = tr_set_step(0, 2, Int32(i), Step(on: true, note: 48).c) }; _ = tr_play(true); _ = render(1); _ = tr_plan(4, 0, -1, 2)
+            let v = render(1.5).0, first = v.firstIndex { abs($0) > 0.003 } ?? 0; check(abs(Double(first) / 48 - 1000) < 8, "une piste revient pile sur le premier temps (\(Double(first) / 48 - 1000) ms)")
+            // une piste qui pousse ne perd pas son premier coup
+            tr_boot(); set(2, [P.engine: 21, P.mute: 1, P.push: -1]); _ = tr_set_step(0, 2, 0, Step(on: true, note: 31).c); _ = tr_play(true); _ = render(1); _ = tr_plan(4, 0, -1, 3); _ = render(0.95); check(rms(render(0.3).0[...]) > 0.02, "une piste qui pousse garde son premier coup")
+            tr_boot(); _ = tr_play(true); _ = render(0.5); _ = tr_plan(255, 7, 5, 4); _ = render(1.4); let w = tr_state(); _ = render(0.2); let x = tr_state(); check(w.pattern == 0 && w.planned == 0 && x.pattern == 5 && x.planned == 4, "motif et coupures partent ensemble")
+            _ = tr_plan(255, 0, 2, 5); _ = render(0.1); _ = tr_play(false); _ = render(0.05); check(tr_state().pattern == 2 && tr_state().planned == 5, "STOP : ce qui attendait se fait"); _ = tr_plan(255, 0, 1, 6); _ = render(0.02); check(tr_state().planned == 6 && tr_state().pattern == 1, "à l'arrêt, tout de suite")
+            check(!tr_plan(256, 0, 0, 1) && !tr_plan(1, 0, 16, 1) && !tr_plan(1, 0, -2, 1), "un ordre impossible est refusé")
+            var p = Project(); p.scenes[2] = Scene(pattern: 4, mutes: [0, 7]); check((try? Project(data: p.encoded())) == p, "une scène traverse le fichier"); tr_boot()
+        }
         print("— rattraper")
         do {
             let mem = Recall(); var p = Project()
@@ -875,7 +932,7 @@ enum SelfTest {
             func drift(_ v: [Float]) -> Float { let a = Array(v[24_000..<72_000]), b = Array(calm[24_000..<72_000]); return rms(zip(a, b).map { $0 - $1 }[...]) / rms(b[...]) }
             check(drift(soft) > 0.02 && drift(soft) < 0.25 && drift(sharp) > 0.3, String(format: "BROYER : du grain au quart de course, la bouillie au bout (%.2f, %.2f)", drift(soft), drift(sharp)))
             var mute: [String] = []
-            for e in 0..<24 { for c in [0.3, 0.6, 1] as [Float] { /* plusieurs fois : les cordes sont pincées au hasard */ let v = (0..<5).flatMap { _ in play(1, [P.engine: Float(e), P.decay: 0.6, P.crush: c], len: 16) }, w = (0..<5).flatMap { _ in play(1, [P.engine: Float(e), P.decay: 0.6], len: 16) }, g = 20 * log10(rms(v[...]) / rms(w[...])); if !(abs(g) < 5) || !v.allSatisfy(\.isFinite) { mute.append(String(format: "%@ à %.1f : %+.1f dB", EngineInfo.all[e].short, c, g)) } } }
+            for e in 0..<24 { for c in [0.3, 0.6, 1] as [Float] { /* plusieurs fois : les cordes sont pincées au hasard */ let v = (0..<(EngineInfo.all[e].short == "CORDE" ? 30 : 5)).flatMap { _ in play(1, [P.engine: Float(e), P.decay: 0.6, P.crush: c], len: 16) }, w = (0..<(EngineInfo.all[e].short == "CORDE" ? 30 : 5)).flatMap { _ in play(1, [P.engine: Float(e), P.decay: 0.6], len: 16) }, g = 20 * log10(rms(v[...]) / rms(w[...])); if !(abs(g) < 5) || !v.allSatisfy(\.isFinite) { mute.append(String(format: "%@ à %.1f : %+.1f dB", EngineInfo.all[e].short, c, g)) } } }
             check(mute.isEmpty, "24 oscillateurs broyés : ni muets ni plus forts " + mute.joined(separator: ", "))
             _ = play(1, [P.crush: 1]); _ = tr_play(false); _ = render(3); check(rms(render(0.5).0[...]) < 1e-4, "broyé, le silence reste du silence")
             var p = Project(); p.sounds[2][P.crush] = 0.4; p.sounds[2][P.stutter] = 5; p.sounds[2][P.lfoDest] = 8; check((try? Project(data: p.encoded())) == p, "gardés dans le fichier")
@@ -1067,6 +1124,11 @@ enum SelfTest {
             m.tick(); m.tick()
         }
         if CommandLine.arguments.contains("--refondre") { m.tick(); m.track(4); m.toggleMelt(); let b = m.braid; for t in [3, 5, 6] { b.tap(MeltPanel.box(.from(t))) }; b.tap(MeltPanel.box(.to(6))); _ = render(0.7); m.tick(); m.tick() }
+        if CommandLine.arguments.contains("--croiser") { m.track(4); m.toggleCross(); m.braid.tap(CrossPanel.box(.pick(5))); m.braid.cross.put(0.62); _ = render(0.3); m.tick(); m.tick() }
+        if CommandLine.arguments.contains("--scene") {
+            store.edit { $0.scenes[0] = Scene(pattern: 0, mutes: [0, 1, 4]); $0.scenes[1] = Scene(pattern: 1); $0.scenes[2] = Scene(pattern: 2, mutes: [0]); $0.scenes[3] = Scene(pattern: 3, mutes: [5, 6, 7]) }
+            m.toggleScene(); _ = render(0.3); m.tick(); m.launch(3, [0, 7]); _ = render(0.2); m.tick(); m.tick()
+        }
         if CommandLine.arguments.contains("--groove") { m.track(1); store.edit { Groove.wear(2, &$0) }; m.tick(); m.toggleGroove(); _ = render(1.1); m.tick(); m.tick() }
         if CommandLine.arguments.contains("--lfo") {
             m.track(7)
@@ -1436,6 +1498,32 @@ enum SelfTest {
                 }
                 tap(.wipeAll); check(lane(4).motion.isEmpty && lane(2).motion[P.level] != nil, "TOUT EFFACER : la piste, pas les autres")
                 click(.moves); check(!b.browsing, "MOUVEMENTS de nouveau : la tresse revient"); store.edit { $0 = was }; m.track(0); go()
+            }
+            // croiser, la scène, le groove d'un WAV
+            do {
+                let was = store.project, b = m.braid, k = b.bounds.width / BraidView.size.width, whole = CGRect(origin: .zero, size: BraidView.size)
+                func hit(_ r: CGRect, _ fx: CGFloat = 0.5, to gx: CGFloat? = nil, _ f: NSEvent.ModifierFlags = []) { let q = { (f: CGFloat) in b.convert(CGPoint(x: (r.minX + r.width * f) * k, y: r.midY * k), to: nil) }; b.mouseDown(with: ev(.leftMouseDown, q(fx), f)); if let g = gx { b.mouseDragged(with: ev(.leftMouseDragged, q(g))) }; b.mouseUp(with: ev(.leftMouseUp, q(gx ?? fx))); go() }
+                check(CrossPanel.spots.allSatisfy { let r = CrossPanel.box($0); return whole.contains(r) && b.cross.at(CGPoint(x: r.midX, y: r.midY)) == $0 } && ScenePanel.spots.allSatisfy { let r = ScenePanel.box($0); return whole.contains(r) && b.stage.at(CGPoint(x: r.midX, y: r.midY)) == $0 }, "CROISER et LA SCÈNE : chaque touche répond")
+                if b.browsing { key(53) }; if tr_state().playing { _ = tr_play(false); go() }; m.track(4); let pv = Presets.all.flatMap(\.presets).filter { $0.sound[P.engine] == 8 }; store.edit { $0.put(pv[0], on: 4); $0.macro = Macro() }; go(); let from = store.project
+                click(.cross); check(b.open == .cross && b.cross.b == nil && b.cross.a.name == pv[0].name, "le départ est le son de la piste"); hit(CrossPanel.box(.pick(2))); check(b.cross.b?.name == pv[2].name && b.cross.x == 0.5 && store.project.labels[4] == "\(pv[0].name) × \(pv[2].name)", "l'autre choisi, on est à mi-chemin : \(store.project.labels[4])")
+                hit(CrossPanel.box(.path), 0.5, to: 1); check(b.cross.x == 1 && pv[2].same(as: store.project.sounds[4]) && store.project.labels[4] == pv[2].name, "au bout, c'est l'autre son, exactement"); hit(CrossPanel.box(.path), 0.9, to: 0.3); check(b.cross.x > 0.2 && b.cross.x < 0.4 && store.project.sounds[4][P.level] == from.sounds[4][P.level], "et l'étoile revient en arrière")
+                let held = store.project.sounds[4]; hit(CrossPanel.box(.swap)); check(zip(held, store.project.sounds[4]).allSatisfy { abs($0 - $1) < 1e-4 } && b.cross.a.name == pv[2].name, "ÉCHANGER : rien ne saute")
+                hit(CrossPanel.box(.swap)); hit(CrossPanel.box(.macro)); let g = store.project; check(pv[0].same(as: g.sounds[4]) && !g.macro.aims.isEmpty && g.macro.aims.keys.allSatisfy { $0.t == 4 } && g.macro.aims.allSatisfy { a, v in a.p == P.level || v == pv[2].sound[a.p] || v == 0 }, "CONFIER À MACRO : \(g.macro.aims.count) boutons font le chemin")
+                while store.project != from, store.undo.canUndo { store.undo.undo() }; check(store.project == from, "⌘Z jusqu'au départ"); b.cross.sync(); check(b.cross.x == 0 && b.cross.b != nil, "et l'étoile aussi"); click(.cross)
+                // la scène
+                store.edit { p in for t in 0..<trackCount { p.sounds[t][P.mute] = 0 }; p.song.on = false; p.scenes = [Scene?](repeating: nil, count: ScenePanel.slots) }; store.solo = []; _ = tr_pattern(0, 0); _ = tr_play(true); _ = render(0.3); go(); let bar = 240 / Double(store.project.global[G.tempo])
+                click(.scene); hit(ScenePanel.box(.track(1))); hit(ScenePanel.box(.track(2))); check(store.project.sounds[1][P.mute] == 0 && b.stage.waiting().mutes == [1, 2], "deux pistes attendent la mesure"); _ = render(bar); go(); go()
+                check(store.project.sounds.map { $0[P.mute] } == [0, 1, 1, 0, 0, 0, 0, 0] && b.stage.waiting().mutes == nil, "à la mesure, elles sont coupées, et le projet le sait")
+                hit(ScenePanel.box(.slot(0))); check(store.project.scenes[0] == Scene(pattern: 0, mutes: [1, 2]), "une case vide garde la scène"); hit(ScenePanel.box(.all)); _ = render(bar); go(); go(); check(store.project.sounds.allSatisfy { $0[P.mute] == 0 }, "TOUT REMETTRE")
+                hit(ScenePanel.box(.ready)); hit(ScenePanel.box(.pattern(1))); hit(ScenePanel.box(.track(0))); _ = render(bar); go(); check(tr_state().pattern == 0 && store.project.sounds[0][P.mute] == 0, "PRÉPARER : rien ne part"); hit(ScenePanel.box(.go)); _ = render(bar); go(); go(); check(tr_state().pattern == 1 && store.project.sounds[0][P.mute] == 1, "ENVOYER : le motif et la coupure")
+                key(Face.digits[0], .shift); _ = render(bar); go(); go(); check(tr_state().pattern == 0 && store.project.sounds.map { $0[P.mute] } == [0, 1, 1, 0, 0, 0, 0, 0], "⇧1 : la scène A revient"); key(Face.digits[1]); check(b.stage.waiting().mutes == [2], "la touche 2 remet la piste 2"); hit(ScenePanel.box(.cancel)); _ = render(bar); go(); go(); check(store.project.sounds[1][P.mute] == 1, "ANNULER : elle reste coupée")
+                hit(ScenePanel.box(.track(6))); key(Face.digits[0], .shift); hit(ScenePanel.box(.cancel)); hit(ScenePanel.box(.track(6))); click(.mute(0)); _ = render(bar); go(); go(); check(store.project.sounds[6][P.mute] == 1 && store.project.sounds[0][P.mute] == 1, "M pendant l'attente : les deux coupures tiennent"); click(.mute(0)); hit(ScenePanel.box(.track(6))); _ = render(bar); go(); go()
+                // pendant qu'une main tient un bouton, la coupure n'interrompt pas son geste
+                store.begin(); hit(ScenePanel.box(.track(5))); _ = render(bar); go(); go(); check(store.open && store.project.sounds[5][P.mute] == 1, "un bouton tenu reste tenu"); store.end("essai")
+                store.solo = [3]; hit(ScenePanel.box(.track(4))); _ = render(bar); go(); go(); check(store.solo.isEmpty && (0..<trackCount).filter { store.project.sounds[$0][P.mute] < 0.5 } == [3, 4], "parti d'un solo : on entend les mêmes pistes, et celle qu'on ajoute")
+                hit(ScenePanel.box(.slot(0)), 0.5, to: nil, .option); check(store.project.scenes[0] == nil, "⌥-clic : la scène s'efface"); _ = tr_play(false); go(); hit(ScenePanel.box(.track(0))); go(); check(store.project.sounds[0][P.mute] == 0, "à l'arrêt, tout de suite"); click(.scene)
+                let w = Waves.get("tresse:BOUCLE BRISÉE")!, p0 = store.project; m.wearGroove(of: w, beats: w.count); check(store.project.patterns == p0.patterns && zip(store.project.sounds, p0.sounds).allSatisfy { a, b in a.indices.allSatisfy { Groove.keys.contains($0) || a[$0] == b[$0] } }, "le groove d'un WAV ne touche qu'au groove : \(m.saying ?? "")")
+                store.edit { $0 = was }; store.solo = []; m.track(0); _ = tr_pattern(0, 0); go()
             }
             // rattraper, refondre
             do {

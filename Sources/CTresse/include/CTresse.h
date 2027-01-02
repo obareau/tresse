@@ -107,6 +107,9 @@ enum { TR_FILL, TR_ROLL, TR_SWEEP, TR_THROW, TR_TAPE, TR_HOLDS };
 bool tr_hold(int which, bool on);
 /// Joue ce motif : tout de suite à l'arrêt, à la mesure suivante en lecture. La chaîne va de `pattern` à `last`.
 bool tr_pattern(int pattern, int last);
+/// LA SCÈNE : au début de la prochaine mesure, les pistes de `which` se taisent si leur bit est dans `mute`, et reviennent sinon ; le motif (-1 : le même) part avec.
+/// `id` revient dans tr_state().planned quand c'est fait. À l'arrêt, tout de suite.
+bool tr_plan(int which, int mute, int pattern, int id);
 /// La gamme commune. pitches : un bit par note, DO en premier ; 0 : aucune. free : un bit par piste qui n'y va pas.
 /// Les percussions n'y vont jamais. Les pas gardent leurs notes : elles sont accordées au moment de sonner.
 bool tr_scale(int pitches, int free);
@@ -186,6 +189,7 @@ typedef struct {
     double lfo[2 * TR_TRACKS];                              // les deux LFO de chaque piste, en tours depuis PLAY
     int32_t passage;                                        // TR_EXIT_… en train de se jouer
     int32_t song, turn, songNext, songFrom;                 // la partie en cours et ses tours finis ; celle qui attend ; celle d'où part PLAY. -1 : aucune
+    int32_t planned;                                        // le dernier tr_plan accompli
 } tr_state_t;
 tr_state_t tr_state(void);
 /// Les crêtes depuis le dernier appel : huit pistes, puis gauche et droite.

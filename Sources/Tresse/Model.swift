@@ -148,6 +148,8 @@ struct Project: Equatable {
     var song = Song(), scale = Scale(), macro = Macro()
     /// Le WAV de chaque piste, par son nom dans la bibliothèque ; vide : aucun.
     var waves = [String](repeating: "", count: trackCount)
+    /// Les scènes gardées, de A à H.
+    var scenes = [Scene?](repeating: nil, count: ScenePanel.slots)
     /// Pose un son sur une piste, avec son WAV s'il en a un. `mixed` : avec son niveau et sa place.
     mutating func put(_ p: Preset, on t: Int, mixed: Bool = false) {
         let feel = Groove.keys.map { sounds[t][$0] }                 // le groove est au projet, pas au son
@@ -174,9 +176,10 @@ private struct FileMacro: Codable { var nom: String?, revient: Bool?, vise: [Fil
 private struct FileArp: Codable { var piste: Int, motif: String, reglages: [String: Float] }
 private struct FilePart: Codable { var motif: Int, tours: Int?, muettes: [Int]?, passage: String? }
 private struct FileSong: Codable { var joue: Bool?, boucle: Bool?, parties: [FilePart] }
+private struct FileScene: Codable { var scene: Int, motif: Int, muettes: [Int]? }
 private struct FileScale: Codable { var joue: Bool?, tonique: String, mode: String, libres: [Int]? }
 private struct FileProject: Codable {
-    var format = "tresse", version = 1, nom: String, sons: [String]?, general: [String: Float], pistes: [[String: Float]], motifs: [FilePattern], arpeges: [FileArp]?, morceau: FileSong?, gamme: FileScale?, macro: FileMacro?
+    var format = "tresse", version = 1, nom: String, sons: [String]?, general: [String: Float], pistes: [[String: Float]], motifs: [FilePattern], arpeges: [FileArp]?, morceau: FileSong?, gamme: FileScale?, macro: FileMacro?, scenes: [FileScene]?
     /// Le WAV de chaque piste ; et, dans un projet enregistré, les fichiers eux-mêmes.
     var wav: [String]?, fichiers: [String: Data]?
 }
@@ -218,7 +221,7 @@ extension Project {
         var files: [String: Data] = [:]
         if carrying { for t in sampled where !Waves.isOurs(waves[t]) { guard let d = Waves.data(waves[t]) else { throw Waves.Missing(name: Waves.title(waves[t])) }; files[waves[t]] = d } }
         // une version d'avant les WAV refuse ce projet, plutôt que de le jouer faux
-        return try e.encode(FileProject(version: !sounds.allSatisfy(Groove.straight) ? 7 : patterns.contains { $0.lanes.contains { $0.steps.contains { $0.strum >= 0 } } } ? 6 : patterns.contains { $0.lanes.contains { $0.steps.contains { $0.chord >= 0 } } } ? 5 : sounds.filter { Int($0[P.engine]) == Waves.engine }.map { $0[P.grain] > 0 ? 4 : $0[P.beats] > 0 ? 3 : 2 }.max() ?? 1, nom: name, sons: labels, general: named(global, G.all), pistes: sounds.map { named($0, P.all) }, motifs: motifs, arpeges: arpeges.isEmpty ? nil : arpeges, morceau: morceau, gamme: gamme, macro: vise, wav: waves.allSatisfy(\.isEmpty) ? nil : waves, fichiers: files.isEmpty ? nil : files))
+        return try e.encode(FileProject(version: !sounds.allSatisfy(Groove.straight) ? 7 : patterns.contains { $0.lanes.contains { $0.steps.contains { $0.strum >= 0 } } } ? 6 : patterns.contains { $0.lanes.contains { $0.steps.contains { $0.chord >= 0 } } } ? 5 : sounds.filter { Int($0[P.engine]) == Waves.engine }.map { $0[P.grain] > 0 ? 4 : $0[P.beats] > 0 ? 3 : 2 }.max() ?? 1, nom: name, sons: labels, general: named(global, G.all), pistes: sounds.map { named($0, P.all) }, motifs: motifs, arpeges: arpeges.isEmpty ? nil : arpeges, morceau: morceau, gamme: gamme, macro: vise, scenes: scenes.allSatisfy { $0 == nil } ? nil : scenes.enumerated().compactMap { i, s in s.map { FileScene(scene: i + 1, motif: $0.pattern + 1, muettes: $0.mutes.isEmpty ? nil : $0.mutes.map { $0 + 1 }.sorted()) } }, wav: waves.allSatisfy(\.isEmpty) ? nil : waves, fichiers: files.isEmpty ? nil : files))
     }
 
     /// Les WAV qu'un fichier apporte, à ranger dans la bibliothèque avant de l'ouvrir.
@@ -242,6 +245,7 @@ extension Project {
             }
             song.on = m.joue == true && !song.parts.isEmpty; song.loop = m.boucle == true
         }
+        for s in f.scenes ?? [] where scenes.indices.contains(s.scene - 1) && (1...patternCount).contains(s.motif) { scenes[s.scene - 1] = Scene(pattern: s.motif - 1, mutes: Set((s.muettes ?? []).filter { (1...trackCount).contains($0) }.map { $0 - 1 })) }
         if let g = f.gamme, let r = Say.notes.firstIndex(of: g.tonique), let m = Scale.modes.firstIndex(where: { $0.name == g.mode }) {       // un mode inconnu ne s'invente pas
             scale = Scale(on: g.joue == true, root: r, mode: m, free: Set((g.libres ?? []).filter { (1...trackCount).contains($0) }.map { $0 - 1 }))
         }

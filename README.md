@@ -38,6 +38,9 @@ Au premier lancement, Espace fait jouer un projet de départ.
 - **Un égrené par pas** : un accord plaqué, le suivant roulé comme sur une guitare. Un pas choisi, la glissière ÉGRENÉ ne règle que lui, jusqu'à 80 ms d'une note à l'autre ; un clic sur le mot ÉGRENÉ lui rend celui de la piste. Un petit escalier marque les accords égrenés, sur les pas et dans la suite. À écouter : FEU DE CAMP, PLAQUÉ PUIS ROULÉ et BOSSA dans SUITES, NUIT AU REFUGE et BOSSA DE MINUIT dans VIVANTS.
 - **PROPOSER** : dans l'écran ACCORD, un bouton écrit une suite d'accords dans ta gamme, et chaque clic en donne une autre. Quatre caractères : SAGE, MÉLANCOLIQUE, TENDU, FLOTTANT. Le rythme de la piste est gardé, un motif d'une mesure en devient quatre, et une piste vide reçoit quatre accords tenus. Avec + BASSE, la piste de basse se pose sur les mêmes accords, à son rythme. Un pas choisi, lui seul change. ⌘Z revient à l'idée d'avant.
 - **Le groove** : chaque piste peut traîner derrière la grille, pousser devant, balancer un pas sur deux, ou varier un peu à chaque coup, en place et en force, comme quelqu'un. Huit grooves sont prêts : DROIT, MPC, IVRE, AU FOND, PRESSÉ, GARAGE, HUMAIN, FATIGUÉ. Dans l'écran GROOVE, deux pastilles par piste montrent où tombent les pas, et se tirent à la souris. Le groove reste quand on change de motif, de son ou d'ensemble ; arpèges, accords, répétitions et MIDI le suivent.
+- **Le groove d'un WAV** : dans l'écran GROOVE, Tresse écoute une boucle de batterie, repère où tombent ses coups, et donne ce groove à tes huit pistes. Les kicks et les basses suivent le bas du spectre, les caisses le milieu, les charleys le haut. La boucle peut venir d'une piste ou d'un fichier.
+- **CROISER** : le son de la piste glisse vers un autre, pris dans le catalogue ou sur une autre piste, et on s'arrête où l'on veut entre les deux. CONFIER À MACRO fait faire le chemin au gros bouton, qui peut ensuite le suivre tout seul dans le motif. GARDER range le croisement dans LES TIENS.
+- **LA SCÈNE** : un écran pour jouer en direct. Les 16 motifs et les 8 pistes en grand ; ce qu'on touche part au début de la mesure suivante, tout ensemble. PRÉPARER compose la suite sans rien changer à ce qui joue, ENVOYER la lance. Huit scènes, de A à H, gardent un motif et ses coupures.
 - **Des passages** entre les parties : chaque ticket dit comment la sienne finit. FILL, ROULEMENT de caisse, SANS KICK, FILTRE qui s'ouvre ou se ferme, ÉCHO qui déborde sur la suite, ROULE, BANDE qui s'arrête, un temps de SILENCE, ou SEC. La durée du morceau ne change pas, et BÂTIR LE MORCEAU en pose lui-même.
 - **Un morceau par les variations** : sur l'écran VARIER, le + d'une carte la pose à la suite du morceau, dans son propre motif ; les parties s'affichent en bas. BÂTIR LE MORCEAU compose tout d'un coup, une cinquantaine de mesures, avec l'original et trois variations : les pistes entrent peu à peu, une pause au milieu, un retour plus fourni, une fin. Encore un clic en donne un autre ; un morceau déjà commencé n'est jamais effacé, le nouveau se met à la suite.
 - **Le morceau** : des parties posées dans l'ordre, chacune avec son motif, son nombre de tours et ses pistes muettes. PLAY les joue à la suite, une fois ou en boucle. Cliquer une partie y va à la mesure suivante ; PRISE DU MORCEAU l'enregistre du début à la fin. Jusqu'à 64 parties, gardées dans le projet.
@@ -71,6 +74,10 @@ Au premier lancement, Espace fait jouer un projet de départ.
 ![Rattraper ce qu'on vient de jouer](docs/rattraper.png)
 
 ![Refondre des pistes en WAV](docs/refondre.png)
+
+![Croiser deux sons](docs/croiser.png)
+
+![La scène, pour jouer en direct](docs/scene.png)
 
 ![MACRO et les boutons qu'il tourne](docs/macro.png)
 
@@ -110,6 +117,8 @@ Au premier lancement, Espace fait jouer un projet de départ.
 | ⌘Y, ⇧⌘Y | rattraper ce qu'on vient de jouer, choisir la phrase |
 | ⇧⌘D | refondre des pistes en WAV |
 | ⇧⌘T | le groove de chaque piste ; Option-clic sur une pastille : retour à zéro |
+| ⇧⌘X | croiser le son de la piste avec un autre |
+| ⇧⌘S | la scène ; 1 à 8 coupent ou remettent les pistes, ⇧1 à ⇧8 lancent les scènes |
 | ⇧⌘L | régler les deux LFO de la piste |
 | ⇧⌘B, ⇧⌘G | parcourir les motifs, garder celui en cours |
 | ⌘↓, ⌘↑ | le suivant, le précédent, dans le catalogue ouvert |
@@ -142,6 +151,9 @@ En REC pendant la lecture, tourner un bouton de piste écrit son mouvement dans 
 - Le vrai retard d'une carte dépasse parfois celui qu'elle annonce. Pour le régler : relie une sortie à l'entrée, prends un kick de Tresse, et corrige avec − et + jusqu'à ce que les deux tombent ensemble.
 - RATTRAPER garde les 4000 dernières notes, jusqu'à ce qu'on quitte Tresse. Une piste joue une note à la fois : de plusieurs touches enfoncées ensemble, il garde la dernière. À l'arrêt, il comprend un tempo à 20 % près de celui de Tresse, et prend la première note pour le premier temps.
 - REFONDRE rend un WAV en mono, sans la CHAUFFE ni le limiteur, de quatre mesures au plus. Les sons appartiennent au projet : si la piste qui reçoit joue dans d'autres motifs, son son y change aussi, et l'écran le dit. Les pas au hasard sont figés tels qu'ils sont tombés.
+- CROISER entre deux oscillateurs différents n'est pas un fondu : les effets glissent, mais le son bascule d'un coup au milieu, et MACRO ne peut pas faire ce chemin. Un LFO qui change de but s'éteint au passage.
+- Le groove d'un WAV demande une boucle nette, qui commence sur un temps et finit juste. Un écart de moins de 6 ms compte pour zéro, et une boucle sans coups clairs est refusée. Les trois boucles livrées avec Tresse sont droites.
+- LA SCÈNE coupe le son d'une piste, pas ses effets : l'écho et la réverb déjà partis finissent. Toucher un motif arrête le mode MORCEAU.
 - Découpé, un WAV n'est pas accordé par la gamme. Entier ou en GRAIN, il l'est.
 - Un projet qui contient un WAV ne s'ouvre pas dans Tresse 0.20 ou plus ancienne.
 - BÉGAYER reprend un morceau à chaque temps : les notes jouées entre deux temps se taisent tant qu'il répète.
