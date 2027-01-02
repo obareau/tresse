@@ -42,7 +42,7 @@ final class SongPanel {
 
     func down(_ q: CGPoint, _ shift: Bool) {
         let s = at(q)
-        func turn(_ i: Int, _ d: Int) { edit("Tours") { $0.parts[i].turns = max(1, min(64, $0.parts[i].turns + d * (shift ? 4 : 1))); return nil } }
+        func turn(_ i: Int, _ d: Int) { edit("Tours") { if $0.parts[i].bars > 0 { $0.parts[i].bars = max(1, min(999, $0.parts[i].bars + d * (shift ? 4 : 1))) } else { $0.parts[i].turns = max(1, min(64, $0.parts[i].turns + d * (shift ? 4 : 1))) }; return nil } }
         switch s {
         case .on: if song.parts.isEmpty { add() }; edit("Morceau") { $0.on.toggle(); return nil }
         case .loop: edit("Boucle") { $0.loop.toggle(); return nil }
@@ -124,7 +124,7 @@ final class SongPanel {
         case .on: return "En marche, PLAY joue le morceau ; arrêté, PLAY joue le motif affiché"
         case .loop: return "UNE FOIS : la lecture s'arrête à la fin · EN BOUCLE : elle reprend à la première partie"
         case .record: return "Joue le morceau du début à la fin et l'enregistre ; avec + PISTES, un fichier par piste"
-        case .less, .more: return "Combien de fois le motif tourne ; Majuscule : par quatre"
+        case .less(let i), .more(let i): if song.parts.indices.contains(i), song.parts[i].bars > 0 { return "Sa durée en mesures" + (song.parts[i].from > 0 ? " · le motif y entre à sa mesure \(song.parts[i].from + 1)" : "") + " ; Majuscule : par quatre" }; return "Combien de fois le motif tourne ; Majuscule : par quatre"
         case .mute(_, let t): return "La piste \(t + 1) joue ou se tait dans cette partie"
         case .leave(let i) where song.parts.indices.contains(i): let p = Passage.all[song.parts[i].leave]; return "Fin de la partie — " + p.name + " : " + p.hint
         case .add: return "Ajoute le motif affiché à la fin du morceau"
@@ -201,7 +201,7 @@ final class SongPanel {
             (hovered == b ? Ink.c(0x4A4540) : black).setFill(); Ink.round(k, 4).fill()
             Ink.center(Ink.text(t, 11, Ink.c(0xF2F2F2), bold: true), k.midX, k.midY)
         }
-        Ink.center(Ink.text("×\(part.turns)", 11.5, black, bold: true), (at(.less(i)).maxX + at(.more(i)).minX) / 2, r.minY + 13.5)
+        Ink.center(Ink.text(part.bars > 0 ? "\(part.bars)M" : "×\(part.turns)", 11.5, black, bold: true), (at(.less(i)).maxX + at(.more(i)).minX) / 2, r.minY + 13.5)
         // la partition : huit lignes de seize pas
         let b = CGRect(x: r.minX + 8, y: r.minY + 26, width: r.width - 16, height: 30), lanes = p.patterns[part.pattern].lanes, w = b.width / 16
         for (t, l) in lanes.enumerated() {
@@ -225,6 +225,6 @@ final class SongPanel {
         Ink.text(Passage.all[part.leave].name, 8.5, tint, bold: true, kern: 0.2).draw(at: CGPoint(x: strip.minX + 29, y: strip.minY + 1.5))
         let bar = CGRect(x: r.minX + 8, y: r.minY + 94.5, width: r.width - 16, height: 3)
         black.withAlphaComponent(0.18).setFill(); bar.fill()
-        if now { let long = CGFloat(p.patterns[part.pattern].longest), f = (CGFloat(s.turn) + min(1, CGFloat(s.pos.truncatingRemainder(dividingBy: Double(long))) / long)) / CGFloat(part.turns); black.setFill(); CGRect(x: bar.minX, y: bar.minY, width: bar.width * min(1, f), height: bar.height).fill() }
+        if now { let long = CGFloat(p.patterns[part.pattern].longest), f = part.bars > 0 ? CGFloat(s.pos / 16 - Double(part.from)) / CGFloat(part.bars) : (CGFloat(s.turn) + min(1, CGFloat(s.pos.truncatingRemainder(dividingBy: Double(long))) / long)) / CGFloat(part.turns); black.setFill(); CGRect(x: bar.minX, y: bar.minY, width: bar.width * min(1, f), height: bar.height).fill() }
     }
 }

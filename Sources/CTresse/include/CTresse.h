@@ -35,6 +35,7 @@ enum {
     TR_PUSH,                                                // le groove : la piste pousse (-1) ou traîne (1), de TR_LEAN pas au plus
     TR_SWAY,                                                // son balancement, ajouté à TR_SWING : -1 l'annule, 1 mène à un demi-pas
     TR_HUMAN,                                               // la main humaine : TR_WOBBLE pas au plus de part et d'autre, et la force
+    TR_BLEND,                                               // LE FONDU : 0, le son de la piste ; 1, son second oscillateur, tr_twin. Sans effet s'il n'y en a pas
     TR_PARAMS
 };
 #define TR_LEAN 0.4f
@@ -79,6 +80,12 @@ void tr_render(float *l, float *r, uint32_t frames);
 
 // Le fil principal. Rend false si la file est pleine (rien n'a été envoyé).
 bool tr_set(int track, int param, float v);
+/// Le second oscillateur d'une piste, avec ses propres réglages : ceux de TR_VOICED. Le filtre, les effets et les LFO restent communs.
+/// TR_ENGINE à -1 : plus de second. Un mouvement ou une macro sur TIMBRE, par exemple, pousse les deux.
+#define TR_VOICED (1ull << TR_HARM | 1 << TR_TIMBRE | 1 << TR_MORPH | 1 << TR_DECAY | 1 << TR_COLOR | 1 << TR_FM_AMT | 1 << TR_TIMBRE_AMT | 1 << TR_MORPH_AMT | 1 << TR_ENGINE | 1 << TR_TUNE | 1 << TR_AUX | 1 << TR_HOLD \
+    | 1 << TR_TRIM | 1ull << TR_BEATS | 1ull << TR_GRAIN)
+bool tr_twin(int track, int param, float v);
+bool tr_twin_wav(int track, const float *mono, uint32_t frames);
 bool tr_set_global(int param, float v);
 bool tr_set_step(int pattern, int track, int step, tr_step s);
 bool tr_set_length(int pattern, int track, int length);
@@ -87,7 +94,7 @@ bool tr_set_length(int pattern, int track, int length);
 #define TR_NO_POINT -100
 /// Les réglages qui peuvent bouger : un bit chacun.
 #define TR_MOVING (1 << TR_HARM | 1 << TR_TIMBRE | 1 << TR_MORPH | 1 << TR_DECAY | 1 << TR_COLOR | 1 << TR_FM_AMT | 1 << TR_TIMBRE_AMT | 1 << TR_MORPH_AMT | 1 << TR_AUX | 1 << TR_GLIDE \
-    | 1 << TR_FILTER | 1 << TR_DRIVE | 1 << TR_PAN | 1 << TR_DELAY | 1 << TR_REVERB | 1 << TR_LEVEL | 1 << TR_LFO_AMT | 1 << TR_LFO2_AMT | 1ull << TR_CRUSH | 1ull << TR_STUTTER)
+    | 1 << TR_FILTER | 1 << TR_DRIVE | 1 << TR_PAN | 1 << TR_DELAY | 1 << TR_REVERB | 1 << TR_LEVEL | 1 << TR_LFO_AMT | 1 << TR_LFO2_AMT | 1ull << TR_CRUSH | 1ull << TR_STUTTER | 1ull << TR_BLEND)
 bool tr_motion(int pattern, int track, int param, int step, float v);       // TR_NO_POINT : enlève le point
 bool tr_motion_length(int pattern, int track, int param, int length);       // en pas, 64 au départ
 /// Une main tient ce réglage : il obéit à tr_set, et non à sa ligne, jusqu'à ce qu'elle lâche.
@@ -129,6 +136,8 @@ enum { TR_SONG = 64 };
 enum { TR_EXIT_NONE, TR_EXIT_FILL, TR_EXIT_SNARE, TR_EXIT_KICK, TR_EXIT_OPEN, TR_EXIT_CLOSE, TR_EXIT_ECHO, TR_EXIT_ROLL, TR_EXIT_TAPE, TR_EXIT_HUSH, TR_EXITS };
 /// mutes : un bit par piste qui se tait. leave : TR_EXIT_…
 bool tr_song_part(int i, int pattern, int turns, int mutes, int leave);
+/// Juste après tr_song_part : la partie dure `bars` mesures au lieu de ses tours, et prend le motif à sa mesure `from`. 0 : ses tours.
+bool tr_song_span(int i, int bars, int from);
 /// on : PLAY joue le morceau ; en lecture, il part à la mesure suivante. loop : il recommence, sinon la lecture s'arrête avec lui.
 bool tr_song(int parts, bool on, bool loop);
 /// Va à cette partie : à la mesure suivante en lecture ; à l'arrêt, PLAY partira d'elle.

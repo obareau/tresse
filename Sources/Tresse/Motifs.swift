@@ -600,15 +600,15 @@ enum Motifs {
         mine = f.filter { $0.pathExtension == "tresse" }.compactMap { u in
             guard let p = try? Project(data: Data(contentsOf: u)) else { return nil }           // illisible : laissé où il est
             if u.pathComponents.contains(Self.single), let l = p.patterns[0].lanes.first { return Motif(name: u.deletingPathExtension().lastPathComponent, parts: [Part(lane: l, ours: false)],
-                                                                                                                              kit: p.sounds[0] == Project().sounds[0] ? nil : [Preset(name: p.labels[0], root: 48, sound: p.sounds[0], wave: p.waves[0])], arps: [p.arps[0]]) }   // avant la 0.3, le son n'y était pas
+                                                                                                                              kit: p.sounds[0] == Project().sounds[0] ? nil : [Preset(name: p.labels[0], root: 48, sound: p.sounds[0], wave: p.waves[0], twin: p.twins[0])], arps: [p.arps[0]]) }   // avant la 0.3, le son n'y était pas
             return Motif(name: u.deletingPathExtension().lastPathComponent, parts: p.patterns[0].lanes.map { Part(lane: $0, ours: false) },
-                         kit: (0..<trackCount).map { Preset(name: p.labels[$0], root: 48, sound: p.sounds[$0], wave: p.waves[$0]) }, tempo: p.global[G.tempo], swing: p.global[G.swing], arps: p.arps, scale: p.scale, macro: p.macro.aims.isEmpty ? nil : p.macro, ride: p.patterns[0].ride)
+                         kit: (0..<trackCount).map { Preset(name: p.labels[$0], root: 48, sound: p.sounds[$0], wave: p.waves[$0], twin: p.twins[$0]) }, tempo: p.global[G.tempo], swing: p.global[G.swing], arps: p.arps, scale: p.scale, macro: p.macro.aims.isEmpty ? nil : p.macro, ride: p.patterns[0].ride)
         }
     }
     static func keep(_ name: String, _ p: Project, _ pattern: Int, track: Int? = nil) throws {
         var one = track == nil ? p : Project()
         one.name = name; one.song = Song(); one.patterns = [Pattern](repeating: Pattern(), count: patternCount); one.patterns[0] = p.patterns[pattern]
-        if let t = track { one.patterns[0] = Pattern(); one.patterns[0].lanes[0] = p.patterns[pattern].lanes[t]; one.sounds[0] = p.sounds[t]; one.labels[0] = p.labels[t]; one.waves[0] = p.waves[t]; one.arps[0] = p.arps[t] }
+        if let t = track { one.patterns[0] = Pattern(); one.patterns[0].lanes[0] = p.patterns[pattern].lanes[t]; one.sounds[0] = p.sounds[t]; one.labels[0] = p.labels[t]; one.waves[0] = p.waves[t]; one.twins[0] = p.twins[t]; one.arps[0] = p.arps[t] }
         // le même nom remplace, qu'il ait été un motif entier ou une piste seule
         let to = file(name, single: track != nil), other = file(name, single: track == nil)
         try FileManager.default.createDirectory(at: to.deletingLastPathComponent(), withIntermediateDirectories: true)

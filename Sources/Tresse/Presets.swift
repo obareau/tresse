@@ -2,7 +2,7 @@ import Foundation
 
 /// Un son prêt à charger. Il ne touche ni au niveau, ni au pan, ni au muet : le mélange reste à toi.
 struct Preset: Equatable {
-    var name: String, root: Int, sound: [Float], wave = ""
+    var name: String, root: Int, sound: [Float], wave = "", twin: Twin? = nil
     static let kept: Set<Int> = [P.level, P.pan, P.mute, P.chord, P.voicing, P.strum, P.push, P.sway, P.human]
     func applied(to s: [Float]) -> [Float] { s.indices.map { Self.kept.contains($0) ? s[$0] : sound[$0] } }
     /// Le son avec son niveau et sa place, comme un ensemble l'amène ; seul le muet reste.
@@ -238,7 +238,7 @@ enum Presets {
 
     // MARK: les tiens
 
-    private struct Mine: Codable { var nom: String, note: Int, reglages: [String: Float], wav: String? }
+    private struct Mine: Codable { var nom: String, note: Int, reglages: [String: Float], wav: String?, fondu: FileTwin? }
     static var file: URL { Store.folder.appendingPathComponent("mes-sons.json") }
     private(set) static var mine: [Preset] = []
     /// Faux si le fichier est là mais illisible : on ne l'écrasera pas.
@@ -248,7 +248,7 @@ enum Presets {
         guard let d = try? Data(contentsOf: file) else { mine = []; writable = !FileManager.default.fileExists(atPath: file.path); return }
         guard let m = try? JSONDecoder().decode([Mine].self, from: d) else { mine = []; writable = false; return }
         writable = true
-        mine = m.map { x in Preset(name: x.nom, root: max(0, min(127, x.note)), sound: P.all.map { $0.clamp(x.reglages[$0.key] ?? $0.start) }, wave: x.wav.flatMap { Waves.valid($0) ? $0 : nil } ?? "") }
+        mine = m.map { x in Preset(name: x.nom, root: max(0, min(127, x.note)), sound: P.all.map { $0.clamp(x.reglages[$0.key] ?? $0.start) }, wave: x.wav.flatMap { Waves.valid($0) ? $0 : nil } ?? "", twin: x.fondu?.twin) }
     }
     struct Blocked: LocalizedError { var errorDescription: String? { "Le fichier mes-sons.json est illisible. Déplace-le, puis recommence." } }
     /// Garde un son ; le même nom remplace.
@@ -257,7 +257,7 @@ enum Presets {
     private static func write(_ list: [Preset]) throws {
         guard writable else { throw Blocked() }
         let e = JSONEncoder(); e.outputFormatting = [.prettyPrinted, .sortedKeys]
-        let m = list.map { p in Mine(nom: p.name, note: p.root, reglages: Dictionary(uniqueKeysWithValues: P.all.filter { !Preset.kept.contains($0.id) }.map { ($0.key, p.sound[$0.id]) }), wav: p.wave.isEmpty ? nil : p.wave) }
+        let m = list.map { p in Mine(nom: p.name, note: p.root, reglages: Dictionary(uniqueKeysWithValues: P.all.filter { !Preset.kept.contains($0.id) }.map { ($0.key, p.sound[$0.id]) }), wav: p.wave.isEmpty ? nil : p.wave, fondu: p.twin.map { FileTwin($0) }) }
         try FileManager.default.createDirectory(at: Store.folder, withIntermediateDirectories: true)
         try e.encode(m).write(to: file, options: .atomic)
         mine = list

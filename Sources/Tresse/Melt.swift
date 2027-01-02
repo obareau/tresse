@@ -32,7 +32,7 @@ enum Melt {
         var l = [Float](repeating: 0, count: 480), r = l
         func run(_ s: Double) { for _ in 0..<max(1, Int(s * 100)) { tr_render(&l, &r, 480) } }
         for _ in 0..<40 { st.push(); run(0.01) }
-        guard st.missing.isEmpty else { return nil }
+        guard st.missing.isEmpty, p.twins.allSatisfy({ $0.map { $0.wave.isEmpty || Waves.get($0.wave) != nil } ?? true }) else { return nil }
         _ = tr_pattern(q, q); run(0.05); _ = tr_play(true)
         // assez de tours d'avance pour que les queues de l'écho et de la réverbération soient déjà là
         let bar = 240 / Double(p.global[G.tempo]), ahead = max(bars, (4 + bars - 1) / bars * bars)
@@ -82,7 +82,7 @@ enum Melt {
     static func lay(_ w: Wave, gain: Float, _ o: Order, _ p: inout Project) {
         let pan = o.from.count == 1 && p.patterns[o.pattern].lanes[o.from.first!].motion[P.pan] == nil ? p.sounds[o.from.first!][P.pan] : 0
         if o.empty { for t in o.from { p.patterns[o.pattern].lanes[t].steps = Lane().steps; p.patterns[o.pattern].lanes[t].motion = [:] } }
-        p.sounds[o.to] = sound(w, gain: gain, pan: pan, bars: o.bars); p.arps[o.to] = Arp()
+        p.sounds[o.to] = sound(w, gain: gain, pan: pan, bars: o.bars); p.twins[o.to] = nil; p.arps[o.to] = Arp()
         for a in p.macro.aims.keys where a.t == o.to { p.macro.aims[a] = nil }
         if p.scale.on { p.scale.free.insert(o.to) }                     // un mélange n'est pas une note : la gamme ne le transpose pas
         var l = Lane(); l.length = o.bars * 16; l.steps[0] = Step(on: true, note: Int(TR_WAV_ROOT), vel: 127); l.steps[0].len = min(254, l.length * 8 + 2)

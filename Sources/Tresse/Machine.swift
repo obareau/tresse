@@ -122,13 +122,20 @@ final class Machine: NSView {
         braid.cross.project = { [weak self] in self?.store.project ?? Project() }
         braid.cross.track = { [weak self] in self?.track ?? 0 }
         braid.cross.hold = { [weak self] on in if on { self?.settle(); self?.store.begin() } else { self?.store.end("Croiser") } }
-        braid.cross.write = { [weak self] s, w, n in
+        braid.cross.write = { [weak self] s, w, n, twin, only in
             guard let self else { return }
             let t = self.track
-            self.store.edit { p in p.sounds[t] = Preset(name: n, root: 48, sound: s).applied(to: p.sounds[t]); p.labels[t] = n; if !w.isEmpty { p.waves[t] = w } }
+            if only { self.grip(t, P.blend); self.store.edit { $0.sounds[t][P.blend] = s[P.blend] }; self.needsDisplay = true; return }
+            self.store.edit { p in p.twins[t] = twin; p.sounds[t] = Preset(name: n, root: 48, sound: s).applied(to: p.sounds[t]); p.labels[t] = n; if !w.isEmpty { p.waves[t] = w } }
             self.needsDisplay = true
         }
         braid.cross.listen = { [weak self] in guard let self else { return }; if !self.state.playing || self.lane.isEmpty { self.taste(self.engine(self.track) == Waves.engine ? self.plainNote : self.freshNote(self.track), 0.4) } }
+        braid.cross.writing = { [weak self] in guard let self else { return false }; return self.store.aiming || (self.state.rec && self.state.playing) }
+        braid.cross.used = { [weak self] in
+            guard let self else { return false }; let p = self.store.project, t = self.track
+            return p.macro.aims[Aim(t: t, p: P.blend)] != nil || p.patterns.contains { $0.lanes[t].motion[P.blend] != nil }
+        }
+        braid.cross.now = { [weak self] in guard let self, self.store.project.twins[self.track] != nil else { return nil }; return self.shown(.param(P.blend)) }
         braid.cross.keep = { [weak self] in guard let self else { return }; self.braid.cross.b == nil ? self.tell("Choisis d'abord l'autre son") : self.keepSound() }
         braid.cross.toMacro = { [weak self] in self?.crossToMacro() }
         braid.stage.project = { [weak self] in self?.store.project ?? Project() }
@@ -136,6 +143,8 @@ final class Machine: NSView {
         braid.stage.quiet = { [weak self] in guard let self else { return [] }; return Set((0..<trackCount).filter(self.store.silent)) }
         braid.stage.waiting = { [weak self] in guard let self else { return (nil, nil) }; return (self.plan?.pattern ?? (self.state.queued >= 0 ? Int(self.state.queued) : nil), self.plan?.mutes) }
         braid.stage.launch = { [weak self] in self?.launch($0, $1) }
+        braid.stage.record = { [weak self] in self?.recordScene() }
+        braid.stage.recording = { [weak self] in guard let self, self.performing else { return nil }; return self.performance?.count ?? 0 }
         braid.stage.keep = { [weak self] i, s in
             guard let self else { return }
             self.store.change(s == nil ? "Effacer la scène" : "Garder la scène") { $0.scenes[i] = s }; let n = String(UnicodeScalar(UInt8(65 + i)))
@@ -250,6 +259,10 @@ final class Machine: NSView {
     // MARK: la musique
 
     private var sound: [Float] { store.project.sounds[track] }
+    /// Les boutons règlent le second oscillateur d'un fondu quand c'est lui qu'on entend le plus.
+    private var far: Bool { store.project.twins[track] != nil && sound[P.blend] >= 0.5 }
+    private func far(_ p: Int, _ t: Int? = nil) -> Bool { let t = t ?? track; return P.voiced.contains(p) && store.project.twins[t] != nil && store.project.sounds[t][P.blend] >= 0.5 }
+    private var facing: Int { far ? Int(store.project.twins[track]!.to[P.engine]) : engine(track) }
     private func engine(_ t: Int) -> Int { Int(store.project.sounds[t][P.engine]) }
     private var lane: Lane { store.project.patterns[pattern].lanes[track] }
     private var step: Step? { chosen.map { lane.steps[$0] } }
@@ -262,7 +275,7 @@ final class Machine: NSView {
         lastNote[t] ?? store.project.patterns[pattern].lanes[t].steps.first { $0.on }?.note ?? store.project.patterns.lazy.flatMap { $0.lanes[t].steps }.first { $0.on }?.note
             ?? [21: 31, 22: 54, 23: 76][engine(t)] ?? 48
     }
-    func reset() { springing = false; if store.aiming { toggleAiming() }; loaded = nil; lastNote = lastNote.map { _ in nil }; chosen = nil; page = 0; braid.recall.fresh(); braid.melt.fresh(); braid.stage.fresh(); if plan != nil { plan = nil; _ = tr_plan(0, 0, -1, 0) }; choosePattern(0, 0); if store.project.song.on { goPart(0) }; needsDisplay = true }
+    func reset() { springing = false; if store.aiming { toggleAiming() }; loaded = nil; lastNote = lastNote.map { _ in nil }; chosen = nil; page = 0; braid.recall.fresh(); braid.melt.fresh(); braid.stage.fresh(); performing = false; performance = nil; if plan != nil { plan = nil; _ = tr_plan(0, 0, -1, 0) }; choosePattern(0, 0); if store.project.song.on { goPart(0) }; needsDisplay = true }
 
     /// Muette par sa touche, par un solo, ou par la partie du morceau qui joue.
     private func silent(_ t: Int) -> Bool {
@@ -508,14 +521,14 @@ final class Machine: NSView {
     private func crossToMacro() {
         let c = braid.cross, t = track; c.sync()
         guard let b = c.b else { return tell("Choisis d'abord l'autre son") }
-        guard !Cross.apart(c.a, b) else { return tell("Deux oscillateurs différents : MACRO ne sait pas passer de l'un à l'autre") }
         if store.aiming { toggleAiming() }; settle()
         let a = Cross.aims(c.a, b, level: sound[P.level], on: t); guard !a.isEmpty else { return tell("Ces deux sons sont les mêmes") }
-        store.begin(); c.put(0)
+        store.begin(); if !Cross.apart(c.a, b) { c.put(0) }
         store.edit { p in
             if p.macro.aims.keys.allSatisfy({ $0.t == t }) { p.macro = Macro(name: "CROISER", aims: [:], spring: p.macro.spring) } else { p.macro.aims = p.macro.aims.filter { $0.key.t != t }; p.macro.touch() }
             p.macro.aims.merge(a) { $1 }; p.global[G.macro] = 0
         }
+        if Cross.apart(c.a, b) { c.put(0) }          // ses deux sons restent sur la piste, même arrivé au bout
         store.end("Croiser avec MACRO")
         tell("MACRO va de \(c.a.name.isEmpty ? "ce son" : c.a.name) à \(b.name) · son TRACÉ peut le faire tout seul"); needsDisplay = true; braid.needsDisplay = true
     }
@@ -539,6 +552,46 @@ final class Machine: NSView {
         func put(_ x: inout Project) { for t in 0..<trackCount { x.sounds[t][P.mute] = p.mutes.contains(t) ? 1 : 0 } }
         if store.open { store.edit(put) } else { store.change("Scène", put) }
         if !store.solo.isEmpty { store.solo = [] }
+    }
+
+    // MARK: LA SCÈNE ENREGISTRÉE
+
+    private var performing = false, performance: Performance?
+    func recordScene() {
+        if performing {
+            if performance == nil { performing = false; tell("Rien n'a été enregistré") } else { _ = tr_play(false); finishScene() }
+            return braid.needsDisplay = true
+        }
+        if store.project.song.on { editSong("Morceau") { $0.on = false; return nil } }
+        performing = true; performance = nil; braid.needsDisplay = true
+        tell(state.playing ? "L'enregistrement part à la mesure suivante : joue" : "Prêt : l'enregistrement part avec la lecture")
+    }
+    /// Où en est la lecture, compté depuis PLAY : une mesure notée à chaque passage.
+    private func perform(_ s: tr_state_t) {
+        guard performing else { return }
+        guard s.playing else { if performance != nil { finishScene() }; return }
+        if store.project.song.on { performing = false; performance = nil; return tell("Le morceau a pris la main : la scène n'est plus enregistrée") }
+        let c = tr_clock_now(), pos = c.start + s.pos
+        if performance == nil { performance = Performance(first: state.playing ? Int(max(0, pos) / 16) + 1 : 0) }
+        let n = performance!.count
+        performance!.hear(pos: pos, start: c.start, pattern: Int(s.pattern), mutes: Set((0..<trackCount).filter(store.silent)))
+        if performance!.count != n { braid.needsDisplay = true }
+    }
+    private func finishScene() {
+        guard let p = performance else { return }
+        performing = false; performance = nil; braid.needsDisplay = true
+        let all = p.parts(store.project), top = Int(TR_SONG), parts = Array(all.prefix(top))
+        guard !parts.isEmpty else { return tell("Trop court : pas une mesure n'a été enregistrée") }
+        let had = !store.project.song.parts.isEmpty
+        store.change("Scène en morceau") { x in
+            x.song = Song(parts: parts, on: true, loop: false)
+            for t in 0..<trackCount { x.sounds[t][P.mute] = 0 }          // les coupures sont maintenant dans les parties
+        }
+        if !store.solo.isEmpty { store.solo = [] }
+        goPart(0); let n = (store.project.songSteps + 15) / 16
+        if braid.open != .song { show(.song) }
+        tell("\(n) mesure\(n > 1 ? "s" : "") en \(parts.count) partie\(parts.count > 1 ? "s" : "")" + (all.count > top ? " · plein : la suite n'a pas tenu" : "") + " · Espace : réécouter" + (had ? " · ⌘Z : ton ancien morceau" : ""))
+        needsDisplay = true
     }
 
     /// Les boucles à écouter : celles des pistes, puis un fichier. Celles livrées avec Tresse sont droites.
@@ -611,6 +664,7 @@ final class Machine: NSView {
     /// Ce qu'un bouton montre : la valeur que le motif lui donne en ce moment, ou la sienne.
     private func shown(_ d: Dial) -> Float {
         let v = own(d), a: Aim
+        if case .param(let p) = d, far(p) { return v }
         switch d { case .param(let p) where !(p < 4 && step != nil): a = Aim(t: track, p: p); case .global(let g): a = Aim(t: Aim.general, p: g); default: return v }
         return pulled(a, v)
     }
@@ -619,7 +673,7 @@ final class Machine: NSView {
     /// La valeur d'un bouton sans MACRO.
     private func own(_ d: Dial) -> Float {
         if d == .global(G.macro) { return macroNow }
-        guard case .param(let p) = d, state.playing, !(p < 4 && step != nil), !grips.contains(where: { $0.t == track && $0.p == p }), let m = lane.motion[p] else { return value(d) }
+        guard case .param(let p) = d, state.playing, !(p < 4 && step != nil), !grips.contains(where: { $0.t == track && $0.p == p }), !far(p), let m = lane.motion[p] else { return value(d) }
         return m.at(state.pos, sound[p])
     }
 
@@ -736,7 +790,7 @@ final class Machine: NSView {
     private func reading(_ l: Link) -> (Knob, Float) {
         if case .level(let t) = l.zone { return (P.all[P.level], store.project.sounds[t][P.level]) }
         guard let d = dial(l) else { return (P.all[0], 0) }
-        if case .param(let p) = d, let t = l.track, t != track { return (spec(d), store.project.sounds[t][p]) }
+        if case .param(let p) = d, let t = l.track, t != track { return (spec(d), far(p, t) ? store.project.twins[t]!.to[p] : store.project.sounds[t][p]) }
         return (spec(d), value(d))
     }
     /// Un bouton du contrôleur a tourné. Tant qu'il tourne, c'est un seul geste à annuler.
@@ -753,7 +807,8 @@ final class Machine: NSView {
     func turnParam(_ t: Int, _ p: Int, _ v: Float) {
         let v = P.all[p].clamp(v)
         if store.aiming, !P.moves.contains(p) { return tell("\(P.all[p].name) ne se vise pas") }
-        tell("\(P.all[p].name), piste \(t + 1) : \(Say.param(p, v, engine: engine(t)))")
+        tell("\(P.all[p].name), piste \(t + 1) : \(Say.param(p, v, engine: far(p, t) ? Int(store.project.twins[t]!.to[P.engine]) : engine(t)))")
+        if far(p, t) { if !store.aiming { store.edit { $0.twins[t]!.to[p] = v }; if t == track { redraw(.dial(.param(p))) } }; return }
         guard v != store.project.sounds[t][p] else { return }
         grip(t, p); store.edit { $0.sounds[t][p] = v }
         if p == P.level { redraw(.level(t)) }
@@ -827,6 +882,7 @@ final class Machine: NSView {
         needsDisplay = true
     }
 
+    private var lastBlend: Float = -1
     func tick() {
         onTick?()
         store.push(); pushHand()
@@ -834,7 +890,7 @@ final class Machine: NSView {
         var w = tr_written()
         while tr_take_written(&w) { store.absorb(w); redraw(.pad(Int(w.track), Int(w.step) % 16)); if w.arp != 0, braid.open == .arp { braid.needsDisplay = true } }
         let s = tr_state(), now = CACurrentMediaTime()
-        landed(s); store.follow(s); fall(); braid.wav.intake.tick(); if braid.open != .wav, braid.wav.intake.phase == .open { braid.wav.intake.close() }
+        landed(s); perform(s); store.follow(s); fall(); braid.wav.intake.tick(); if braid.open != .wav, braid.wav.intake.phase == .open { braid.wav.intake.close() }
         if !store.open { letGoOfKnobs() } else { writeMoves(s) }
         if s.tempo != state.tempo || s.sync != state.sync { redraw(.tempo) }
         if Int(s.pattern) != pattern { pattern = Int(s.pattern); chosen = nil; needsDisplay = true }
@@ -857,6 +913,7 @@ final class Machine: NSView {
             if v != levels[i] { levels[i] = v; meters[min(i, 8)].needsDisplay = true }
         }
         if s.playing { for p in lane.motion.keys { redraw(.dial(.param(p))) } }
+        if braid.open == .cross, store.project.twins[track] != nil, case let v = shown(.param(P.blend)), v != lastBlend { lastBlend = v; braid.needsDisplay = true }
         if macroNow != lastMacro {                      // les boutons qu'il tourne se voient tourner
             lastMacro = macroNow; redraw(.dial(.global(G.macro))); redraw(.macro)
             for a in store.project.macro.aims.keys { if a.t == Aim.general { redraw(.dial(.global(a.p))) } else { if a.t == track { redraw(.dial(.param(a.p))) }; if a.p == P.level { redraw(.level(a.t)) } } }
@@ -887,7 +944,7 @@ final class Machine: NSView {
     private func locked(_ d: Dial) -> Bool { if case .param(let p) = d, p < 4, let s = step { return s.lock[p] >= 0 }; return false }
     private func value(_ d: Dial) -> Float {
         switch d {
-        case .param(let p): if p < 4, let s = step, s.lock[p] >= 0 { return s.lock[p] }; return sound[p]
+        case .param(let p): if p < 4, let s = step, s.lock[p] >= 0 { return s.lock[p] }; return far(p) ? store.project.twins[track]!.to[p] : sound[p]
         case .global(let g): return store.project.global[g]
         case .step(let i):
             guard let s = step else { return spec(d).start }
@@ -910,6 +967,10 @@ final class Machine: NSView {
         case .param(let p):
             if p < 4, let i = chosen { editStep(i) { $0.lock[p] = v }; break }
             let t = track
+            if far(p) {
+                if store.aiming { return tell("\(spec(d).name) : MACRO ne vise que le premier son d'un fondu") }
+                store.edit { $0.twins[t]!.to[p] = v }; break
+            }
             grip(t, p); store.edit { $0.sounds[t][p] = v }
             if p == P.level { redraw(.level(t)) }
         case .global(let g): store.edit { $0.global[g] = v }
@@ -927,11 +988,11 @@ final class Machine: NSView {
     private func say(_ d: Dial, _ at: Float? = nil) -> String {
         let v = at ?? value(d)
         switch d {
-        case .param(P.morph) where engine(track) == Speech.engine: return Speech.word(value(.param(P.harm)), v)
-        case .param(P.harm) where engine(track) == Waves.engine && sound[P.grain] > 0.5: return Say.percent(v)
-        case .param(P.timbre) where engine(track) == Waves.engine && sound[P.grain] > 0.5: return "\(Waves.grain(v)) MS"
-        case .param(P.morph) where engine(track) == Waves.engine: let n = Waves.cuts(sound, lock: value(.param(P.harm))); return n > 1 ? "TRANCHE \(Waves.slice(v, of: n) + 1)" : Say.percent(v)
-        case .param(let p): return Say.param(p, v, engine: engine(track))
+        case .param(P.morph) where facing == Speech.engine: return Speech.word(value(.param(P.harm)), v)
+        case .param(P.harm) where facing == Waves.engine && value(.param(P.grain)) > 0.5: return Say.percent(v)
+        case .param(P.timbre) where facing == Waves.engine && value(.param(P.grain)) > 0.5: return "\(Waves.grain(v)) MS"
+        case .param(P.morph) where facing == Waves.engine: let n = Waves.cuts(far ? store.project.twins[track]!.to : sound, lock: value(.param(P.harm))); return n > 1 ? "TRANCHE \(Waves.slice(v, of: n) + 1)" : Say.percent(v)
+        case .param(let p): return Say.param(p, v, engine: facing)
         case .global(let g): return Say.global(g, v)
         case .step(let i):
             guard step != nil else { return "—" }
@@ -951,7 +1012,7 @@ final class Machine: NSView {
     func soundName(_ t: Int) -> String {
         let n = store.project.labels[t]
         guard !n.isEmpty else { return "SON LIBRE" }; if n.contains(" × ") { return n }
-        return Presets.all.contains { $0.presets.contains { $0.name == n && $0.same(as: store.project.sounds[t]) && ($0.wave.isEmpty || $0.wave == store.project.waves[t]) } } ? n : n + " *"
+        return Presets.all.contains { $0.presets.contains { $0.name == n && $0.same(as: store.project.sounds[t]) && ($0.wave.isEmpty || $0.wave == store.project.waves[t]) && $0.twin == store.project.twins[t] } } ? n : n + " *"
     }
     @objc func toggleSounds() { show(.sounds) }
     @objc func toggleMotifs() {
@@ -1073,7 +1134,7 @@ final class Machine: NSView {
         let idea = taken.contains(now) ? now : free(now.isEmpty ? "MON SON" : now, taken.union(Presets.families.flatMap { $0.presets.map(\.name) }))
         guard let n = askName("Garder le son de la piste \(t + 1)", "Il rejoindra LES TIENS.", idea, taken) else { return }
         do {
-            try Presets.keep(Preset(name: n, root: freshNote(t), sound: store.project.sounds[t], wave: engine(t) == Waves.engine ? store.project.waves[t] : ""))
+            try Presets.keep(Preset(name: n, root: freshNote(t), sound: store.project.sounds[t], wave: engine(t) == Waves.engine ? store.project.waves[t] : "", twin: store.project.twins[t]))
             store.change("Nom du son") { $0.labels[t] = n }
             if braid.open == .sounds { braid.family = Presets.families.count }
             tell("Gardé dans SONS, LES TIENS : \(n)")
@@ -1085,7 +1146,7 @@ final class Machine: NSView {
     private var plainNote: Int { max(0, min(127, Int(TR_WAV_ROOT) - Int(sound[P.tune]))) }
     @objc func toggleWavPanel() {
         let t = track
-        if braid.open != .wav, engine(t) != Waves.engine, !store.project.waves[t].isEmpty, !store.missing.contains(t) { layWave(store.project.waves[t], on: t) }
+        if braid.open != .wav, engine(t) != Waves.engine, store.project.twins[t] == nil, !store.project.waves[t].isEmpty, !store.missing.contains(t) { layWave(store.project.waves[t], on: t) }
         show(.wav); needsDisplay = true
     }
     @objc func chooseWav() {
@@ -1111,7 +1172,7 @@ final class Machine: NSView {
         let was = engine(t); settle()
         store.change("WAV") { p in
             defer { then(&p) }
-            p.waves[t] = id; p.sounds[t][P.trim] = w.trim; p.labels[t] = Waves.title(id)
+            p.waves[t] = id; p.twins[t] = nil; p.sounds[t][P.blend] = 0; p.sounds[t][P.trim] = w.trim; p.labels[t] = Waves.title(id)
             guard was != Waves.engine else { if p.sounds[t][P.beats] > 0 { p.sounds[t][P.beats] = Float(w.count) }; return }
             var s = P.all.map(\.start); s[P.engine] = Float(Waves.engine); s[P.harm] = Waves.harm(1); s[P.timbre] = 1; s[P.morph] = 0; s[P.decay] = 1; s[P.trim] = w.trim
             for k in [P.filter, P.drive, P.delay, P.reverb, P.pan, P.level, P.mute, P.glide] { s[k] = p.sounds[t][k] }
@@ -1475,6 +1536,7 @@ final class Machine: NSView {
             else if e.clickCount == 2 { if locked(d) { unlock(d) } else { set(d, spec(d).start) } }
             startValue = own(d)
             if d == .global(G.macro), store.project.macro.aims.isEmpty { tell("MACRO ne tourne encore rien : clique son nom, juste au-dessus, pour choisir") }
+        case .engine(let i) where far: let t = track; store.change("Moteur") { $0.twins[t]!.to[P.engine] = Float(i); $0.twins[t]!.to[P.trim] = 1; $0.twins[t]!.name = "" }; needsDisplay = true; braid.needsDisplay = true
         case .engine(let i): let t = track; store.change("Moteur") { $0.sounds[t][P.engine] = Float(i); $0.sounds[t][P.trim] = 1; $0.labels[t] = "" }; needsDisplay = true
         case .pattern(let p):
             pick(p, chain: shift)
@@ -1780,7 +1842,7 @@ final class Machine: NSView {
             Ink.center(Ink.text(Say.global(G.tempo, sync == 2 ? state.tempo : store.project.global[G.tempo]), 25, Ink.orange, bold: true), r.midX, r.midY - 5)
             Ink.center(Ink.text(["BPM", "ATTEND LE MIDI", "SUIT LE MIDI", "LINK"][Int(sync)], 8.5, Ink.c(0xE8E4DC, sync == 0 ? 0.55 : 0.95), kern: sync == 0 || sync == 3 ? 2 : 0.5), r.midX, r.maxY - 8)
         case .engine(let i):
-            let on = i == engine(track), t = Ink.key(r, 6, down: down || on, on ? Ink.orange : Ink.cap)
+            let on = i == facing, t = Ink.key(r, 6, down: down || on, on ? Ink.orange : Ink.cap)
             Ink.center(Ink.text(EngineInfo.all[i].short, 10.5, on ? Ink.black : Ink.paper, bold: on), t.midX, t.midY)
         case .pattern(let i):
             let on = i == pattern, wait = Int(state.queued) == i && Int(CACurrentMediaTime() * 4) % 2 == 0, linked = chain.count > 1 && chain.contains(i)
@@ -1837,7 +1899,7 @@ final class Machine: NSView {
             let open = braid.open == .moves, k = Ink.key(r, 6, down: down || open, open ? Ink.orange : Ink.cap)
             Ink.center(Ink.text("MOUVEMENTS", 9, open ? Ink.black : lane.motion.isEmpty ? Ink.paper : Ink.orange, bold: true), k.midX, k.midY)
         case .wav:
-            let on = engine(track) == Waves.engine, k = Ink.key(r, 6, down: down || on, on ? Ink.orange : Ink.cap), ink = on ? Ink.black : Ink.paper, id = store.project.waves[track], w = id.isEmpty ? nil : Waves.get(id)
+            let on = facing == Waves.engine, k = Ink.key(r, 6, down: down || on, on ? Ink.orange : Ink.cap), ink = on ? Ink.black : Ink.paper, id = far ? store.project.twins[track]!.wave : store.project.waves[track], w = id.isEmpty ? nil : Waves.get(id)
             Ink.text("WAV", 10.5, ink, bold: on).draw(at: CGPoint(x: k.minX + 12, y: k.midY - 6.5))
             if let w = w {                              // son onde en petit, et son nom
                 var n = Waves.title(id)
@@ -1937,8 +1999,8 @@ final class Machine: NSView {
 
     /// Le nom d'un bouton : sur un WAV, ceux qui changent de rôle le disent.
     private func title(_ d: Dial) -> String {
-        guard case .param(let p) = d, engine(track) == Waves.engine else { return spec(d).name }
-        if sound[P.grain] > 0.5 { return [P.harm: "DISPERSION", P.timbre: "TAILLE", P.morph: "ENDROIT", P.aux: "ENVERS"][p] ?? spec(d).name }
+        guard case .param(let p) = d, facing == Waves.engine else { return spec(d).name }
+        if value(.param(P.grain)) > 0.5 { return [P.harm: "DISPERSION", P.timbre: "TAILLE", P.morph: "ENDROIT", P.aux: "ENVERS"][p] ?? spec(d).name }
         return [P.harm: "DÉCOUPE", P.timbre: "LONGUEUR", P.morph: Waves.cuts(value(.param(P.harm))) > 1 ? "TRANCHE" : "DÉPART", P.aux: "ENVERS"][p] ?? spec(d).name
     }
     private func drawDial(_ d: Dial, _ r: CGRect) {
@@ -2058,13 +2120,13 @@ final class Machine: NSView {
             var h = k.hint
             if d == .global(G.macro) { let m = store.project.macro; h = m.aims.isEmpty ? "il ne tourne encore rien · clique son nom pour choisir" : (m.name.isEmpty ? "" : m.name + " : ") + "il tourne \(m.aims.count) bouton\(m.aims.count > 1 ? "s" : "") · REC et lecture : son tracé s'écrit" }
             if case .param(let p) = d {
-                let e = EngineInfo.all[engine(track)]
+                let e = EngineInfo.all[facing]
                 if p < 3 { h = [e.h, e.t, e.m][p] }
-                if engine(track) == Waves.engine {
+                if facing == Waves.engine {
                     if [P.color, P.timbreAmt, P.morphAmt].contains(p) { h = "sans effet sur un WAV" }
                     if p == P.aux { h = "fond le son vers le même, joué à l'envers" }; if p == P.hold { h = "la part choisie tourne en boucle tant que dure la note" }; if p == P.decay { h = "à fond : le son va jusqu'à son bout ; moins : il s'éteint avant" }
                 }
-                if EngineInfo.enveloped(engine(track)), p == P.decay || p == P.color || p == P.hold { h = p == P.decay ? "ce moteur a sa propre enveloppe ; DECAY règle ici celle des ENV" : "sans effet : ce moteur a sa propre enveloppe" }
+                if EngineInfo.enveloped(facing), p == P.decay || p == P.color || p == P.hold { h = p == P.decay ? "ce moteur a sa propre enveloppe ; DECAY règle ici celle des ENV" : "sans effet : ce moteur a sa propre enveloppe" }
                 if p < 4, chosen != nil { h += locked(d) ? " · VERROU sur ce pas, clic droit : l'ôter" : " · tourner : verrouille ce pas" }
                 else if store.project.macro.aims[Aim(t: track, p: p)] != nil, macroNow > 0 { h += " · MACRO le tire vers son arrivée" }
                 else if lane.motion[p] != nil { h += " · il bouge dans ce motif, clic droit : voir ou effacer" }

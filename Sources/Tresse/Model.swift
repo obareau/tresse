@@ -56,7 +56,9 @@ struct Knob {
 enum P {
     static let harm = 0, timbre = 1, morph = 2, decay = 3, color = 4, fmAmt = 5, timbreAmt = 6, morphAmt = 7, engine = 8, tune = 9, aux = 10, hold = 11,
                glide = 12, filter = 13, drive = 14, delay = 15, reverb = 16, pan = 17, level = 18, mute = 19, lfoRate = 20, lfoAmt = 21, lfoDest = 22, trim = 23,
-               lfoShape = 24, lfo2Rate = 25, lfo2Amt = 26, lfo2Dest = 27, lfo2Shape = 28, chord = 29, voicing = 30, strum = 31, crush = 32, stutter = 33, beats = 34, grain = 35, push = 36, sway = 37, human = 38
+               lfoShape = 24, lfo2Rate = 25, lfo2Amt = 26, lfo2Dest = 27, lfo2Shape = 28, chord = 29, voicing = 30, strum = 31, crush = 32, stutter = 33, beats = 34, grain = 35, push = 36, sway = 37, human = 38, blend = 39
+    /// Ce que chaque oscillateur d'un fondu a en propre ; le reste est à la piste.
+    static let voiced: Set<Int> = [harm, timbre, morph, decay, color, fmAmt, timbreAmt, morphAmt, engine, tune, aux, hold, trim, beats, grain]
     /// Les réglages de chaque LFO.
     static let lfos = [(rate: lfoRate, amt: lfoAmt, dest: lfoDest, shape: lfoShape), (rate: lfo2Rate, amt: lfo2Amt, dest: lfo2Dest, shape: lfo2Shape)]
     private static let slow = -Float(TR_LFO_LONG), fast = Float(TR_LFO_RATES - 1 - TR_LFO_LONG)
@@ -100,6 +102,7 @@ enum P {
         Knob(36, "decalage", "DÉCALAGE", -1, 1, 0, "toute la piste pousse, ou traîne"),
         Knob(37, "balancement", "BALANCEMENT", -1, 1, 0, "un pas sur deux plus tard, en plus du SWING"),
         Knob(38, "humain", "HUMAIN", 0, 1, 0, "de petits écarts de place et de force"),
+        Knob(39, "fondu", "FONDU", 0, 1, 0, "du son de la piste à l'autre, choisi dans CROISER"),
     ]
 }
 enum G {
@@ -118,7 +121,8 @@ enum G {
 }
 
 /// Une partie du morceau : un motif, ses tours, et les pistes qui s'y taisent.
-struct SongPart: Equatable { var pattern = 0, turns = 1, mutes: Set<Int> = [], leave = 0 }
+/// `bars` : sa durée en mesures, à la place des tours, quand elle entre ou sort au milieu du motif ; `from` : la mesure du motif où elle entre.
+struct SongPart: Equatable { var pattern = 0, turns = 1, mutes: Set<Int> = [], leave = 0, bars = 0, from = 0 }
 /// Comment une partie passe à la suivante. L'ordre est celui du moteur ; `key` est le nom gardé dans le fichier.
 struct Passage {
     let key: String, name: String, hint: String
@@ -148,17 +152,20 @@ struct Project: Equatable {
     var song = Song(), scale = Scale(), macro = Macro()
     /// Le WAV de chaque piste, par son nom dans la bibliothèque ; vide : aucun.
     var waves = [String](repeating: "", count: trackCount)
+    /// Le second son de chaque piste, quand elle en a un.
+    var twins = [Twin?](repeating: nil, count: trackCount)
     /// Les scènes gardées, de A à H.
     var scenes = [Scene?](repeating: nil, count: ScenePanel.slots)
     /// Pose un son sur une piste, avec son WAV s'il en a un. `mixed` : avec son niveau et sa place.
     mutating func put(_ p: Preset, on t: Int, mixed: Bool = false) {
         let feel = Groove.keys.map { sounds[t][$0] }                 // le groove est au projet, pas au son
         sounds[t] = mixed ? p.mixed(to: sounds[t]) : p.applied(to: sounds[t]); for (k, v) in zip(Groove.keys, feel) { sounds[t][k] = v }; labels[t] = p.name; if !p.wave.isEmpty { waves[t] = p.wave }
+        twins[t] = p.twin; if p.twin == nil { sounds[t][P.blend] = 0 }
     }
     /// Les pistes qui jouent un WAV.
     var sampled: [Int] { (0..<trackCount).filter { Int(sounds[$0][P.engine]) == Waves.engine && !waves[$0].isEmpty } }
     /// La durée d'une partie, en pas.
-    func steps(_ p: SongPart) -> Int { patterns[p.pattern].longest * p.turns }
+    func steps(_ p: SongPart) -> Int { p.bars > 0 ? p.bars * 16 : patterns[p.pattern].longest * p.turns }
     var songSteps: Int { song.parts.reduce(0) { $0 + steps($1) } }
 }
 
@@ -174,14 +181,14 @@ private struct FilePattern: Codable { var motif: Int, pistes: [FileLane], macro:
 private struct FileAim: Codable { var piste: Int?, reglage: String, arrivee: Float }        // sans piste : un bouton général
 private struct FileMacro: Codable { var nom: String?, revient: Bool?, vise: [FileAim] }
 private struct FileArp: Codable { var piste: Int, motif: String, reglages: [String: Float] }
-private struct FilePart: Codable { var motif: Int, tours: Int?, muettes: [Int]?, passage: String? }
+private struct FilePart: Codable { var motif: Int, tours: Int?, muettes: [Int]?, passage: String?, mesures: Int?, depuis: Int? }
 private struct FileSong: Codable { var joue: Bool?, boucle: Bool?, parties: [FilePart] }
 private struct FileScene: Codable { var scene: Int, motif: Int, muettes: [Int]? }
 private struct FileScale: Codable { var joue: Bool?, tonique: String, mode: String, libres: [Int]? }
 private struct FileProject: Codable {
     var format = "tresse", version = 1, nom: String, sons: [String]?, general: [String: Float], pistes: [[String: Float]], motifs: [FilePattern], arpeges: [FileArp]?, morceau: FileSong?, gamme: FileScale?, macro: FileMacro?, scenes: [FileScene]?
     /// Le WAV de chaque piste ; et, dans un projet enregistré, les fichiers eux-mêmes.
-    var wav: [String]?, fichiers: [String: Data]?
+    var wav: [String]?, fichiers: [String: Data]?, fondus: [FileTwin]?
 }
 
 extension Project {
@@ -210,7 +217,7 @@ extension Project {
         let arpeges = arps.enumerated().filter { $0.1 != Arp() }.map { FileArp(piste: $0 + 1, motif: $1.motif, reglages: named($1.v, A.all)) }
         var morceau: FileSong?
         if song != Song() {
-            let parties = song.parts.map { p -> FilePart in FilePart(motif: p.pattern + 1, tours: p.turns, muettes: p.mutes.isEmpty ? nil : p.mutes.map { $0 + 1 }.sorted(), passage: p.leave == 0 ? nil : Passage.all[p.leave].key) }
+            let parties = song.parts.map { p -> FilePart in FilePart(motif: p.pattern + 1, tours: p.bars > 0 ? nil : p.turns, muettes: p.mutes.isEmpty ? nil : p.mutes.map { $0 + 1 }.sorted(), passage: p.leave == 0 ? nil : Passage.all[p.leave].key, mesures: p.bars > 0 ? p.bars : nil, depuis: p.bars > 0 && p.from > 0 ? p.from + 1 : nil) }
             morceau = FileSong(joue: song.on, boucle: song.loop, parties: parties)
         }
         let gamme = scale == Scale() ? nil : FileScale(joue: scale.on, tonique: Say.notes[scale.root], mode: Scale.modes[scale.mode].name, libres: scale.free.isEmpty ? nil : scale.free.map { $0 + 1 }.sorted())
@@ -219,16 +226,16 @@ extension Project {
         let e = JSONEncoder()
         e.outputFormatting = [.prettyPrinted, .sortedKeys]
         var files: [String: Data] = [:]
-        if carrying { for t in sampled where !Waves.isOurs(waves[t]) { guard let d = Waves.data(waves[t]) else { throw Waves.Missing(name: Waves.title(waves[t])) }; files[waves[t]] = d } }
+        if carrying { for n in sampled.map({ waves[$0] }) + twins.compactMap({ $0?.wave }) where !n.isEmpty && !Waves.isOurs(n) { guard let d = Waves.data(n) else { throw Waves.Missing(name: Waves.title(n)) }; files[n] = d } }
         // une version d'avant les WAV refuse ce projet, plutôt que de le jouer faux
-        return try e.encode(FileProject(version: !sounds.allSatisfy(Groove.straight) ? 7 : patterns.contains { $0.lanes.contains { $0.steps.contains { $0.strum >= 0 } } } ? 6 : patterns.contains { $0.lanes.contains { $0.steps.contains { $0.chord >= 0 } } } ? 5 : sounds.filter { Int($0[P.engine]) == Waves.engine }.map { $0[P.grain] > 0 ? 4 : $0[P.beats] > 0 ? 3 : 2 }.max() ?? 1, nom: name, sons: labels, general: named(global, G.all), pistes: sounds.map { named($0, P.all) }, motifs: motifs, arpeges: arpeges.isEmpty ? nil : arpeges, morceau: morceau, gamme: gamme, macro: vise, scenes: scenes.allSatisfy { $0 == nil } ? nil : scenes.enumerated().compactMap { i, s in s.map { FileScene(scene: i + 1, motif: $0.pattern + 1, muettes: $0.mutes.isEmpty ? nil : $0.mutes.map { $0 + 1 }.sorted()) } }, wav: waves.allSatisfy(\.isEmpty) ? nil : waves, fichiers: files.isEmpty ? nil : files))
+        return try e.encode(FileProject(version: twins.contains { $0 != nil } || song.parts.contains { $0.bars > 0 } ? 8 : !sounds.allSatisfy(Groove.straight) ? 7 : patterns.contains { $0.lanes.contains { $0.steps.contains { $0.strum >= 0 } } } ? 6 : patterns.contains { $0.lanes.contains { $0.steps.contains { $0.chord >= 0 } } } ? 5 : sounds.filter { Int($0[P.engine]) == Waves.engine }.map { $0[P.grain] > 0 ? 4 : $0[P.beats] > 0 ? 3 : 2 }.max() ?? 1, nom: name, sons: labels, general: named(global, G.all), pistes: sounds.map { named($0, P.all) }, motifs: motifs, arpeges: arpeges.isEmpty ? nil : arpeges, morceau: morceau, gamme: gamme, macro: vise, scenes: scenes.allSatisfy { $0 == nil } ? nil : scenes.enumerated().compactMap { i, s in s.map { FileScene(scene: i + 1, motif: $0.pattern + 1, muettes: $0.mutes.isEmpty ? nil : $0.mutes.map { $0 + 1 }.sorted()) } }, wav: waves.allSatisfy(\.isEmpty) ? nil : waves, fichiers: files.isEmpty ? nil : files, fondus: twins.allSatisfy { $0 == nil } ? nil : twins.enumerated().compactMap { t, w in w.map { FileTwin($0, t) } }))
     }
 
     /// Les WAV qu'un fichier apporte, à ranger dans la bibliothèque avant de l'ouvrir.
     static func cargo(_ data: Data) -> [String: Data] { (try? JSONDecoder().decode(FileProject.self, from: data))?.fichiers ?? [:] }
     init(data: Data) throws {
         guard let f = try? JSONDecoder().decode(FileProject.self, from: data), f.format == "tresse" else { throw Unreadable() }
-        guard f.version <= 7 else { throw TooNew() }
+        guard f.version <= 8 else { throw TooNew() }
         self.init()
         func read(_ d: [String: Float], _ k: [Knob]) -> [Float] { k.map { $0.clamp(d[$0.key] ?? $0.start) } }
         name = f.nom
@@ -236,12 +243,14 @@ extension Project {
         for (t, n) in (f.wav ?? []).prefix(trackCount).enumerated() where Waves.valid(n) { waves[t] = n }
         global = read(f.general, G.all)
         for (t, d) in f.pistes.prefix(trackCount).enumerated() { sounds[t] = read(d, P.all) }
+        for x in f.fondus ?? [] where (1...trackCount).contains(x.piste ?? 0) { twins[x.piste! - 1] = x.twin }
+        for t in 0..<trackCount where twins[t] == nil { sounds[t][P.blend] = 0 }
         for a in f.arpeges ?? [] where (1...trackCount).contains(a.piste) { arps[a.piste - 1].v = read(a.reglages, A.all); arps[a.piste - 1].motif = ArpMotif.named[a.motif] == nil ? "" : a.motif }
         func fit(_ v: Int?, _ or: Int, _ r: ClosedRange<Int>) -> Int { min(r.upperBound, max(r.lowerBound, v ?? or)) }
         if let m = f.morceau {
             for p in m.parties.prefix(Int(TR_SONG)) where (1...patternCount).contains(p.motif) {
                 let quiet = (p.muettes ?? []).filter { (1...trackCount).contains($0) }.map { $0 - 1 }
-                song.parts.append(SongPart(pattern: p.motif - 1, turns: fit(p.tours, 1, 1...64), mutes: Set(quiet), leave: Passage.all.firstIndex { $0.key == p.passage } ?? 0))
+                song.parts.append(SongPart(pattern: p.motif - 1, turns: fit(p.tours, 1, 1...64), mutes: Set(quiet), leave: Passage.all.firstIndex { $0.key == p.passage } ?? 0, bars: fit(p.mesures, 0, 0...999), from: p.mesures == nil ? 0 : fit(p.depuis, 1, 1...999) - 1))
             }
             song.on = m.joue == true && !song.parts.isEmpty; song.loop = m.boucle == true
         }

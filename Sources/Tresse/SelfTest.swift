@@ -431,7 +431,7 @@ enum SelfTest {
             check(Cross.mix(a, b, 0) == a.sound && Cross.mix(a, b, 1) == b.sound, "aux deux bouts, les deux sons exacts")
             let m = Cross.mix(a, b, 0.5); check(abs(m[P.timbre] - (a.sound[P.timbre] + b.sound[P.timbre]) / 2) < 1e-5 && m[P.engine] == 8, "au milieu, les boutons sont à mi-chemin")
             check((0...100).allSatisfy { i in let s = Cross.mix(a, z, Float(i) / 100); return P.all.allSatisfy { $0.clamp(s[$0.id]) == s[$0.id] } }, "entre tous, des réglages permis")
-            check(Cross.apart(a, z) && Cross.mix(a, z, 0.49)[P.engine] == 8 && Cross.mix(a, z, 0.51)[P.engine] == 10 && Cross.aims(a, z, level: 0.7, on: 1).isEmpty, "deux oscillateurs : bascule au milieu, et rien pour MACRO")
+            check(Cross.apart(a, z) && Cross.mix(a, z, 0.49)[P.engine] == 8 && Cross.mix(a, z, 0.51)[P.engine] == 10 && Cross.aims(a, z, level: 0.7, on: 1)[Aim(t: 1, p: P.blend)] == 1, "deux oscillateurs : MACRO vise le fondu")
             var l = a, r = a; l.sound[P.lfoAmt] = 0.8; l.sound[P.lfoDest] = 0; r.sound[P.lfoAmt] = 0.6; r.sound[P.lfoDest] = 4
             check(Cross.mix(l, r, 0.5)[P.lfoAmt] < 0.001 && abs(Cross.mix(l, r, 0.25)[P.lfoAmt] - 0.4) < 1e-4, "un LFO qui change de but s'éteint entre les deux")
             // glisser d'un bout à l'autre pendant une note tenue : aucun claquement
@@ -439,6 +439,71 @@ enum SelfTest {
             wear(0); _ = tr_note(2, 48, 100); _ = render(0.5); var jump: Float = 0, old = render(0.01).0.last!; let calm = { (v: [Float]) in zip(v, v.dropFirst()).reduce(Float(0)) { max($0, abs($1.1 - $1.0)) } }, before = calm(render(0.3).0)
             old = render(0.01).0.last!; for i in 0...100 { wear(Float(i) / 100); let v = render(0.01).0; jump = max(jump, max(abs(v[0] - old), calm(v))); old = v.last! }; let after = calm(render(0.3).0)
             check(jump < 2.5 * max(before, after) + 0.05, String(format: "glissé pendant une note : aucun claquement (%.3f, contre %.3f et %.3f)", jump, before, after)); tr_boot()
+        }
+        print("— le fondu")
+        do {
+            let all = Presets.all.flatMap(\.presets).filter { $0.sound[P.lfoAmt] == 0 && $0.sound[P.lfo2Amt] == 0 && $0.sound[P.stutter] == 0 }
+            func first(_ e: Int) -> Preset? { all.first { Int($0.sound[P.engine]) == e } }
+            /// Une piste seule avec deux sons, à `x` du chemin.
+            func put(_ a: Preset, _ b: Preset?, _ x: Float, _ t: Int = 2) {
+                let s = b.map { Cross.blend(a, $0, x) } ?? a.sound
+                if let b = b { for k in P.voiced { _ = tr_twin(Int32(t), Int32(k), b.sound[k]) }; if let w = Waves.get(b.wave) { _ = tr_twin_wav(Int32(t), w.data, UInt32(w.data.count)) } }
+                if let w = Waves.get(a.wave) { _ = tr_wav(Int32(t), w.data, UInt32(w.data.count)) }
+                for (k, v) in s.enumerated() where !Preset.kept.contains(k) { _ = tr_set(Int32(t), Int32(k), v) }
+            }
+            func note(_ a: Preset, _ b: Preset?, _ x: Float, _ n: Int32 = 48) -> [Float] { tr_boot(); put(a, b, x); _ = render(0.3); _ = tr_note(2, n, 100); let v = render(0.6).0; _ = tr_note(2, n, 0); return v + render(0.3).0 }
+            func apart(_ u: [Float], _ v: [Float]) -> Float { rms(zip(u, v).map { $0 - $1 }[...]) / max(1e-6, rms(v[...])) }
+            let kick = first(21)!, bell = first(20)!, bass = first(8)!, voice = first(15)!, organ = first(4) ?? first(12)!
+            check(note(kick, bell, 0) == note(kick, nil, 0) && note(bass, voice, 0) == note(bass, nil, 0), "au départ, le premier son seul, à l'échantillon près")
+            var far = ""; for (a, b) in [(kick, bass), (bass, organ), (organ, kick), (bass, first(Waves.engine)!), (bass, first(7)!)] { let e = apart(note(a, b, 1), note(b, nil, 0)); if e > 0.05 { far += " \(a.name)→\(b.name) \(e)" } }
+            check(far.isEmpty, "à l'arrivée, le second seul\(far)")
+            // au milieu, les deux s'entendent
+            var odd = "", lost = ""; let kinds = (0...Waves.engine).compactMap(first)
+            for (i, a) in kinds.enumerated() { let b = kinds[(i + 7) % kinds.count], u = note(a, nil, 0), v = note(b, nil, 0), m = note(a, b, 0.5), lu = rms(u[...]), lv = rms(v[...]), lm = rms(m[...])
+                if !m.allSatisfy(\.isFinite) || lm > 1.6 * max(lu, lv) || lm < 0.4 * min(lu, lv) { odd += String(format: " %@+%@ %.3f (%.3f, %.3f)", a.name, b.name, lm, lu, lv) }
+                if apart(m, u) < 0.1 || apart(m, v) < 0.1 { lost += " \(a.name)+\(b.name)" } }
+            check(odd.isEmpty, "les \(kinds.count) oscillateurs, mêlés deux à deux : un niveau entre les deux\(odd)"); check(lost.isEmpty, "au milieu, aucun des deux ne disparaît\(lost)")
+            func calm(_ v: [Float]) -> Float { zip(v, v.dropFirst()).reduce(0) { max($0, abs($1.1 - $1.0)) } }
+            var h = bass, g = organ; h.sound[P.hold] = 1; g.sound[P.hold] = 1
+            tr_boot(); put(h, g, 0); _ = render(0.2); _ = tr_note(2, 48, 100); _ = render(0.5); let c0 = calm(render(0.3).0); var v: [Float] = []
+            for i in 0...60 { _ = tr_set(2, Int32(P.blend), Float(i) / 60); v += render(0.02).0 }; let c1 = calm(render(0.3).0); for i in 0...5 { _ = tr_set(2, Int32(P.blend), i % 2 == 0 ? 0 : 1); v += render(0.15).0 }
+            check(calm(v) < 2 * max(c0, c1) + 0.05, String(format: "glissé, puis jeté d'un bout à l'autre, sur une note tenue : aucun claquement (%.3f, contre %.3f et %.3f)", calm(v), c0, c1))
+            // le mouvement et MACRO l'emmènent
+            func half(_ set: () -> Void) -> ([Float], [Float]) { tr_boot(); put(kick, organ, 0); _ = tr_set_global(Int32(G.tempo), 120); for i in 0..<16 { _ = tr_set_step(0, 2, Int32(i), Step(on: i % 4 == 0, note: 48).c) }; set(); _ = tr_play(true); let v = render(2).0; return (Array(v[0..<48_000]), Array(v[48_000...])) }
+            let still = half {}, moved = half { for i in 8..<16 { _ = tr_motion(0, 2, Int32(P.blend), Int32(i), 1) } }
+            check(apart(moved.0, still.0) < 0.02 && apart(moved.1, still.1) > 0.3, String(format: "un mouvement passe d'un son à l'autre à mi-mesure (%.3f, puis %.3f)", apart(moved.0, still.0), apart(moved.1, still.1)))
+            let led = half { _ = tr_macro_aim(2, Int32(P.blend), 1); _ = tr_set_global(Int32(G.macro), 1) }; check(apart(led.0, still.0) > 0.3, "MACRO au bout : l'autre son")
+            // un accord, et un second son qui frappe
+            tr_boot(); put(organ, bass, 0.5); _ = tr_set(2, Int32(P.chord), 1); _ = render(0.1); _ = tr_note(2, 57, 100); check(render(1).0.allSatisfy(\.isFinite) && peak(render(0.5).0[...]) > 0.005, "un accord se fond aussi")
+            // la charge : huit pistes, deux oscillateurs chacune, tout tenu
+            func load(_ two: Bool) -> Double { tr_boot(); for t in 0..<8 { put(h, two ? voice : nil, 0.5, t); _ = tr_set(Int32(t), Int32(P.hold), 1) }; _ = render(0.1); for t in 0..<8 { _ = tr_note(Int32(t), 48, 100) }; let t0 = Date(); _ = render(5); return 5 / Date().timeIntervalSince(t0) }
+            let one = load(false), both = load(true); check(both > 8, String(format: "huit fondus à la fois : %.0f× le temps réel, contre %.0f× sans", both, one))
+            // le fichier
+            var p = Project(); let n = try! p.encoded(); check(!String(decoding: n, as: UTF8.self).contains("fondus"), "un projet sans fondu s'écrit comme avant")
+            p.twins[3] = Cross.twin(bass, organ); p.sounds[3] = Cross.blend(bass, organ, 0.4); let d = try! p.encoded(); check((try? Project(data: d)) == p && String(decoding: d, as: UTF8.self).contains("\"version\" : 8"), "gardé dans le fichier, en version 8")
+            tr_boot()
+        }
+        print("— la scène enregistrée")
+        do {
+            var p = Project(); p.patterns[1].lanes[0].length = 32; p.patterns[1].lanes[0].steps[0] = Step(on: true); p.patterns[2].lanes[0].length = 12; p.patterns[2].lanes[0].steps[0] = Step(on: true)
+            /// Chaque mesure : le motif, la mesure où il a commencé, les pistes coupées ; `late` : ce qui change après la moitié.
+            func play(_ b: [(Int, Int, Set<Int>)], first: Int = 0, late: [Int: Set<Int>] = [:], end: Double = 0.99) -> [SongPart] {
+                var f = Performance(first: first)
+                for (i, x) in b.enumerated() { for q in stride(from: 0.02, to: i == b.count - 1 ? end : 1, by: 0.1) { f.hear(pos: (Double(i) + q) * 16, start: Double(x.1) * 16, pattern: x.0, mutes: q >= 0.5 ? late[i] ?? x.2 : x.2) } }
+                return f.parts(p)
+            }
+            check(play([(0, 0, []), (0, 0, []), (0, 0, [1]), (3, 3, [1])]) == [SongPart(turns: 2), SongPart(mutes: [1]), SongPart(pattern: 3, mutes: [1])], "trois parties, avec leurs coupures")
+            check(play([(0, 0, []), (0, 0, [2])], late: [0: [2]]) == [SongPart(), SongPart(mutes: [2])], "une coupure en fin de mesure compte pour la suivante")
+            check(play([(1, 0, []), (1, 0, [0]), (1, 0, [0])]) == [SongPart(pattern: 1, bars: 1), SongPart(pattern: 1, mutes: [0], bars: 2, from: 1)], "coupé au milieu d'un motif de deux mesures : la suite reprend où il en était")
+            check(play([(2, 0, []), (2, 0, []), (2, 0, [])]) == [SongPart(pattern: 2, bars: 3)] || play([(2, 0, []), (2, 0, []), (2, 0, [])]).first?.pattern == 2, "une piste de douze pas")
+            check(play([(0, 0, []), (0, 0, []), (5, 2, [])], end: 0.3) == [SongPart(turns: 2)] && play([(0, 0, []), (5, 1, [])], first: 1) == [SongPart(pattern: 5)], "une mesure à peine entamée ne compte pas ; avant le départ non plus")
+            p.song = Song(parts: [SongPart(pattern: 1, mutes: [0], bars: 2, from: 1)]); let d = try! p.encoded(); check((try? Project(data: d)) == p && p.songSteps == 32 && String(decoding: d, as: UTF8.self).contains("\"version\" : 8"), "ces parties se gardent dans le fichier")
+            // le moteur : un motif de deux mesures, un kick au premier temps, quatre caisses dans la seconde
+            tr_boot(); set(0, [P.engine: 21]); set(1, [P.engine: 22]); step(0, 0); _ = tr_set_length(0, 0, 32); _ = tr_set_length(0, 1, 32); for i in 16..<20 { _ = tr_set_step(0, 1, Int32(i), Step(on: true).c) }
+            _ = tr_song_part(0, 0, 1, 0, 0); _ = tr_song_span(0, 1, 1); _ = tr_song_part(1, 0, 1, 0, 2); _ = tr_song_span(1, 3, 0); _ = tr_song_part(2, 0, 1, 1 << 1, 0); _ = tr_song_span(2, 1, 1); _ = tr_song(3, true, false); _ = render(0.1)
+            var way: [Int32] = [], count: [[Int]] = [], k0 = hits(0), s0 = hits(1), long = 0; let k1 = k0; _ = tr_play(true)
+            for _ in 0..<120 { _ = render(0.1); let s = tr_state(); if s.playing { long += 1 }; if s.playing, way.last != s.song { way.append(s.song); count.append([hits(0) - k0, hits(1) - s0]); k0 = hits(0); s0 = hits(1) } }
+            check(way == [0, 1, 2] && abs(long - 100) <= 1 && !tr_state().playing && hits(0) - k1 == 2, "des parties d'une, trois et une mesures, prises à la bonne place du motif : \(way), \(long) dixièmes, \(hits(0) - k1) kicks, \(count)"); tr_boot()
         }
         print("— le groove d'un WAV")
         do {
@@ -1125,6 +1190,16 @@ enum SelfTest {
         }
         if CommandLine.arguments.contains("--refondre") { m.tick(); m.track(4); m.toggleMelt(); let b = m.braid; for t in [3, 5, 6] { b.tap(MeltPanel.box(.from(t))) }; b.tap(MeltPanel.box(.to(6))); _ = render(0.7); m.tick(); m.tick() }
         if CommandLine.arguments.contains("--croiser") { m.track(4); m.toggleCross(); m.braid.tap(CrossPanel.box(.pick(5))); m.braid.cross.put(0.62); _ = render(0.3); m.tick(); m.tick() }
+        if CommandLine.arguments.contains("--fondu") {
+            m.track(4); store.edit { $0.put(Presets.all.flatMap(\.presets).first { $0.name == "ACIDE" && $0.sound[P.engine] == 0 }!, on: 4) }; m.toggleCross(); m.braid.cross.b = Presets.all.flatMap(\.presets).first { $0.sound[P.engine] == 20 && $0.name.contains("CLOCHE") } ?? Presets.all.flatMap(\.presets).first { $0.sound[P.engine] == 20 }
+            m.braid.cross.put(0.35); _ = render(0.3); m.tick(); m.tick()
+        }
+        if CommandLine.arguments.contains("--ecrire") {         // la scène qui s'enregistre ; avec --morceau-joue, ce qu'elle devient
+            store.edit { $0.song = Song() }; _ = tr_play(false); _ = render(0.1); m.tick(); m.toggleScene(); m.recordScene(); _ = tr_play(true); let bar = 240 / Double(store.project.global[G.tempo])
+            func bars(_ n: Double) { for _ in 0..<Int(n * bar / 0.05) { _ = render(0.05); m.tick() } }
+            bars(2.2); m.launch(1, [2]); bars(1); m.launch(1, [2, 3]); bars(1); m.launch(0, []); bars(2.2)
+            if CommandLine.arguments.contains("--morceau-joue") { m.recordScene(); _ = render(0.1); m.tick(); m.tick() }
+        }
         if CommandLine.arguments.contains("--scene") {
             store.edit { $0.scenes[0] = Scene(pattern: 0, mutes: [0, 1, 4]); $0.scenes[1] = Scene(pattern: 1); $0.scenes[2] = Scene(pattern: 2, mutes: [0]); $0.scenes[3] = Scene(pattern: 3, mutes: [5, 6, 7]) }
             m.toggleScene(); _ = render(0.3); m.tick(); m.launch(3, [0, 7]); _ = render(0.2); m.tick(); m.tick()
@@ -1509,7 +1584,23 @@ enum SelfTest {
                 hit(CrossPanel.box(.path), 0.5, to: 1); check(b.cross.x == 1 && pv[2].same(as: store.project.sounds[4]) && store.project.labels[4] == pv[2].name, "au bout, c'est l'autre son, exactement"); hit(CrossPanel.box(.path), 0.9, to: 0.3); check(b.cross.x > 0.2 && b.cross.x < 0.4 && store.project.sounds[4][P.level] == from.sounds[4][P.level], "et l'étoile revient en arrière")
                 let held = store.project.sounds[4]; hit(CrossPanel.box(.swap)); check(zip(held, store.project.sounds[4]).allSatisfy { abs($0 - $1) < 1e-4 } && b.cross.a.name == pv[2].name, "ÉCHANGER : rien ne saute")
                 hit(CrossPanel.box(.swap)); hit(CrossPanel.box(.macro)); let g = store.project; check(pv[0].same(as: g.sounds[4]) && !g.macro.aims.isEmpty && g.macro.aims.keys.allSatisfy { $0.t == 4 } && g.macro.aims.allSatisfy { a, v in a.p == P.level || v == pv[2].sound[a.p] || v == 0 }, "CONFIER À MACRO : \(g.macro.aims.count) boutons font le chemin")
-                while store.project != from, store.undo.canUndo { store.undo.undo() }; check(store.project == from, "⌘Z jusqu'au départ"); b.cross.sync(); check(b.cross.x == 0 && b.cross.b != nil, "et l'étoile aussi"); click(.cross)
+                while store.project != from, store.undo.canUndo { store.undo.undo() }; check(store.project == from, "⌘Z jusqu'au départ"); b.cross.sync(); check(b.cross.x == 0 && b.cross.b != nil, "et l'étoile aussi")
+                // LE FONDU : un autre oscillateur
+                let other = Presets.all.flatMap(\.presets).first { $0.sound[P.engine] == 15 && $0.twin == nil }!; b.cross.b = other; hit(CrossPanel.box(.path), 0.1, to: 0.3)
+                check(store.project.twins[4]?.to == other.sound && abs(store.project.sounds[4][P.blend] - b.cross.x) < 1e-5 && store.project.sounds[4][P.engine] == 8 && b.cross.x < 0.5, "deux oscillateurs sur la piste : \(store.project.labels[4])")
+                m.turnParam(4, P.timbre, 0.77); let near = store.project; check(store.project.sounds[4][P.timbre] == 0.77 && store.project.twins[4]?.to[P.timbre] == other.sound[P.timbre], "TIMBRE règle le plus proche, le premier")
+                hit(CrossPanel.box(.path), 0.3, to: 0.7); m.turnParam(4, P.timbre, 0.11); check(store.project.sounds[4][P.timbre] == 0.77 && store.project.twins[4]?.to[P.timbre] == 0.11, "puis le second, passé le milieu")
+                m.turnParam(4, P.reverb, 0.6); b.cross.sync(); let rv = b.cross.x; hit(CrossPanel.box(.path), 0.7, to: 0.71); check(abs(store.project.sounds[4][P.reverb] - 0.6) < 0.05 && rv > 0.5, "un effet tourné en route tient quand l'étoile repart")
+                hit(CrossPanel.box(.path), 0.7, to: 1); check(store.project.twins[4] == nil && store.project.sounds[4][P.engine] == 15 && store.project.sounds[4][P.blend] == 0 && store.project.sounds[4][P.timbre] == 0.11, "au bout : l'autre son seul, sans second oscillateur")
+                while store.project != near, store.undo.canUndo { store.undo.undo() }; check(store.project == near, "⌘Z rend le fondu"); b.cross.sync(); check(b.cross.b?.name == other.name, "et l'écran aussi")
+                hit(CrossPanel.box(.macro)); check(store.project.macro.aims[Aim(t: 4, p: P.blend)] == 1 && store.project.twins[4] != nil && store.project.sounds[4][P.blend] == 0, "CONFIER À MACRO : le fondu, et les deux sons restent")
+                hit(CrossPanel.box(.path), 0.1, to: 1); check(store.project.twins[4] != nil, "même au bout, tant que MACRO s'en sert"); store.edit { $0.macro = Macro() }; hit(CrossPanel.box(.path), 0.9, to: 0.4)
+                // en REC, le geste s'écrit
+                store.edit { $0.song.on = false }; _ = tr_pattern(0, 0); _ = tr_rec(true); _ = tr_play(true); _ = render(0.2); go()
+                let r = CrossPanel.box(.path), at = { (f: CGFloat) in b.convert(CGPoint(x: (r.minX + r.width * f) * k, y: r.midY * k), to: nil) }; b.mouseDown(with: ev(.leftMouseDown, at(0.4)))
+                for i in 0..<10 { b.mouseDragged(with: ev(.leftMouseDragged, at(0.4 + CGFloat(i) * 0.05))); _ = render(0.1); go() }; b.mouseUp(with: ev(.leftMouseUp, at(0.85))); _ = render(0.2); go(); _ = tr_play(false); _ = tr_rec(false); _ = render(0.1); go()
+                check(store.project.patterns[0].lanes[4].motion[P.blend]?.isEmpty == false && store.project.twins[4] != nil, "REC : glisser l'étoile écrit un mouvement de FONDU")
+                store.change("Son") { $0.put(pv[1], on: 4) }; check(store.project.twins[4] == nil && store.project.sounds[4][P.blend] == 0, "un autre son sur la piste : le fondu s'en va"); store.edit { $0 = from }; click(.cross)
                 // la scène
                 store.edit { p in for t in 0..<trackCount { p.sounds[t][P.mute] = 0 }; p.song.on = false; p.scenes = [Scene?](repeating: nil, count: ScenePanel.slots) }; store.solo = []; _ = tr_pattern(0, 0); _ = tr_play(true); _ = render(0.3); go(); let bar = 240 / Double(store.project.global[G.tempo])
                 click(.scene); hit(ScenePanel.box(.track(1))); hit(ScenePanel.box(.track(2))); check(store.project.sounds[1][P.mute] == 0 && b.stage.waiting().mutes == [1, 2], "deux pistes attendent la mesure"); _ = render(bar); go(); go()
@@ -1523,6 +1614,15 @@ enum SelfTest {
                 store.solo = [3]; hit(ScenePanel.box(.track(4))); _ = render(bar); go(); go(); check(store.solo.isEmpty && (0..<trackCount).filter { store.project.sounds[$0][P.mute] < 0.5 } == [3, 4], "parti d'un solo : on entend les mêmes pistes, et celle qu'on ajoute")
                 hit(ScenePanel.box(.slot(0)), 0.5, to: nil, .option); check(store.project.scenes[0] == nil, "⌥-clic : la scène s'efface"); _ = tr_play(false); go(); hit(ScenePanel.box(.track(0))); go(); check(store.project.sounds[0][P.mute] == 0, "à l'arrêt, tout de suite"); click(.scene)
                 let w = Waves.get("tresse:BOUCLE BRISÉE")!, p0 = store.project; m.wearGroove(of: w, beats: w.count); check(store.project.patterns == p0.patterns && zip(store.project.sounds, p0.sounds).allSatisfy { a, b in a.indices.allSatisfy { Groove.keys.contains($0) || a[$0] == b[$0] } }, "le groove d'un WAV ne touche qu'au groove : \(m.saying ?? "")")
+                // la scène enregistrée
+                store.edit { p in p = was; p.song = Song(); for t in 0..<trackCount { p.sounds[t][P.mute] = 0 } }; store.solo = []; _ = tr_pattern(0, 0); go(); let first = store.project
+                click(.scene); hit(ScenePanel.box(.record)); check(b.stage.recording() == 0 && !tr_state().playing, "prêt, l'enregistrement attend la lecture"); _ = tr_play(true)
+                /// Une mesure, image par image, comme l'écran.
+                func bars(_ n: Double) { let to = tr_clock_now().start + tr_state().pos + n * 16; while tr_clock_now().start + tr_state().pos < to { _ = render(0.02); go() } }
+                bars(1.3); hit(ScenePanel.box(.track(1))); bars(1); hit(ScenePanel.box(.pattern(1))); bars(1); hit(ScenePanel.box(.all)); bars(1.4); check(b.stage.recording() == 5, "cinq mesures comptées : \(b.stage.recording() ?? -1)")
+                hit(ScenePanel.box(.record)); go(); let song = store.project.song, heard = song.parts.flatMap { q in (0..<(q.bars > 0 ? q.bars : q.turns * store.project.patterns[q.pattern].longest / 16)).map { _ in "\(q.pattern)\(q.mutes.sorted())" } }
+                check(Array(heard.prefix(4)) == ["0[]", "0[]", "0[1]", "1[1]"] && heard.last == "1[]" && song.on && !tr_state().playing && b.open == .song, "jouée, arrêtée, rangée dans MORCEAU : \(heard)")
+                check(store.project.sounds[1][P.mute] == 0, "les coupures sont dans les parties, plus sur les pistes"); store.undo.undo(); check(store.project.song == first.song, "⌘Z : l'ancien morceau"); if b.browsing { key(53) }
                 store.edit { $0 = was }; store.solo = []; m.track(0); _ = tr_pattern(0, 0); go()
             }
             // rattraper, refondre

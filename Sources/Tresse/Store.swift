@@ -82,6 +82,14 @@ final class Store {
             sent.global[g] = v
         }
         for t in 0..<trackCount {
+            if fresh || sent.twins[t] != project.twins[t] {          // le second son arrive avant le fondu, et son oscillateur en dernier
+                let to = project.twins[t], was = sent.twins[t]
+                if let to = to {
+                    if fresh || was?.wave != to.wave { let w = to.wave.isEmpty ? nil : Waves.get(to.wave); guard w?.data.withUnsafeBufferPointer({ tr_twin_wav(Int32(t), $0.baseAddress, UInt32($0.count)) }) ?? tr_twin_wav(Int32(t), nil, 0) else { return } }
+                    for k in P.voiced.sorted(by: { $1 == P.engine && $0 != P.engine }) where fresh || was?.to[k] != to.to[k] { guard tr_twin(Int32(t), Int32(k), to.to[k]) else { return } }
+                } else { guard tr_twin(Int32(t), Int32(P.engine), -1), was?.wave.isEmpty ?? true || tr_twin_wav(Int32(t), nil, 0) else { return } }
+                sent.twins[t] = to
+            }
             for k in 0..<Int(TR_PARAMS) where k != P.mute && (fresh || sent.sounds[t][k] != project.sounds[t][k]) {
                 guard tr_set(Int32(t), Int32(k), project.sounds[t][k]) else { return }
                 sent.sounds[t][k] = project.sounds[t][k]
@@ -148,7 +156,7 @@ final class Store {
         let song = project.song
         guard sent.song != song else { return }
         for (i, p) in song.parts.enumerated() where i >= sent.song.parts.count || sent.song.parts[i] != p {
-            guard tr_song_part(Int32(i), Int32(p.pattern), Int32(p.turns), Int32(p.mutes.reduce(0) { $0 | 1 << $1 }), Int32(p.leave)) else { return }
+            guard tr_song_part(Int32(i), Int32(p.pattern), Int32(p.turns), Int32(p.mutes.reduce(0) { $0 | 1 << $1 }), Int32(p.leave)), p.bars == 0 || tr_song_span(Int32(i), Int32(p.bars), Int32(p.from)) else { return }
             if i < sent.song.parts.count { sent.song.parts[i] = p }
         }
         if tr_song(Int32(song.parts.count), song.on, song.loop) { sent.song = song }

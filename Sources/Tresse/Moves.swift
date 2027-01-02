@@ -15,7 +15,7 @@ struct Motion: Equatable {
 }
 extension P {
     /// Les réglages qui peuvent bouger, dans l'ordre de l'écran.
-    static let moves = [harm, timbre, morph, decay, color, fmAmt, timbreAmt, morphAmt, aux, glide, filter, drive, crush, stutter, pan, delay, reverb, level, lfoAmt, lfo2Amt]
+    static let moves = [harm, timbre, morph, decay, color, fmAmt, timbreAmt, morphAmt, aux, glide, filter, drive, crush, stutter, pan, delay, reverb, level, lfoAmt, lfo2Amt, blend]
 }
 extension Lane {
     /// Change le mouvement d'un réglage ; un mouvement sans point n'existe plus.
@@ -40,7 +40,7 @@ final class MovesPanel {
     static func box(_ s: Spot) -> CGRect {
         switch s {
         case .curve: return area
-        case .knob(let i): return CGRect(x: 12 + CGFloat(i % 10) * 69.4, y: 174 + CGFloat(i / 10) * 33, width: 67, height: 30)
+        case .knob(let i): return CGRect(x: 12 + CGFloat(i % 11) * 62.95, y: 174 + CGFloat(i / 11) * 33, width: 61, height: 30)
         case .span(let i): return i < 3 ? CGRect(x: 250 + CGFloat(i) * 47, y: 5, width: 44, height: 18) : CGRect(x: 391, y: 5, width: 62, height: 18)
         case .wipe: return CGRect(x: 460, y: 5, width: 92, height: 18)
         case .wipeAll: return CGRect(x: 558, y: 5, width: 146, height: 18)
@@ -84,6 +84,7 @@ final class MovesPanel {
         let k = P.all[param]
         switch hovered {
         case .curve: return "Dessine la ligne à la souris · Option : effacer · le trait gris : la valeur du bouton, là où il n'y a pas de point"
+        case .knob(let i) where P.moves[i] == P.blend && lane().motion[P.blend] == nil: return "LE FONDU : d'un oscillateur à l'autre · il faut d'abord deux sons, dans CROISER"
         case .knob(let i): let p = P.moves[i]; return P.all[p].name + (lane().motion[p] == nil ? " : pas de mouvement dans ce motif" : " : bouge dans ce motif")
         case .span(3): return "Le mouvement dure autant que la piste, \(lane().length) pas, et tourne avec elle"
         case .span(let i): return "Le mouvement dure \(1 << i) mesure\(i > 0 ? "s" : ""), puis recommence, même si la piste est plus courte"
@@ -134,7 +135,7 @@ final class MovesPanel {
         for (i, p) in P.moves.enumerated() {
             let b = Self.box(.knob(i)), on = p == param, o = l.motion[p], c = on ? Ink.black : o == nil ? Ink.c(0xF2F2F2, 0.55) : Ink.orange
             (on ? Ink.orange : hovered == .knob(i) ? Ink.c(0x3A3A3A) : Ink.c(0x1F1F1F)).setFill(); Ink.round(b, 4).fill()
-            Ink.center(Ink.text(p == P.lfoAmt ? "FORCE LFO 1" : p == P.lfo2Amt ? "FORCE LFO 2" : P.all[p].name, 8.5, c, bold: true), b.midX, b.minY + 8)
+            Ink.center(Ink.text(p == P.lfoAmt ? "FORCE LFO 1" : p == P.lfo2Amt ? "FORCE LFO 2" : P.all[p].name, 8, c, bold: true), b.midX, b.minY + 8)
             let r = CGRect(x: b.minX + 7, y: b.minY + 16, width: b.width - 14, height: 10), z = P.all[p], path = NSBezierPath()
             func h(_ v: Float) -> CGFloat { r.maxY - CGFloat((v - z.low) / (z.high - z.low)) * r.height }
             if let o = o { for j in 0...o.length { let q = CGPoint(x: r.minX + r.width * CGFloat(j) / CGFloat(o.length), y: h(o.point(j) ?? base(p))); j == 0 ? path.move(to: q) : path.line(to: q) } }
